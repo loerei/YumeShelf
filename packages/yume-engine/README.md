@@ -1,22 +1,42 @@
 # @yumeshelf/engine (YumeEngine)
 
-Headless Game Engine Binary Inspector, Save Resolver & Codec Core for YumeShelf.
+Headless Game Engine Binary Inspector, Icon Extractor, Save Resolver, and Codec Core for YumeShelf.
 
 ## Features
 
-- **Fast PE Binary Inspector**: Direct byte-level NT Headers, Section Table, Import Directory thunk tables, and `VS_VERSIONINFO` resource traversal (< 64KB RAM, < 10ms execution).
-- **100% F95zone & Japanese Doujin Coverage**: Direct heuristics and declarative rule registry for Unity (Mono / IL2CPP), RPG Maker (2000/2003, XP, VX, VX Ace, MV, MZ, Bakin), Ren'Py, Wolf RPG, Godot, Unreal Engine, Flash/AIR, Java, QSP, RAGS, ADRIFT, TADS, and classic Visual Novel engines (KiriKiri, TyranoBuilder, GameMaker, BGI, CatSystem 2, SystemNNN, Siglus, Majiro, NScripter, etc.).
-- **Headless Save Directory Resolvers**: Deterministic and heuristic resolution across local folders, AppData, LocalAppData, Saved Games, Documents, Wine/Proton prefixes, and Linux XDG paths.
-- **Headless Save Codecs**: Pure TypeScript decode/encode support for `rpgsave` (LZString), `rvdata2`/`rxdata` (Ruby Marshal), `wolf-sav`, Ren'Py pickle (`.save`/`persistent`), and keyed JSON save formats.
-- **Zero-Electron Architecture**: Fully abstract `FileSystemProvider` and `IProcessRunner` interfaces for CLI tools, serverless microservices, and Node.js environments.
+- **Cross-Platform Binary & Bundle Inspection**: Byte-level PE header, section table, import thunk, and `VS_VERSIONINFO` resource parsing (`PEInspector`), macOS Mach-O / FAT binary parsing (`MachOInspector`), and `.app` bundle inspection (`AppBundleInspector`).
+- **Headless Icon Pipeline**: Extracts and normalizes executable icons from Windows PE resources (`.exe`/`.ico`), macOS `.icns` / `.app` bundles, and engine asset markers (`extractGameIcon`).
+- **Declarative Engine Rule Registry**: Classification rules for Unity (Mono / IL2CPP), RPG Maker (2000/2003, XP, VX, VX Ace, MV, MZ, Bakin), Ren'Py, Wolf RPG, Godot, Unreal Engine, Flash/AIR, Java, HTML5/Electron/NW.js, QSP, RAGS, ADRIFT, TADS, and classic Visual Novel engines.
+- **Cross-Platform Save Directory Resolvers**: Deterministic and heuristic save resolution across game directories, Windows `%AppData%` / `%LocalAppData%` / `Saved Games`, macOS `Application Support`, Linux XDG / Wine / Proton prefixes, and virtual filesystems.
+- **Headless Save Codecs & Schema Projection**: Bounded decompression/decryption, surgical delta updates (`applySaveUpdates`), and tab/field DTO projection (`extractSaveSchema`) for supported formats.
+- **Zero-Electron Architecture**: Injectable `FileSystemProvider` (`IFileSystem` / `MockFileSystemProvider`) and `IProcessRunner` abstractions for desktop apps, CLI tools, and Node.js test suites.
+
+## Save Format & Codec Coverage
+
+| Format / Engine | Engine Detection & Save Resolver | Codec Status (`src/save-codecs/`) |
+| :--- | :--- | :--- |
+| `.rpgsave` (RPG Maker MV) | Supported | Read / Write (`RpgMakerMvSaveCodec`: LZ-String + JSON) |
+| `.rmmzsave` (RPG Maker MZ) | Supported | Read / Write (`RpgMakerMzSaveCodec`: zlib deflate + JSON) |
+| `.save` (Ren'Py) | Supported | Read / Write (`RenpyPickleSaveCodec`: ZIP + Pickle AST) |
+| `.sav` (Wolf RPG Editor) | Supported | Read / Write (`WolfSavSaveCodec`: 3-seed LCG cipher) |
+| `.sgs` (RPG Developer Bakin) | Supported (`data/savedata`, `savedata`) | Unsupported (no parser for proprietary `.sgs` binary; `BakinSgsSaveCodec` throws `UNSUPPORTED_FORMAT` instead of corrupting saves) |
+| `.dat`, `.save`, `.es3`, `.*` (Unity3D / .NET, `LocalLow`, `HKCU` Registry) | Folder resolver supported (`LocalLow`, `SaveData`, `Saves`, `.app`); no `HKCU` Registry reader | Partial: `.json` (`pure-json`, `keyed-json`, `tinc-double-aes-json`) and `.bin` (`UnityBinaryFormatterSaveCodec` via external `ModernSaveConverter`). Unsupported: `.es3`, `.dat`, extensionless saves, `HKCU` PlayerPrefs |
+| `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Unsupported (no GVAS codec; `.sav` currently assumes Wolf RPG) |
+| `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Unsupported (no AMF0 / AMF3 `.sol` codec) |
+| `.lsd` (RPG Maker 2000/2003) | Rule + resolver pattern | Unsupported (no LCF binary codec) |
+| `.rxdata` (RPG Maker XP) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
+| `.rvdata` (RPG Maker VX) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
+| `.rvdata2` (RPG Maker VX Ace) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
+| `.rsv` (Rags Player 2.4) | Engine rule only (heuristic folder fallback) | Unsupported (no `.rsv` codec) |
+| `.*` (Java, HTML games, packed files) | `JavaRule` & `HTMLWebGLRule` detection | Loose `.json` files only; no Java serialization, Electron/NW.js IndexedDB/LocalStorage, or packed binary codecs |
 
 ## Acknowledgements & Credits
 
-YumeEngine is built upon foundational open-source engineering, research, and heuristics from the community:
+YumeEngine builds on open-source engineering, research, and heuristics from the community:
 
-- **[Detect-It-Easy](https://github.com/horsicq/Detect-It-Easy) / [XPEViewer](https://github.com/horsicq/XPEViewer)** (`horsicq`) — Binary inspection heuristics, PE structure analysis, and engine signatures.
-- **[XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator)** (`bbepis`) — Unity runtime translation architecture and plugin hooking models.
-- **[BepInEx](https://github.com/BepInEx/BepInEx)** — Unity and .NET modding and runtime injection framework.
+- **[Detect-It-Easy](https://github.com/horsicq/Detect-It-Easy) / [XPEViewer](https://github.com/horsicq/XPEViewer)** (`horsicq`) - Binary inspection heuristics, PE structure analysis, and engine signatures.
+- **[XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator)** (`bbepis`) - Unity runtime translation architecture and plugin hooking models.
+- **[BepInEx](https://github.com/BepInEx/BepInEx)** - Unity and .NET modding and runtime injection framework.
 
 ## License
 

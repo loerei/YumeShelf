@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.3.2] - working
+## [2.3.2] - 2026-11-28 — released
 
 ### What Changed
 - Fixed the Update Review modal (sorry for terrorized your eyes if you updated to 3.3.0 or 3.3.1 earlier)

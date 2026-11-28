@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T19:03:50.613Z",
+  "generatedAt": "2026-11-28T19:40:11.488Z",
   "packs": [
     {
       "code": "vi",
@@ -8,7 +8,7 @@
       "nativeName": "Tiếng Việt",
       "packVersion": "1.0.2",
       "minAppVersion": "1.3.0",
-      "reviewedForAppVersion": "2.3.1",
+      "reviewedForAppVersion": "2.3.2",
       "aliases": [
         "vi",
         "viet",
@@ -21,7 +21,7 @@
         "southeast asia"
       ],
       "downloadUrl": "https://raw.githubusercontent.com/loerei/YumeShelf/main/language-packs/packs/vi.json",
-      "sha256": "5ddcf59ecee8699edf1a6147d6b32dcc7973e23e851e36456259194cb5bc647e"
+      "sha256": "0369f448c44158fae4505a58544867a5609e1e7c47e549f9523c1215aac12e2c"
     }
   ]
 }

@@ -139,7 +139,6 @@ describe('LanguagePackModal', () => {
     expect(portalRoot.contains(dialog)).toBe(true);
     expect(dialog.className).toContain('language-pack-panel');
     expect(dialog.querySelector('.language-pack-body')).not.toBeNull();
-    expect(dialog.querySelector('#app-update-review-section')).not.toBeNull();
     expect(dialog.querySelector('.language-pack-toolbar')).not.toBeNull();
     expect(dialog.querySelector('.language-pack-search')).not.toBeNull();
     expect(dialog.querySelector('.language-pack-actions')).not.toBeNull();

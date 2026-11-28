@@ -298,35 +298,6 @@ export const LanguagePackModal: React.FC<LanguagePackModalProps> = ({
         {isEn ? 'Language Packs' : strings.lang_modal_title || 'Language Packs'}
       </Modal.Header>
       <Modal.Body className="language-pack-body">
-        <section
-          className="app-update-review-card"
-          id="app-update-review-section"
-          style={{ display: 'none' }}
-        >
-          <div className="app-update-review-copy">
-            <div className="app-update-review-eyebrow" id="app-update-review-eyebrow">
-              {strings.app_update_review_eyebrow || 'App update'}
-            </div>
-            <h3 id="app-update-review-title">{strings.title || 'YumeShelf'}</h3>
-            <p id="app-update-review-status">Review the latest release before you update.</p>
-            <div className="app-update-review-meta" id="app-update-review-meta" />
-          </div>
-          <div className="app-update-review-notes" id="app-update-review-notes" />
-          <div className="app-update-review-actions">
-            <button
-              type="button"
-              className="text-btn app-update-review-opt-out-btn"
-              id="app-update-review-opt-out-btn"
-              style={{ display: 'none' }}
-            >
-              {strings.post_update_notification_opt_out || "Don't show again"}
-            </button>
-            <button type="button" className="small-btn" id="app-update-review-action-btn">
-              {strings.app_update_review_action || 'Update'}
-            </button>
-          </div>
-        </section>
-
         <div className="language-pack-toolbar" id="language-pack-toolbar">
           <input
             ref={searchInputRef}

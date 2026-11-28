@@ -14,6 +14,7 @@ export type ModalType =
   | 'settings'
   | 'about'
   | 'language-pack'
+  | 'updates-review'
   | 'duplicate-stack'
   | 'delete-game';
 
@@ -21,6 +22,7 @@ export interface ModalPayloadMap {
   settings: undefined;
   about: undefined;
   'language-pack': undefined;
+  'updates-review': undefined;
   'duplicate-stack': { groupKey: string };
   'delete-game': { game: GameEntry };
 }
@@ -29,6 +31,7 @@ export type ActiveModalEntry =
   | { readonly type: 'settings'; readonly payload?: undefined }
   | { readonly type: 'about'; readonly payload?: undefined }
   | { readonly type: 'language-pack'; readonly payload?: undefined }
+  | { readonly type: 'updates-review'; readonly payload?: undefined }
   | { readonly type: 'duplicate-stack'; readonly payload: { groupKey: string } }
   | { readonly type: 'delete-game'; readonly payload: { game: GameEntry } };
 

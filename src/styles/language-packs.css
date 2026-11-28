@@ -2,6 +2,27 @@
     max-width: 760px;
 }
 
+.updates-review-panel {
+    max-width: 720px;
+    width: min(720px, 92vw);
+    max-height: 85vh;
+}
+
+.updates-review-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.updates-review-empty {
+    margin: 0;
+    color: var(--text-sub);
+    font-size: 14px;
+}
+
 .language-pack-body {
     display: flex;
     flex-direction: column;
@@ -62,8 +83,10 @@
 }
 
 .app-update-review-notes {
-    max-height: 220px;
+    max-height: clamp(180px, 42vh, 360px);
+    min-width: 0;
     overflow: auto;
+    overflow-wrap: anywhere;
     padding: 12px 14px;
     border-radius: 10px;
     background: rgba(0, 0, 0, 0.14);

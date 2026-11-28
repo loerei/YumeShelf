@@ -312,7 +312,7 @@ describe('NotificationProvider & Parsers', () => {
       const region = screen.getByRole('region', { name: 'Application update' });
       expect(portalRoot.contains(region)).toBe(true);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Download Update' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download update' }));
 
       await waitFor(() => {
         expect(screen.getByRole('status')).toHaveTextContent('Update download failed: Network offline');
@@ -357,7 +357,7 @@ describe('NotificationProvider & Parsers', () => {
   });
 
   describe('UpdateNotificationCard unit behavior', () => {
-    it('shifts focus to Remind Later on Download Update and suppresses concurrent activations', async () => {
+    it('shifts focus to Remind later on Download update and suppresses concurrent activations', async () => {
       let resolveDownload!: () => void;
       const onStartDownload = vi.fn(
         () =>
@@ -383,8 +383,8 @@ describe('NotificationProvider & Parsers', () => {
         />
       );
 
-      const downloadBtn = screen.getByRole('button', { name: 'Download Update' });
-      const remindLaterBtn = screen.getByRole('button', { name: 'Remind Later' });
+      const downloadBtn = screen.getByRole('button', { name: 'Download update' });
+      const remindLaterBtn = screen.getByRole('button', { name: 'Remind later' });
       const dismissBtn = screen.getByRole('button', { name: 'Dismiss update notification' });
       expect(dismissBtn).toHaveAttribute('title', 'Dismiss update notification');
 
@@ -406,7 +406,7 @@ describe('NotificationProvider & Parsers', () => {
       expect(downloadBtn).toHaveAttribute('aria-disabled', 'false');
     });
 
-    it('preserves focus on Restart & Install during ready phase without native disabled', async () => {
+    it('preserves focus on Restart and Update during ready phase without native disabled', async () => {
       let resolveInstall!: () => void;
       const onInstall = vi.fn(
         () =>
@@ -425,7 +425,7 @@ describe('NotificationProvider & Parsers', () => {
         />
       );
 
-      const installBtn = screen.getByRole('button', { name: 'Restart & Install' });
+      const installBtn = screen.getByRole('button', { name: 'Restart and Update' });
       installBtn.focus();
       fireEvent.click(installBtn);
 
@@ -511,7 +511,7 @@ describe('NotificationProvider & Parsers', () => {
         />
       );
 
-      fireEvent.click(screen.getByRole('button', { name: 'Remind Later' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Remind later' }));
       expect(fixtureRoot.getAttribute('tabindex')).toBe('-1');
       expect(document.activeElement).toBe(fixtureRoot);
     });
@@ -628,6 +628,37 @@ describe('NotificationProvider & Parsers', () => {
       });
       expect(screen.queryByRole('region', { name: 'Translation sync progress' })).not.toBeInTheDocument();
       expect(document.activeElement).toBe(fixtureRoot);
+    });
+
+    it('keeps UpdateNotificationCard compact on long releaseNotes and invokes onReviewUpdates', () => {
+      const onReviewUpdates = vi.fn();
+      const longNotes = '## What Changed\n' + '- Long item line\n'.repeat(50);
+
+      render(
+        <UpdateNotificationCard
+          update={{
+            phase: 'available',
+            releaseName: 'YumeShelf v2.3.1',
+            releaseNotes: longNotes,
+            downloadable: true,
+          }}
+          onDismiss={vi.fn()}
+          onStartDownload={vi.fn().mockResolvedValue(undefined)}
+          onOpenDownloadPage={vi.fn().mockResolvedValue(undefined)}
+          onInstall={vi.fn().mockResolvedValue(undefined)}
+          onReviewUpdates={onReviewUpdates}
+        />
+      );
+
+      expect(screen.queryByText(/Long item line/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Download update' })).toBeNull();
+      expect(document.querySelector('.update-notification-message')).toBeNull();
+
+      const reviewBtn = screen.getByRole('button', { name: 'Review updates' });
+      expect(reviewBtn).toHaveClass('small-btn');
+      expect(reviewBtn).not.toHaveClass('secondary-btn');
+      fireEvent.click(reviewBtn);
+      expect(onReviewUpdates).toHaveBeenCalledTimes(1);
     });
   });
 });

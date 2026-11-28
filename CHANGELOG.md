@@ -9,7 +9,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 ## [2.3.2] - 2026-11-28 — released
 
 ### What Changed
-- Fixed the Update Review modal (sorry for terrorized your eyes if you updated to 3.3.0 or 3.3.1 earlier)
+- Fixed the Update Review modal (sorry for terrorized your eyes if you updated to 2.3.0 or 2.3.1 earlier)
 
 ### For the Nerds
 - [renderer] Added standalone `UpdatesReviewModal` registered in `OverlayProvider` (`'updates-review'`) and mounted in `App.tsx`, keeping `NotificationProvider` decoupled via `useOptionalOverlay()`.

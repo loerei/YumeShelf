@@ -9,8 +9,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 ## [2.3.2] - working
 
 ### What Changed
-- Restored the dedicated Update Review modal for reading release notes and starting app updates, preventing long changelogs from overflowing the corner update notification card.
-- Updated the update notification card to use localized UI strings with compact two-button layout.
+- Fixed the Update Review modal (sorry for terrorized your eyes if you updated to 3.3.0 or 3.3.1 earlier)
 
 ### For the Nerds
 - [renderer] Added standalone `UpdatesReviewModal` registered in `OverlayProvider` (`'updates-review'`) and mounted in `App.tsx`, keeping `NotificationProvider` decoupled via `useOptionalOverlay()`.

@@ -10,6 +10,7 @@ import { DuplicateStackModal } from './components/modals/DuplicateStackModal';
 import { LanguagePackModal } from './components/modals/LanguagePackModal';
 import { Modal } from './components/modals/Modal';
 import { SettingsModal } from './components/modals/SettingsModal';
+import { UpdatesReviewModal } from './components/modals/UpdatesReviewModal';
 import { LibraryStateProvider } from './context/LibraryStateContext';
 import { useLocaleStrings } from './i18n/locale-strings';
 import { useBootstrapLibrary } from './hooks/useBootstrapLibrary';
@@ -274,6 +275,15 @@ export function AppShell({
         <LanguagePackModal
           isOpen
           onClose={() => closeModal('language-pack')}
+          fallbackFocusRef={gridContainerRef}
+          electronAPI={api}
+          storage={storage}
+        />
+      )}
+      {isModalOpen('updates-review') && (
+        <UpdatesReviewModal
+          isOpen
+          onClose={() => closeModal('updates-review')}
           fallbackFocusRef={gridContainerRef}
           electronAPI={api}
           storage={storage}

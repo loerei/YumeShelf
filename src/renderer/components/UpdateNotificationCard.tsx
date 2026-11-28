@@ -1,7 +1,10 @@
 import { useRef, useState } from 'react';
 import type React from 'react';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import type { ElectronAPI } from '../../shared/types/ipc';
+import { useLocaleStrings } from '../i18n/locale-strings';
 import type { AppUpdateNotification } from '../providers/NotificationProvider';
+import type { UiStorageAdapter } from '../state/ui-runtime-state';
 
 export interface UpdateNotificationCardProps {
   update: AppUpdateNotification;
@@ -9,8 +12,11 @@ export interface UpdateNotificationCardProps {
   onStartDownload: () => Promise<void>;
   onOpenDownloadPage: () => Promise<void>;
   onInstall: () => Promise<void>;
+  onReviewUpdates?: () => void;
   onOptOut?: () => Promise<void> | void;
   fallbackFocusRef?: React.RefObject<HTMLElement | null>;
+  electronAPI?: ElectronAPI;
+  storage?: UiStorageAdapter;
 }
 
 export function UpdateNotificationCard({
@@ -19,13 +25,22 @@ export function UpdateNotificationCard({
   onStartDownload,
   onOpenDownloadPage,
   onInstall,
+  onReviewUpdates,
   onOptOut,
   fallbackFocusRef,
+  electronAPI,
+  storage,
 }: UpdateNotificationCardProps) {
   const [isActionPending, setIsActionPending] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const remindLaterBtnRef = useRef<HTMLButtonElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
+
+  const api =
+    electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
+  const store =
+    storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const strings = useLocaleStrings(store, api ?? null);
 
   const handleStartDownload = async () => {
     if (isActionPending) return;
@@ -105,7 +120,7 @@ export function UpdateNotificationCard({
         style={{ display: 'inline-flex' }}
         onClick={() => setIsCollapsed(false)}
       >
-        Updates
+        {strings.update_notification_handle || 'Updates'}
       </button>
     );
   }
@@ -133,7 +148,11 @@ export function UpdateNotificationCard({
         </svg>
       </button>
       <div className="update-notification-eyebrow">
-        {update.phase === 'error' ? 'Update Error' : 'Update Available'}
+        {update.phase === 'error'
+          ? 'Update Error'
+          : update.phase === 'ready'
+            ? strings.update_notification_label_ready || 'Ready to install'
+            : strings.update_notification_label_available || 'Update available'}
       </div>
       <h2 className="update-notification-title">
         {update.releaseName || 'New version available'}
@@ -159,9 +178,6 @@ export function UpdateNotificationCard({
           {update.error}
         </p>
       )}
-      {update.releaseNotes && update.phase !== 'error' && (
-        <p className="update-notification-message">{update.releaseNotes}</p>
-      )}
       <div className="update-notification-actions">
         {onOptOut && (
           <button
@@ -174,7 +190,7 @@ export function UpdateNotificationCard({
               if (!isActionPending) void onOptOut();
             }}
           >
-            Don&apos;t show again
+            {strings.post_update_notification_opt_out || "Don't show again"}
           </button>
         )}
         <button
@@ -185,7 +201,7 @@ export function UpdateNotificationCard({
           style={isActionPending ? { pointerEvents: 'none' } : undefined}
           onClick={handleDismiss}
         >
-          Remind Later
+          {strings.update_notification_later || 'Remind later'}
         </button>
         {update.phase === 'error' && (
           <button
@@ -199,29 +215,46 @@ export function UpdateNotificationCard({
             Retry Download
           </button>
         )}
-        {update.phase === 'available' && update.downloadable && (
+        {update.phase === 'available' && onReviewUpdates && update.releaseNotes ? (
           <button
             type="button"
             className="small-btn"
             id="update-notification-primary-btn"
             aria-disabled={isActionPending}
             style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={handleStartDownload}
+            onClick={() => {
+              if (!isActionPending) onReviewUpdates();
+            }}
           >
-            Download Update
+            {strings.update_notification_review || 'Review updates'}
           </button>
-        )}
-        {update.phase === 'available' && !update.downloadable && (
-          <button
-            type="button"
-            className="small-btn"
-            id="update-notification-primary-btn"
-            aria-disabled={isActionPending}
-            style={isActionPending ? { pointerEvents: 'none' } : undefined}
-            onClick={handleOpenDownloadPage}
-          >
-            Open Download Page
-          </button>
+        ) : (
+          <>
+            {update.phase === 'available' && update.downloadable && (
+              <button
+                type="button"
+                className="small-btn"
+                id="update-notification-primary-btn"
+                aria-disabled={isActionPending}
+                style={isActionPending ? { pointerEvents: 'none' } : undefined}
+                onClick={handleStartDownload}
+              >
+                {strings.update_notification_download || 'Download update'}
+              </button>
+            )}
+            {update.phase === 'available' && !update.downloadable && (
+              <button
+                type="button"
+                className="small-btn"
+                id="update-notification-primary-btn"
+                aria-disabled={isActionPending}
+                style={isActionPending ? { pointerEvents: 'none' } : undefined}
+                onClick={handleOpenDownloadPage}
+              >
+                {strings.update_notification_open_download_page || 'Open download page'}
+              </button>
+            )}
+          </>
         )}
         {update.phase === 'ready' && (
           <button
@@ -232,7 +265,7 @@ export function UpdateNotificationCard({
             style={isActionPending ? { pointerEvents: 'none' } : undefined}
             onClick={handleInstall}
           >
-            Restart & Install
+            {strings.update_notification_restart_and_update || 'Restart and Update'}
           </button>
         )}
       </div>

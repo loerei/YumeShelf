@@ -6,6 +6,7 @@ import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../shared/types/ipc';
 import { ToastPill } from '../components/ToastPill';
 import { UpdateNotificationCard } from '../components/UpdateNotificationCard';
+import { useOptionalOverlay } from './OverlayProvider';
 import { TranslationSyncBanner } from '../components/TranslationSyncBanner';
 
 export type AppUpdatePhase = 'available' | 'downloading' | 'ready' | 'error';
@@ -259,6 +260,7 @@ export function NotificationProvider({
   electronAPI,
   fallbackFocusRef,
 }: NotificationProviderProps) {
+  const overlay = useOptionalOverlay();
   const api = electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
 
   const [toast, setToast] = useState<{ message: string; durationMs?: number; id: number } | null>(null);
@@ -501,11 +503,19 @@ export function NotificationProvider({
                     onStartDownload={startUpdateDownload}
                     onOpenDownloadPage={openUpdateDownloadPage}
                     onInstall={restartAndInstallUpdate}
-                    onOptOut={async () => {
-                      await scheduleInstallOnNextLaunch();
-                      dismissUpdate();
-                    }}
+                    onReviewUpdates={
+                      overlay ? () => overlay.openModal('updates-review') : undefined
+                    }
+                    onOptOut={
+                      activeUpdate.phase === 'ready'
+                        ? async () => {
+                            await scheduleInstallOnNextLaunch();
+                            dismissUpdate();
+                          }
+                        : undefined
+                    }
                     fallbackFocusRef={effectiveFallbackFocusRef}
+                    electronAPI={api}
                   />
                 )}
                 {activeTranslation && (

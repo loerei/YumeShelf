@@ -1,5 +1,6 @@
 import type { FileSystemProvider, GameEngineProfile, ResolvedSaveLocation } from '../types.js';
 import {
+  baseName,
   dirName,
   getExeStem,
   joinPaths,
@@ -873,6 +874,9 @@ export async function resolveGodotSave(
 }
 
 // --- Flash / AIR ---
+const FLASH_SHARED_HOST_NAMES = new Set(['localhost', '127.0.0.1']);
+const FLASH_GENERIC_EXE_DIRS = new Set(['bin', 'game', 'games', 'release', 'dist', 'build']);
+
 export async function resolveFlashSave(
   exeDir: string,
   exeStem: string,
@@ -885,12 +889,22 @@ export async function resolveFlashSave(
   if (await fs.exists(flashObjectsRoot)) {
     try {
       const identifiers = new Set<string>();
-      if (exeStem) identifiers.add(exeStem.toLowerCase());
+      const addIdentifier = (raw: string): void => {
+        const norm = raw.trim().normalize('NFC').toLowerCase();
+        if (norm) identifiers.add(norm);
+      };
+
+      if (exeStem) addIdentifier(exeStem);
+      const exeDirBase = baseName(normalizePath(exeDir)).normalize('NFC').toLowerCase();
+      if (exeDirBase && !FLASH_GENERIC_EXE_DIRS.has(exeDirBase)) {
+        addIdentifier(exeDirBase);
+      }
+
       try {
         const dirFiles = await fs.readdir(exeDir);
         for (const df of dirFiles) {
           if (df.toLowerCase().endsWith('.swf')) {
-            identifiers.add(df.replace(/\.swf$/i, '').toLowerCase());
+            addIdentifier(df.replace(/\.swf$/i, ''));
           }
         }
       } catch {
@@ -919,10 +933,24 @@ export async function resolveFlashSave(
 
       await scanDir(flashObjectsRoot);
 
+      const normRoot = normalizePath(flashObjectsRoot);
+
+      // Pass 1: game-specific subdirectory matching strictly below #SharedObjects/<id>/
       for (const solDir of allSolDirs) {
-        const lower = solDir.toLowerCase();
-        for (const id of identifiers) {
-          if (id && id.length > 2 && lower.includes(id)) {
+        const normSolDir = normalizePath(solDir);
+        const relAfterRoot = normSolDir.startsWith(`${normRoot}/`)
+          ? normSolDir.slice(normRoot.length + 1)
+          : '';
+        const relSegments = relAfterRoot.split('/').slice(1); // drop the <id> hash folder
+        const gameSubdirSegments = relSegments
+          .filter((seg) => !FLASH_SHARED_HOST_NAMES.has(seg.normalize('NFC').toLowerCase()))
+          .map((seg) => seg.normalize('NFC').toLowerCase());
+
+        if (gameSubdirSegments.length > 0) {
+          const matched = Array.from(identifiers).some((id) =>
+            gameSubdirSegments.some((seg) => (id.length > 2 ? seg.includes(id) : seg === id))
+          );
+          if (matched) {
             const files = await scanDirectoryForSaveFiles(solDir, fs, /\.sol$/i);
             return {
               path: solDir,
@@ -933,33 +961,50 @@ export async function resolveFlashSave(
             };
           }
         }
-        const subFiles = await fs.readdir(solDir).catch(() => []);
-        for (const sf of subFiles) {
-          const sfLower = sf.toLowerCase();
+      }
+
+      // Pass 2: shared host directory file-stem filtering (localhost / 127.0.0.1)
+      for (const solDir of allSolDirs) {
+        const solDirBase = baseName(normalizePath(solDir)).normalize('NFC').toLowerCase();
+        if (!FLASH_SHARED_HOST_NAMES.has(solDirBase)) continue;
+
+        const files = await scanDirectoryForSaveFiles(solDir, fs, /\.sol$/i);
+        const matchedFiles = files.filter((fileName) => {
+          const stem = fileName.replace(/\.sol$/i, '').normalize('NFC').toLowerCase();
           for (const id of identifiers) {
-            if (id && id.length > 2 && sfLower.includes(id)) {
-              const files = await scanDirectoryForSaveFiles(solDir, fs, /\.sol$/i);
-              return {
-                path: solDir,
-                confidence: 'high',
-                source: 'deterministic',
-                matchedStrategy: 'flash-sol',
-                files,
-              };
+            if (id.length > 2 ? stem.includes(id) : stem === id) {
+              return true;
             }
           }
+          return false;
+        });
+
+        if (matchedFiles.length > 0) {
+          return {
+            path: solDir,
+            confidence: 'medium',
+            source: 'deterministic',
+            matchedStrategy: 'flash-sol',
+            files: matchedFiles,
+          };
         }
       }
 
+      // Fallback: single non-shared-host directory or single-file directory
       if (allSolDirs.length === 1) {
-        const files = await scanDirectoryForSaveFiles(allSolDirs[0], fs, /\.sol$/i);
-        return {
-          path: allSolDirs[0],
-          confidence: 'high',
-          source: 'deterministic',
-          matchedStrategy: 'flash-sol',
-          files,
-        };
+        const onlyDir = allSolDirs[0];
+        const onlyDirBase = baseName(normalizePath(onlyDir)).normalize('NFC').toLowerCase();
+        const isSharedHost = FLASH_SHARED_HOST_NAMES.has(onlyDirBase);
+        const files = await scanDirectoryForSaveFiles(onlyDir, fs, /\.sol$/i);
+        if (!isSharedHost || files.length <= 1) {
+          return {
+            path: onlyDir,
+            confidence: 'high',
+            source: 'deterministic',
+            matchedStrategy: 'flash-sol',
+            files,
+          };
+        }
       }
     } catch {
       // ignore

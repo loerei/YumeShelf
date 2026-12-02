@@ -21,6 +21,7 @@ import tincDoubleAesJson from './formats/tinc-double-aes-json';
 import simpleKeyedJson from './formats/simple-keyed-json';
 import pureJson from './formats/pure-json';
 import bakinSgs from './formats/bakin-sgs';
+import flashSol from './formats/flash-sol';
 
 export type WriteSaveOptions = SaveCodecOptions & {
   isUpdates?: boolean;
@@ -90,6 +91,7 @@ export class SaveDataEngine {
       simpleKeyedJson,
       pureJson,
       bakinSgs,
+      flashSol,
     ];
   }
 

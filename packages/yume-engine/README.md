@@ -22,7 +22,7 @@ Headless Game Engine Binary Inspector, Icon Extractor, Save Resolver, and Codec 
 | `.sgs` (RPG Developer Bakin) | Supported (`data/savedata`, `savedata`) | Unsupported (no parser for proprietary `.sgs` binary; `BakinSgsSaveCodec` throws `UNSUPPORTED_FORMAT` instead of corrupting saves) |
 | `.dat`, `.save`, `.es3`, `.*` (Unity3D / .NET, `LocalLow`, `HKCU` Registry) | Folder resolver supported (`LocalLow`, `SaveData`, `Saves`, `.app`); no `HKCU` Registry reader | Partial: `.json` (`pure-json`, `keyed-json`, `tinc-double-aes-json`) and `.bin` (`UnityBinaryFormatterSaveCodec` via external `ModernSaveConverter`). Unsupported: `.es3`, `.dat`, extensionless saves, `HKCU` PlayerPrefs |
 | `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Unsupported (no GVAS codec; `.sav` currently assumes Wolf RPG) |
-| `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Unsupported (no AMF0 / AMF3 `.sol` codec) |
+| `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Read / Write (`FlashSolSaveCodec`: Adobe LSO AMF0 & AMF3) |
 | `.lsd` (RPG Maker 2000/2003) | Rule + resolver pattern | Unsupported (no LCF binary codec) |
 | `.rxdata` (RPG Maker XP) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
 | `.rvdata` (RPG Maker VX) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |

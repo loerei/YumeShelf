@@ -1862,6 +1862,7 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
       assert.equal(YumeEngine.isSupportedSaveFile('save.bin'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('save.json'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('savedata.json'), true);
+      assert.equal(YumeEngine.isSupportedSaveFile('save.sol'), true);
 
       assert.equal(YumeEngine.isSupportedSaveFile('save.txt'), false);
       assert.equal(YumeEngine.isSupportedSaveFile('save.dat'), false);
@@ -1870,7 +1871,7 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
 
     it('listSupportedSaveExtensions returns sorted canonical extension list', () => {
       const extensions = YumeEngine.listSupportedSaveExtensions();
-      assert.deepEqual(extensions, ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs']);
+      assert.deepEqual(extensions, ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol']);
     });
   });
 

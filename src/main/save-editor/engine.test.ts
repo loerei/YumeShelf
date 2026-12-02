@@ -3,6 +3,7 @@ import type * as fs from 'node:fs';
 import * as path from 'node:path';
 import { YumeEngine } from '@yumeshelf/engine';
 import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
+import flashSolFormat from './formats/flash-sol';
 import { createSaveEditorService } from './index';
 
 vi.mock('electron', () => ({
@@ -652,6 +653,152 @@ describe('SaveDataEngine', () => {
         expect(JSON.stringify(call)).not.toContain('alice');
         expect(JSON.stringify(call)).toContain('<USER_DIR>');
       }
+    });
+  });
+
+  describe('Flash .sol (AMF3) integration', () => {
+    function encodeU29(value: number): Buffer {
+      const v = value >>> 0;
+      if (v < 0x80) return Buffer.from([v]);
+      if (v < 0x4000) return Buffer.from([(v >> 7) | 0x80, v & 0x7f]);
+      if (v < 0x200000) return Buffer.from([(v >> 14) | 0x80, ((v >> 7) | 0x80) & 0xff, v & 0x7f]);
+      return Buffer.from([
+        (v >> 22) | 0x80,
+        ((v >> 15) | 0x80) & 0xff,
+        ((v >> 8) | 0x80) & 0xff,
+        v & 0xff,
+      ]);
+    }
+
+    function encodeAmf3InlineStr(s: string): Buffer {
+      if (s === '') return Buffer.from([0x01]);
+      const b = Buffer.from(s, 'utf8');
+      return Buffer.concat([encodeU29((b.length << 1) | 1), b]);
+    }
+
+    function buildAmf3SolFixture(soName: string, savedAtMs: number, gold: number, heroName: string): Buffer {
+      const amf3Int29 = Buffer.concat([Buffer.from([0x04]), encodeU29(gold & 0x1fffffff)]);
+      const amf3Date = Buffer.alloc(10);
+      amf3Date[0] = 0x08;
+      amf3Date[1] = 0x01;
+      amf3Date.writeDoubleBE(savedAtMs, 2);
+      const amf3Str = Buffer.concat([Buffer.from([0x06]), encodeAmf3InlineStr(heroName)]);
+
+      const body = Buffer.concat([
+        encodeAmf3InlineStr('gold'),
+        amf3Int29,
+        Buffer.from([0x00]),
+        encodeAmf3InlineStr('savedAt'),
+        amf3Date,
+        Buffer.from([0x00]),
+        encodeAmf3InlineStr('heroName'),
+        amf3Str,
+        Buffer.from([0x00]),
+      ]);
+
+      const soNameBuf = Buffer.from(soName, 'utf8');
+      const headerLen = 2 + 4 + 4 + 6 + 2 + soNameBuf.length + 4;
+      const header = Buffer.alloc(headerLen);
+      let pos = 0;
+      header.writeUInt16BE(0x00bf, pos);
+      pos += 2;
+      header.writeUInt32BE(headerLen + body.length - 6, pos);
+      pos += 4;
+      header.write('TCSO', pos, 4, 'ascii');
+      pos += 4;
+      Buffer.from([0x00, 0x04, 0x00, 0x00, 0x00, 0x00]).copy(header, pos);
+      pos += 6;
+      header.writeUInt16BE(soNameBuf.length, pos);
+      pos += 2;
+      soNameBuf.copy(header, pos);
+      pos += soNameBuf.length;
+      header.writeUInt32BE(3, pos);
+      return Buffer.concat([header, body]);
+    }
+
+    it('lists .sol files, sniffs rawData LSO headers on loadSave, skips config.loadMetadata, and preserves Date/int29 across surgical and full-object writeSave', async () => {
+      const savedAtMs = Date.UTC(2026, 0, 15, 12, 30, 0);
+      const initialSol = buildAmf3SolFixture('slot1', savedAtMs, 500, 'Aria');
+      const saveDir = path.resolve('/game/save');
+      const backupDir = path.join(saveDir, '.yumeshelf-backups');
+
+      const { customFs, entries } = createVirtualFs({
+        [path.join(saveDir, 'slot1.sol')]: initialSol,
+        [path.join(saveDir, 'save.dat')]: initialSol,
+      });
+
+      const config = makeConfig(customFs);
+      const engine = new SaveDataEngine(config);
+
+      // listSaveFiles() calls fmt.match(name) without rawData: .sol is listed, non-.sol save.dat is intentionally omitted
+      const listed = await engine.listSaveFiles('g1');
+      expect(listed).toEqual(['slot1.sol']);
+
+      // Explicit rawData sniffing delegation on non-.sol filename
+      expect(flashSolFormat.match('save.dat')).toBe(false);
+      expect(flashSolFormat.match('save.dat', initialSol)).toBe(true);
+
+      const sniffedLoad = await engine.loadSave('g1', 'save.dat');
+      expect(sniffedLoad.metadata.gameTitle).toBe('Flash (.sol) Save');
+      expect(sniffedLoad.data.gold).toBe(500);
+      expect(sniffedLoad.data.savedAt).toBeInstanceOf(Date);
+      expect((sniffedLoad.data.savedAt as Date).getTime()).toBe(savedAtMs);
+      expect(config.loadMetadata).not.toHaveBeenCalled();
+
+      // Load .sol by extension
+      const loaded = await engine.loadSave('g1', 'slot1.sol');
+      expect(loaded.metadata.gameTitle).toBe('Flash (.sol) Save');
+      expect(config.loadMetadata).not.toHaveBeenCalled();
+      expect(loaded.data.savedAt).toBeInstanceOf(Date);
+
+      const wireMetaSym = Symbol.for('yumeshelf.flashSolWireMeta');
+      const initialMeta = loaded.data[wireMetaSym] as {
+        datePaths: Map<string, { marker: string }>;
+        numberKinds: Map<string, string>;
+      };
+      expect(initialMeta.datePaths.get('savedAt')?.marker).toBe('amf3');
+      expect(initialMeta.numberKinds.get('gold')).toBe('int29');
+
+      // Surgical writeSave (isUpdates: true) + .yumeshelf-backups creation
+      const surgicalRes = await engine.writeSave(
+        'g1',
+        'slot1.sol',
+        { 'variables:gold': 999 },
+        { isUpdates: true }
+      );
+      expect(surgicalRes).toEqual({ ok: true });
+      const bakEntry = entries.get(path.join(backupDir, 'slot1.sol.bak'));
+      expect(bakEntry?.content).toEqual(initialSol);
+
+      const afterSurgical = await engine.loadSave('g1', 'slot1.sol');
+      expect(afterSurgical.data.gold).toBe(999);
+      expect(afterSurgical.data.heroName).toBe('Aria');
+      expect(afterSurgical.data.savedAt).toBeInstanceOf(Date);
+      expect((afterSurgical.data.savedAt as Date).getTime()).toBe(savedAtMs);
+      const surgicalMeta = afterSurgical.data[wireMetaSym] as {
+        datePaths: Map<string, { marker: string }>;
+        numberKinds: Map<string, string>;
+      };
+      expect(surgicalMeta.datePaths.get('savedAt')?.marker).toBe('amf3');
+      expect(surgicalMeta.numberKinds.get('gold')).toBe('int29');
+
+      // Full-object writeSave (isUpdates: false)
+      const fullObj = afterSurgical.data;
+      fullObj.gold = 1234;
+      const fullRes = await engine.writeSave('g1', 'slot1.sol', fullObj, { isUpdates: false });
+      expect(fullRes).toEqual({ ok: true });
+
+      const afterFull = await engine.loadSave('g1', 'slot1.sol');
+      expect(afterFull.data.gold).toBe(1234);
+      expect(afterFull.data.heroName).toBe('Aria');
+      expect(afterFull.data.savedAt).toBeInstanceOf(Date);
+      expect((afterFull.data.savedAt as Date).getTime()).toBe(savedAtMs);
+      const fullMeta = afterFull.data[wireMetaSym] as {
+        datePaths: Map<string, { marker: string }>;
+        numberKinds: Map<string, string>;
+      };
+      expect(fullMeta.datePaths.get('savedAt')?.marker).toBe('amf3');
+      expect(fullMeta.numberKinds.get('gold')).toBe('int29');
     });
   });
 });

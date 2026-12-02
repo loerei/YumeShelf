@@ -5,6 +5,8 @@ import {
   StalenessTracker,
   defaultStalenessErrorMessage,
 } from '../../utils/staleness-tracker.js';
+import { safeLog } from '../safe-log.js';
+import { extractFlashSolSchema } from './flash-sol.js';
 import type {
   EngineLogger,
   NormalizedSaveDto,
@@ -14,18 +16,17 @@ import type {
   SupportedSaveStrategy,
 } from '../../types.js';
 
-export function safeLog(
-  logger: EngineLogger | undefined,
-  level: 'debug' | 'info' | 'warn' | 'error',
-  message: string,
-  context?: Record<string, unknown>
-): void {
-  try {
-    logger?.[level]?.(message, context);
-  } catch {
-    // Telemetry and external logger failures MUST NEVER abort core business logic
-  }
-}
+export { safeLog };
+
+export type AddSaveFieldFn = (
+  tabId: string,
+  key: string,
+  rawVal: unknown,
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean',
+  customLabel?: string,
+  readOnly?: boolean
+) => void;
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   if (!val || typeof val !== 'object') return false;
@@ -520,6 +521,11 @@ export function extractSaveSchema(
 
     case 'bakin-sgs': {
       // Bakin SGS is unsupported for editing; return empty tabs/fields safely
+      break;
+    }
+
+    case 'flash-sol': {
+      extractFlashSolSchema(rawData, addField, options?.shouldCancel);
       break;
     }
 

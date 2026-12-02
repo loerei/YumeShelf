@@ -6,6 +6,17 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.3.3] - working
+
+### What Changed
+- Added native read/write support for Adobe Flash `.sol` (Local Shared Object) save files in the Save Editor.
+
+### For the Nerds
+- [engine] Added `FlashSolSaveCodec` (`packages/yume-engine/src/save-codecs/flash-sol.ts`) supporting Adobe LSO (`0x00BF...TCSO`) AMF0/AMF3 decoding and canonical reference-table re-encoding with wire-type metadata preservation (`Date`, `int29`, traits, arrays, and opaque binary fallbacks), schema projection (`packages/yume-engine/src/save-codecs/schema/flash-sol.ts`), and multi-game `localhost` scoping in `resolveFlashSave()`.
+- [save-editor] Added `FlashSolFormat` (`src/main/save-editor/formats/flash-sol.ts`) and registered it in `SaveDataEngine`.
+
+---
+
 ## [2.3.2] - 2026-11-28 — released
 
 ### What Changed

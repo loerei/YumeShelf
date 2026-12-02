@@ -35,6 +35,7 @@ export * from './renpy-pickle.js';
 export * from './bakin-sgs.js';
 export * from './unity-binary-formatter.js';
 export * from './tinc-double-aes-json.js';
+export * from './flash-sol.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(

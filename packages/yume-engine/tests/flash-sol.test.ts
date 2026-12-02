@@ -1,7 +1,20 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { FlashSolSaveCodec, FLASH_SOL_WIRE_META, SaveCodecError } from '../dist/index.js';
+import {
+  FlashSolSaveCodec,
+  FLASH_SOL_WIRE_META,
+  SaveCodecError,
+  YumeEngine,
+  detectSaveStrategy,
+  extractSaveSchema,
+  applySaveUpdates,
+  resolveFlashSave,
+  type CanonicalSaveStrategy,
+  type ShorthandSaveStrategy,
+  type SupportedSaveStrategy,
+} from '../dist/index.js';
+import { MockFileSystemProvider } from './fixtures/mock-fs-provider.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -720,6 +733,406 @@ describe('FlashSolSaveCodec', () => {
       const serialized = JSON.stringify(loggedEntries);
       assert.equal(serialized.includes('SecretPlayer'), false);
       assert.equal(serialized.includes(secretPath), false);
+    });
+  });
+
+  describe('Strategy Registration, Schema Flattening & Delta Updates', () => {
+    it('detects .sol files, sniffs LSO buffers, and enforces strategy type contracts', async () => {
+      const canonical: CanonicalSaveStrategy = 'flash-sol';
+      const shortSol: ShorthandSaveStrategy = 'sol';
+      const shortFlash: ShorthandSaveStrategy = 'flash';
+      // @ts-expect-error invalid strategy must not satisfy SupportedSaveStrategy
+      const invalidStrategy: SupportedSaveStrategy = 'invalid-flash-sol';
+      // @ts-expect-error decode requires Buffer, not string
+      void (() => FlashSolSaveCodec.decode('not-a-buffer'));
+      void canonical;
+      void shortSol;
+      void shortFlash;
+      void invalidStrategy;
+
+      const validLso = buildLso('hero', 3, [amf3Slot(amf3InlineStr('hp'), amf3Int29(100))]);
+      assert.equal(detectSaveStrategy('game.sol'), 'flash-sol');
+      assert.equal(detectSaveStrategy(undefined, validLso), 'flash-sol');
+      assert.equal(detectSaveStrategy('save.dat', validLso), 'flash-sol');
+      assert.equal(
+        detectSaveStrategy('save.dat', undefined, { [FLASH_SOL_WIRE_META]: {} }),
+        'flash-sol'
+      );
+      assert.equal(detectSaveStrategy('save.dat', Buffer.from('not-lso')), null);
+
+      assert.equal(YumeEngine.normalizeSaveStrategy('sol'), 'flash-sol');
+      assert.equal(YumeEngine.normalizeSaveStrategy('flash'), 'flash-sol');
+
+      for (const strat of ['flash-sol', 'sol', 'flash'] as const) {
+        const decoded = await YumeEngine.decodeSaveFile(strat, validLso);
+        assert.equal(decoded.hp, 100);
+        const reencoded = await YumeEngine.encodeSaveFile(strat, decoded);
+        assert.equal(Buffer.compare(validLso, reencoded), 0);
+      }
+    });
+
+    it('flattens nested objects, mixed arrays, and disambiguates root variables container', () => {
+      const mixedArr = Buffer.concat([
+        Buffer.from([0x09]),
+        u29((2 << 1) | 1), // denseCount = 2
+        amf3InlineStr('bonus'),
+        amf3Int29(50),
+        amf3InlineStr(''),
+        amf3Int29(10),
+        amf3Int29(20),
+      ]);
+      const varsObj = Buffer.concat([
+        Buffer.from([0x0a, 0x0b]),
+        amf3InlineStr(''),
+        amf3InlineStr('hp'),
+        amf3Int29(20),
+        amf3InlineStr(''),
+      ]);
+      const byteArr = Buffer.concat([
+        Buffer.from([0x0c]),
+        u29((2 << 1) | 1),
+        Buffer.from([0xaa, 0xbb]),
+      ]);
+      const raw = buildLso('schema', 3, [
+        amf3Slot(amf3InlineStr('gold'), amf3Int29(10)),
+        amf3Slot(amf3InlineStr('variables'), varsObj),
+        amf3Slot(amf3InlineStr('mixedArr'), mixedArr),
+        amf3Slot(amf3InlineStr('opaqueBlob'), byteArr),
+      ]);
+
+      const decoded = FlashSolSaveCodec.decode(raw);
+      const schema = extractSaveSchema('flash-sol', {
+        ...decoded,
+        $type: 'flash-sol',
+        _userMappings: [{ id: 'gold', name: 'Gold' }],
+      });
+
+      const byId = new Map(schema.fields.map((f) => [f.id, f]));
+      assert.equal(byId.get('variables:gold')?.value, 10);
+      assert.equal(byId.get('variables:variables.hp')?.value, 20);
+      assert.equal(byId.get('mixedArr:0')?.value, 10);
+      assert.equal(byId.get('mixedArr:1')?.value, 20);
+      assert.equal(byId.get('mixedArr:bonus')?.value, 50);
+      assert.equal(
+        schema.fields.some((f) => f.id.includes('_userMappings') || f.id.includes('$type')),
+        false
+      );
+      assert.equal(
+        schema.fields.some((f) => f.id.includes('opaqueBlob')),
+        false
+      );
+    });
+
+    it('guards dangerous containers, cycles, shouldCancel, and shared-DAG amplification in extractSaveSchema', () => {
+      const safeInput: Record<string, unknown> = { valid: 42 };
+      for (const bad of ['__proto__', 'constructor', 'prototype']) {
+        Object.defineProperty(safeInput, bad, {
+          value: { leaked: 1 },
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+      const schema = extractSaveSchema('flash-sol', safeInput);
+      assert.deepEqual(
+        schema.fields.map((f) => f.id),
+        ['variables:valid']
+      );
+
+      // shouldCancel across empty nested objects
+      assert.throws(
+        () =>
+          extractSaveSchema(
+            'flash-sol',
+            { emptyObj: {} },
+            { shouldCancel: () => true }
+          ),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      // Cyclic object graph termination without stack overflow
+      const cyclic: Record<string, unknown> = { ok: 1 };
+      cyclic.self = cyclic;
+      const cyclicSchema = extractSaveSchema('flash-sol', cyclic);
+      assert.deepEqual(
+        cyclicSchema.fields.map((f) => f.id),
+        ['variables:ok']
+      );
+
+      // 22-level 2-way shared DAG amplification protection (< 500 bytes AMF3)
+      // Construct leaf first (amf3Objects[0]), then each level references previous object twice.
+      // Encode bottom-up in a single LSO slot.
+      const dagNodes: Buffer[] = [];
+      dagNodes.push(
+        Buffer.concat([
+          Buffer.from([0x0a, 0x0b]),
+          amf3InlineStr(''),
+          amf3InlineStr('leaf'),
+          amf3Int29(1),
+          amf3InlineStr(''),
+        ])
+      );
+      for (let lvl = 1; lvl <= 22; lvl++) {
+        // Object at index `lvl` references object at index `lvl - 1` for both 'l' and 'r'
+        dagNodes.push(
+          Buffer.concat([
+            Buffer.from([0x0a, 0x01]), // trait ref 0
+            amf3InlineStr('l'),
+            amf3ObjRef(0x0a, lvl - 1),
+            amf3InlineStr('r'),
+            amf3ObjRef(0x0a, lvl - 1),
+            amf3InlineStr(''),
+          ])
+        );
+      }
+      // Wait: top-down order is required for AMF3 forward references (parent must appear before child? No, in AMF3 parent is pushed onto amf3Objects BEFORE its children, so parent is at index 0 and child is at index 1!).
+      // Let's build top-down: root (idx 0) -> level 1 (idx 1) -> ... -> level 22 (idx 22).
+      const topDownChunks: Buffer[] = [];
+      for (let lvl = 0; lvl < 22; lvl++) {
+        topDownChunks.push(
+          Buffer.concat([
+            lvl === 0 ? Buffer.from([0x0a, 0x0b]) : Buffer.from([0x0a, 0x01]),
+            ...(lvl === 0 ? [amf3InlineStr('')] : []),
+            lvl === 0 ? amf3InlineStr('l') : amf3StrRef(2), // 'l' is string idx 2 ('dag' is 0, 'l' is 1? Let's just use inline strings!)
+          ])
+        );
+      }
+      void topDownChunks;
+
+      // Clean top-down builder with inline strings:
+      const dagPayloadParts: Buffer[] = [];
+      for (let lvl = 0; lvl < 22; lvl++) {
+        dagPayloadParts.push(
+          Buffer.concat([
+            lvl === 0 ? Buffer.from([0x0a, 0x0b]) : Buffer.from([0x0a, 0x01]),
+            ...(lvl === 0 ? [amf3InlineStr('')] : []),
+            amf3InlineStr('l'),
+          ])
+        );
+      }
+      // Leaf at index 22:
+      dagPayloadParts.push(
+        Buffer.concat([
+          Buffer.from([0x0a, 0x01]),
+          amf3InlineStr('v'),
+          amf3Int29(1),
+          amf3InlineStr(''),
+        ])
+      );
+      // Close each level from 21 down to 0 by adding 'r' -> ref(lvl + 1) and ''
+      for (let lvl = 21; lvl >= 0; lvl--) {
+        dagPayloadParts.push(
+          Buffer.concat([amf3InlineStr('r'), amf3ObjRef(0x0a, lvl + 1), amf3InlineStr('')])
+        );
+      }
+      const dagRaw = buildLso('dag', 3, [
+        amf3Slot(amf3InlineStr('dag'), Buffer.concat(dagPayloadParts)),
+      ]);
+      assert.ok(dagRaw.length < 500, `Expected <500 bytes, got ${dagRaw.length}`);
+      const dagDecoded = FlashSolSaveCodec.decode(dagRaw);
+      assert.throws(
+        () => extractSaveSchema('flash-sol', dagDecoded),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+    });
+
+    it('applies surgical deltas, preserves associative array keys & wire meta, and guards invalid paths', async () => {
+      const mixedArr = Buffer.concat([
+        Buffer.from([0x09]),
+        u29((2 << 1) | 1),
+        amf3InlineStr('bonus'),
+        amf3Int29(50),
+        amf3InlineStr(''),
+        amf3Int29(10),
+        amf3Int29(20),
+      ]);
+      const pureAssoc = Buffer.concat([
+        Buffer.from([0x09, 0x01]),
+        amf3InlineStr('tag'),
+        amf3Int29(1),
+        amf3InlineStr(''),
+      ]);
+      const varsObj = Buffer.concat([
+        Buffer.from([0x0a, 0x0b]),
+        amf3InlineStr(''),
+        amf3InlineStr('hp'),
+        amf3Int29(20),
+        amf3InlineStr(''),
+      ]);
+      const raw = buildLso('delta', 3, [
+        amf3Slot(amf3InlineStr('gold'), amf3Int29(10)),
+        amf3Slot(amf3InlineStr('variables'), varsObj),
+        amf3Slot(amf3InlineStr('mixedArr'), mixedArr),
+        amf3Slot(amf3InlineStr('pureAssoc'), pureAssoc),
+        amf3Slot(amf3InlineStr('negZeroTest'), amf3Int29(5)),
+        amf3Slot(amf3InlineStr('nanTest'), amf3Int29(5)),
+      ]);
+
+      const warnings: string[] = [];
+      const logger = {
+        warn: (msg: string) => {
+          warnings.push(msg);
+        },
+      };
+
+      const updatedBuf = await applySaveUpdates(
+        'flash-sol',
+        raw,
+        {
+          'variables:gold': 99,
+          'variables:variables.hp': 50,
+          'mixedArr:bonus': 77,
+          'pureAssoc:tag': 88,
+          'variables:negZeroTest': -0,
+          'variables:nanTest': Number.NaN,
+          'safe.__proto__:field': 1,
+          'missing.child:field': 1,
+          'gold.child:field': 2,
+          'mixedArr:length': -1,
+          'mixedArr:abc': 9,
+          'mixedArr:-1': 9,
+          'mixedArr:1.5': 9,
+          'mixedArr:999': 9,
+          'mixedArr:': 9,
+          'mixedArr: 1 ': 9,
+          'mixedArr:01': 9,
+          'mixedArr:1e2': 9,
+        },
+        { logger }
+      );
+
+      assert.ok(warnings.length >= 3);
+      const redecoded = FlashSolSaveCodec.decode(updatedBuf);
+      assert.equal(redecoded.gold, 99);
+      assert.equal((redecoded.variables as Record<string, unknown>).hp, 50);
+      assert.equal((redecoded.mixedArr as unknown[])[0], 10);
+      assert.equal((redecoded.mixedArr as unknown[])[1], 20);
+      assert.equal((redecoded.mixedArr as unknown as Record<string, unknown>).bonus, 77);
+      assert.equal((redecoded.mixedArr as unknown[]).length, 2);
+      assert.equal((redecoded.pureAssoc as Record<string, unknown>).tag, 88);
+      assert.equal(Object.is(redecoded.negZeroTest, 0), true);
+      assert.equal(redecoded.nanTest, 0);
+
+      // Non-blocking logger resilience
+      const throwingLogger = {
+        warn: () => {
+          throw new Error('logger failure');
+        },
+      };
+      const resilientBuf = await applySaveUpdates(
+        'flash-sol',
+        raw,
+        {
+          'safe.__proto__:field': 1,
+          'mixedArr:999': 2,
+          'variables:gold': 123,
+        },
+        { logger: throwingLogger }
+      );
+      assert.equal(FlashSolSaveCodec.decode(resilientBuf).gold, 123);
+    });
+  });
+
+  describe('resolveFlashSave() multi-game localhost isolation', () => {
+    it('prefers game-specific subdir over shared localhost file and isolates shared hosts', async () => {
+      const fs = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      const root = 'C:/Users/Test/AppData/Roaming/Macromedia/Flash Player/#SharedObjects/ID123';
+      fs.writeFile(`${root}/localhost/FlashGame/save.sol`, 'a');
+      fs.writeFile(`${root}/localhost/FlashGame.sol`, 'b');
+      fs.writeFile(`${root}/localhost/OtherGame.sol`, 'c');
+
+      const res = await resolveFlashSave('D:/Games/FlashGame', 'FlashGame', fs);
+      assert.ok(res);
+      assert.equal(res.confidence, 'high');
+      assert.equal(res.path, `${root}/localhost/FlashGame`);
+      assert.deepEqual(res.files, ['save.sol']);
+    });
+
+    it('filters shared localhost and 127.0.0.1 files by stem with medium confidence and returns null when unmatched multi-file', async () => {
+      const fs = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      const root = 'C:/Users/Test/AppData/Roaming/Macromedia/Flash Player/#SharedObjects/ID123';
+      fs.writeFile(`${root}/localhost/HeroQuest.sol`, 'a');
+      fs.writeFile(`${root}/localhost/OtherGame.sol`, 'b');
+
+      const matched = await resolveFlashSave('D:/Games/Hero', 'HeroQuest', fs);
+      assert.ok(matched);
+      assert.equal(matched.confidence, 'medium');
+      assert.deepEqual(matched.files, ['HeroQuest.sol']);
+
+      const unmatched = await resolveFlashSave('D:/Games/Unknown', 'UnknownGame', fs);
+      assert.equal(unmatched, null);
+
+      const fs127 = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fs127.writeFile(`${root}/127.0.0.1/SpaceShooter.sol`, 'a');
+      fs127.writeFile(`${root}/127.0.0.1/Other.sol`, 'b');
+      const matched127 = await resolveFlashSave('D:/Games/Space', 'SpaceShooter', fs127);
+      assert.ok(matched127);
+      assert.equal(matched127.confidence, 'medium');
+      assert.deepEqual(matched127.files, ['SpaceShooter.sol']);
+    });
+
+    it('supports single non-shared-host fallback, excludes generic exeDir names, normalizes NFC/NFD, and guards ancestor & short-id collisions', async () => {
+      // Single non-shared-host fallback
+      const fsSingle = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      const root = 'C:/Users/Test/AppData/Roaming/Macromedia/Flash Player/#SharedObjects/ID123';
+      fsSingle.writeFile(`${root}/example.com/save.sol`, 'a');
+      const singleRes = await resolveFlashSave('D:/Games/Any', 'Unrelated', fsSingle);
+      assert.ok(singleRes);
+      assert.equal(singleRes.confidence, 'high');
+
+      // Generic exeDir exclusion ('bin' / 'game')
+      const fsGeneric = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsGeneric.writeFile(`${root}/localhost/bin.sol`, 'a');
+      fsGeneric.writeFile(`${root}/localhost/MyFlash.sol`, 'b');
+      const genericRes = await resolveFlashSave('D:/Games/MyFlash/bin', 'player', fsGeneric);
+      assert.equal(genericRes, null);
+
+      // Bidirectional NFC/NFD & case normalization
+      const fsUnicode = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      const nfc = 'Caf\u00e9'.normalize('NFC');
+      const nfd = 'Caf\u00e9'.normalize('NFD');
+      fsUnicode.writeFile(`${root}/localhost/${nfd.toLowerCase()}.sol`, 'a');
+      fsUnicode.writeFile(`${root}/localhost/other.sol`, 'b');
+      const uniRes1 = await resolveFlashSave('D:/Games', nfc, fsUnicode);
+      assert.ok(uniRes1);
+      assert.deepEqual(uniRes1.files, [`${nfd.toLowerCase()}.sol`]);
+
+      const fsUnicode2 = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsUnicode2.writeFile(`${root}/localhost/${nfc.toUpperCase()}/save.sol`, 'a');
+      const uniRes2 = await resolveFlashSave('D:/Games', nfd, fsUnicode2);
+      assert.ok(uniRes2);
+      assert.equal(uniRes2.confidence, 'high');
+
+      // Ancestor OS/Flash path-segment collision guard ('FlashPlayer' / 'Flash')
+      const fsAncestor = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsAncestor.writeFile(`${root}/localhost/FlashPlayer.sol`, 'a');
+      fsAncestor.writeFile(`${root}/localhost/OtherGame.sol`, 'b');
+      const ancRes = await resolveFlashSave('D:/Games/Flash', 'FlashPlayer', fsAncestor);
+      assert.ok(ancRes);
+      assert.equal(ancRes.confidence, 'medium');
+      assert.deepEqual(ancRes.files, ['FlashPlayer.sol']);
+
+      // Short-identifier boundary (id.length <= 2)
+      const fsShort = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsShort.writeFile(`${root}/localhost/ab.sol`, 'a');
+      fsShort.writeFile(`${root}/localhost/about.sol`, 'b');
+      const shortRes = await resolveFlashSave('D:/Games/x', 'ab', fsShort);
+      assert.ok(shortRes);
+      assert.equal(shortRes.confidence, 'medium');
+      assert.deepEqual(shortRes.files, ['ab.sol']);
+
+      const fsShortMiss = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsShortMiss.writeFile(`${root}/localhost/about.sol`, 'a');
+      fsShortMiss.writeFile(`${root}/localhost/cab.sol`, 'b');
+      assert.equal(await resolveFlashSave('D:/Games/x', 'ab', fsShortMiss), null);
+
+      const fsShortSubdir = new MockFileSystemProvider({ appDataPath: 'C:/Users/Test/AppData/Roaming' });
+      fsShortSubdir.writeFile(`${root}/localhost/about/save.sol`, 'a');
+      fsShortSubdir.writeFile(`${root}/localhost/ab/save.sol`, 'b');
+      const shortSubRes = await resolveFlashSave('D:/Games/x', 'ab', fsShortSubdir);
+      assert.ok(shortSubRes);
+      assert.equal(shortSubRes.confidence, 'high');
+      assert.equal(shortSubRes.path, `${root}/localhost/ab`);
     });
   });
 });

@@ -68,3 +68,50 @@ export function safeJsonParse(text: string): any {
   });
   return sanitizeDeep(parsed);
 }
+
+export function isPlainObject(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  if (
+    val instanceof Set ||
+    val instanceof Map ||
+    val instanceof Date ||
+    val instanceof RegExp ||
+    (typeof Buffer !== 'undefined' && Buffer.isBuffer(val))
+  ) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(val);
+  return proto === null || proto === Object.prototype;
+}
+
+export function normalizeScalarValue(
+  rawVal: unknown,
+  targetType: 'number' | 'string' | 'boolean'
+): number | string | boolean {
+  if (targetType === 'boolean') {
+    return Boolean(rawVal);
+  }
+  if (typeof rawVal === 'number') {
+    return Number.isFinite(rawVal) ? (Object.is(rawVal, -0) ? 0 : rawVal) : 0;
+  }
+  if (typeof rawVal === 'string') {
+    return rawVal;
+  }
+  if (typeof rawVal === 'boolean') {
+    return rawVal;
+  }
+  if (rawVal === null || rawVal === undefined) {
+    return targetType === 'string' ? '' : 0;
+  }
+  return 0;
+}
+
+export function inferScalarTargetType(
+  existing: unknown,
+  fallback: 'number' | 'string' | 'boolean' = 'number'
+): 'number' | 'string' | 'boolean' {
+  if (typeof existing === 'string') return 'string';
+  if (typeof existing === 'boolean') return 'boolean';
+  if (typeof existing === 'number') return 'number';
+  return fallback;
+}

@@ -13,7 +13,16 @@ import { RenpyPickleSaveCodec } from './renpy-pickle.js';
 import { BakinSgsSaveCodec } from './bakin-sgs.js';
 import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
-import { isDangerousKey, sanitizeDeep, createSafeDict, safeJsonParse } from './sanitize.js';
+import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
+import {
+  isDangerousKey,
+  sanitizeDeep,
+  createSafeDict,
+  safeJsonParse,
+  isPlainObject,
+  normalizeScalarValue,
+  inferScalarTargetType,
+} from './sanitize.js';
 import type {
   CanonicalSaveStrategy,
   SaveCodecContext,
@@ -22,6 +31,7 @@ import type {
   SupportedSaveStrategy,
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
+import { applyFlashSolDelta } from './schema/flash-sol.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -68,6 +78,9 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'keyed-json': 'keyed-json',
     'simple-keyed': 'keyed-json',
     'simple-keyed-json': 'keyed-json',
+    'flash-sol': 'flash-sol',
+    'sol': 'flash-sol',
+    'flash': 'flash-sol',
     'generic': 'generic',
   }
 );
@@ -88,9 +101,12 @@ export function detectSaveStrategy(
   jsonData?: any,
   options?: SaveCodecOptions
 ): string | null {
-  // 1. Prioritize $type check first
+  // 1. Prioritize $type / wire-meta check first
   if (jsonData?.$type === 'TincDoubleAesJsonSave') {
     return 'tinc-double-aes-json';
+  }
+  if (Boolean(jsonData?.[FLASH_SOL_WIRE_META])) {
+    return 'flash-sol';
   }
 
   // 2. Preserve dedicated non-JSON format invariants
@@ -106,12 +122,16 @@ export function detectSaveStrategy(
     if (baseName.endsWith('.save')) return 'renpy-pickle';
     if (baseName.endsWith('.sgs')) return 'bakin-sgs';
     if (baseName.endsWith('.bin')) return 'unity-binary-formatter';
+    if (baseName.endsWith('.sol')) return 'flash-sol';
   }
 
-  // 3. Conditional TINC buffer sniffing check
+  // 3. Conditional TINC / Flash LSO buffer sniffing check
   if (rawBuffer) {
     if (TincDoubleAesJsonSaveCodec.sniff(rawBuffer, options)) {
       return 'tinc-double-aes-json';
+    }
+    if (FlashSolSaveCodec.sniff(rawBuffer)) {
+      return 'flash-sol';
     }
   }
 
@@ -133,7 +153,7 @@ export function isSupportedSaveFile(fileName: string): boolean {
 }
 
 export function listSupportedSaveExtensions(): string[] {
-  return ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs'];
+  return ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
 }
 
 function normalizeStrategy(
@@ -209,6 +229,11 @@ export async function decodeSaveFile(
     case 'modern-save-converter':
       return UnityBinaryFormatterSaveCodec.decode(rawBuffer, context);
 
+    case 'flash-sol':
+    case 'sol':
+    case 'flash':
+      return FlashSolSaveCodec.decode(rawBuffer, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
@@ -270,50 +295,17 @@ export async function encodeSaveFile(
     case 'modern-save-converter':
       return UnityBinaryFormatterSaveCodec.encode(jsonData, context);
 
+    case 'flash-sol':
+    case 'sol':
+    case 'flash':
+      return FlashSolSaveCodec.encode(jsonData, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
         'UNSUPPORTED_FORMAT'
       );
   }
-}
-
-function isPlainObject(val: unknown): val is Record<string, unknown> {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === null || proto === Object.prototype;
-}
-
-function normalizeScalarValue(
-  rawVal: unknown,
-  targetType: 'number' | 'string' | 'boolean'
-): number | string | boolean {
-  if (targetType === 'boolean') {
-    return Boolean(rawVal);
-  }
-  if (typeof rawVal === 'number') {
-    return Number.isFinite(rawVal) ? (Object.is(rawVal, -0) ? 0 : rawVal) : 0;
-  }
-  if (typeof rawVal === 'string') {
-    return rawVal;
-  }
-  if (typeof rawVal === 'boolean') {
-    return rawVal;
-  }
-  if (rawVal === null || rawVal === undefined) {
-    return targetType === 'string' ? '' : 0;
-  }
-  return 0;
-}
-
-function inferScalarTargetType(
-  existing: unknown,
-  fallback: 'number' | 'string' | 'boolean' = 'number'
-): 'number' | 'string' | 'boolean' {
-  if (typeof existing === 'string') return 'string';
-  if (typeof existing === 'boolean') return 'boolean';
-  if (typeof existing === 'number') return 'number';
-  return fallback;
 }
 
 function extractRpgMakerRootForUpdate(save: Record<string, unknown>): Record<string, unknown> {
@@ -703,6 +695,17 @@ export async function applySaveUpdates(
             inferScalarTargetType(tincData[key], 'number')
           );
         }
+        break;
+      }
+
+      case 'flash-sol': {
+        applyFlashSolDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
         break;
       }
 

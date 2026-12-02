@@ -254,7 +254,8 @@ export type CanonicalSaveStrategy =
   | 'rpg-maker-mz'
   | 'bakin-sgs'
   | 'pure-json'
-  | 'keyed-json';
+  | 'keyed-json'
+  | 'flash-sol';
 
 export type ShorthandSaveStrategy =
   | 'renpy'
@@ -277,6 +278,8 @@ export type ShorthandSaveStrategy =
   | 'keyed-json'
   | 'simple-keyed'
   | 'simple-keyed-json'
+  | 'sol'
+  | 'flash'
   | 'generic';
 
 export type SupportedSaveStrategy = CanonicalSaveStrategy | ShorthandSaveStrategy;

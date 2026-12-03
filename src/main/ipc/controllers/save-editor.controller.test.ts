@@ -1951,7 +1951,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         });
 
         it('resolves paths.engine === unity when record.engine === Unity and saveFolderOverride is set across list, load, and rename', async () => {
-            const gameDir = 'C:\\Games\\UnityOverride';
+            const gameDir = 'C:/Games/UnityOverride';
             const exePath = path.join(gameDir, 'Game.exe');
             const overrideDir = 'D:\\CustomSaves\\UnitySlot';
             const slotPath = path.join(overrideDir, 'GameSaveSlot_0');
@@ -2047,7 +2047,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 expect('password' in writeCalls[0].o).toBe(false);
 
                 // Direct service writeSaveData ignores injected options.password in both signatures
-                const gameDir = 'C:\\Games\\WriteStrip';
+                const gameDir = 'C:/Games/WriteStrip';
                 const exePath = path.join(gameDir, 'Game.exe');
                 const saveDir = path.join(gameDir, 'Saves');
                 const savePath = path.join(saveDir, 'slot1.es3');

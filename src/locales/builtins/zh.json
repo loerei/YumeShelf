@@ -340,7 +340,7 @@
     "save_editor_all": "全部",
     "save_editor_show_empty": "显示空变量",
     "save_editor_truncate_fields": "截断过长字段",
-    "save_editor_copy_json_tooltip": "复制字段 JSON（供 AI 使用）",
+    "save_editor_copy_json_tooltip": "复制字段 JSON",
     "save_editor_copied_json_tooltip": "已复制字段 JSON",
     "save_editor_export_json_tooltip": "导出字段 JSON",
     "save_editor_show_important": "始终显示重要项",

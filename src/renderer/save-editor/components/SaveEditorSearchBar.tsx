@@ -740,12 +740,12 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           aria-label={
             copiedJson
               ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
-              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON (for AI)'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON'
           }
           data-tooltip={
             copiedJson
               ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
-              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON (for AI)'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON'
           }
           data-tooltip-compact="true"
           aria-disabled={isJsonActionDisabled}

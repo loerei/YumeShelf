@@ -343,7 +343,7 @@
     "save_editor_all": "Tất cả",
     "save_editor_show_empty": "Hiện biến trống",
     "save_editor_truncate_fields": "Thu gọn tên dài",
-    "save_editor_copy_json_tooltip": "Sao chép JSON biến (cho AI)",
+    "save_editor_copy_json_tooltip": "Sao chép JSON biến",
     "save_editor_copied_json_tooltip": "Đã sao chép JSON biến",
     "save_editor_export_json_tooltip": "Xuất file JSON biến",
     "save_editor_show_important": "Luôn hiện mục quan trọng",

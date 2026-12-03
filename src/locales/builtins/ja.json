@@ -339,7 +339,7 @@
     "save_editor_all": "すべて",
     "save_editor_show_empty": "空の変数を表示",
     "save_editor_truncate_fields": "長い項目名を省略",
-    "save_editor_copy_json_tooltip": "JSON項目をコピー (AI用)",
+    "save_editor_copy_json_tooltip": "JSON項目をコピー",
     "save_editor_copied_json_tooltip": "JSON項目をコピーしました",
     "save_editor_export_json_tooltip": "JSON項目を書き出し",
     "save_editor_show_important": "重要な項目を常に表示",

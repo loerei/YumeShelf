@@ -352,6 +352,8 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     const labelEl = container.querySelector('label.data-label');
     expect(labelEl).toHaveAttribute('for', 'field-switches:1');
     expect(labelEl?.textContent).toBe('Boss Defeated');
+    expect(labelEl).toHaveAttribute('data-tooltip', 'Boss Defeated');
+    expect(labelEl).toHaveAttribute('data-tooltip-compact', 'true');
 
     const toggle = screen.getByRole('switch', { name: 'Boss Defeated' });
     expect(toggle).toHaveAttribute('type', 'checkbox');
@@ -426,6 +428,10 @@ describe('SaveFieldRow (Memoized Presentational Row)', () => {
 
     const rows = container.querySelectorAll('.save-field-row');
     expect(rows).toHaveLength(3);
+    expect(rows[0].querySelector('.data-id')).toHaveAttribute('data-tooltip', '#1');
+    expect(rows[0].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Gold');
+    expect(rows[1].querySelector('.data-id')).toHaveAttribute('data-tooltip', '#2');
+    expect(rows[1].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Title');
     expect(rows[1]).toHaveClass('is-dirty');
     expect(rows[1]).toHaveAttribute('data-dirty', 'true');
 
@@ -1097,7 +1103,16 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
     const labelBlock = css.match(/\.save-field-label\s*\{([^}]+)\}/);
     expect(labelBlock).not.toBeNull();
     expect(labelBlock![1]).toMatch(/color:\s*var\(--text-sub\)/);
-    expect(labelBlock![1]).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(labelBlock![1]).toMatch(/min-width:\s*0/);
+    expect(labelBlock![1]).toMatch(/white-space:\s*nowrap/);
+    expect(labelBlock![1]).toMatch(/overflow:\s*hidden/);
+    expect(labelBlock![1]).toMatch(/text-overflow:\s*ellipsis/);
+
+    const dataIdBlock = /\.data-id\s*\{([^}]*)\}/.exec(css);
+    expect(dataIdBlock).not.toBeNull();
+    expect(dataIdBlock![1]).toMatch(/min-width:\s*0/);
+    expect(dataIdBlock![1]).toMatch(/max-width:\s*50%/);
+    expect(dataIdBlock![1]).toMatch(/text-overflow:\s*ellipsis/);
 
     expect(css).toMatch(/\.virtualized-table-number-input-wrapper\s*\{[^}]*\}/);
     expect(css).toMatch(

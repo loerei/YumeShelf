@@ -419,6 +419,11 @@ export function SaveEditorContent({
     searchQuery,
     filters.showEmpty,
     filters.showImportant,
+    filters.exactMatch,
+    filters.searchName,
+    filters.searchValue,
+    filters.searchIndex,
+    filters.switchFilter,
     rowVirtualizer,
     fileStatus.state,
   ]);

@@ -840,7 +840,7 @@ describe('SaveEditorSearchBar', () => {
       const copiedParsed = JSON.parse(writeText.mock.calls[0][0]);
       expect(copiedParsed.fileName).toBe('slot1.sav');
       expect(copiedParsed.fields).toEqual([
-        { id: 'variables:1', tab: 'variables', key: '1', label: 'Gold', type: 'number', value: 500 },
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', type: 'number', value: 500 },
       ]);
       expect(buttons[0]).toHaveAttribute('data-tooltip', 'Copied fields JSON');
 
@@ -904,7 +904,12 @@ describe('SaveEditorSearchBar', () => {
         await flushPromises();
       });
       expect(writeText).toHaveBeenCalledTimes(1);
-      expect(JSON.parse(writeText.mock.calls[0][0]).fileName).toBe('slot1.sav');
+      const aiCopiedParsed = JSON.parse(writeText.mock.calls[0][0]);
+      expect(aiCopiedParsed.fileName).toBe('slot1.sav');
+      expect(aiCopiedParsed.fields).toEqual([
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', type: 'number', value: 100 },
+        { id: 'switches:1', tabId: 'switches', key: '1', label: 'Clear', type: 'boolean', value: false },
+      ]);
 
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Copy Skill' }));

@@ -694,9 +694,9 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
 
   const handleCopyJson = async () => {
     const content = buildCurrentExportPayload();
-    if (!content) return;
+    if (!content || !navigator.clipboard?.writeText) return;
     try {
-      await navigator.clipboard?.writeText(content);
+      await navigator.clipboard.writeText(content);
       setCopiedJson(true);
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current);

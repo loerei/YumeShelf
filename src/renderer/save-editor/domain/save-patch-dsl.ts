@@ -29,12 +29,12 @@ description: Generate atomic YumeShelf Save Editor line-DSL patches from exporte
 
 ## Role & Output Contract
 Read the exported save-fields JSON array and produce exact updates matching the user's goal.
-Each field entry has \`id\`, \`tabId\`, \`key\`, \`label\`, \`type\`, \`value\`, and optional \`labelOriginal\` or \`readOnly\`.
+Each field entry has \`id\`, \`tabId\`, \`key\`, \`label\`, \`type\`, \`value\`, and optional \`translatedLabel\` or \`readOnly\`.
 Output ONLY one fenced code block containing valid YumeShelf Line DSL statements and \`#\` comments, with zero prose outside the block, so the user can paste and execute directly.
 
 ## Line DSL Syntax
 - Comments: \`# ...\` or \`// ...\` outside quotes. Blank lines are ignored.
-- Statement format: \`<field.id> <op> <value>\` (wrap \`<field.id>\` in JSON double quotes \`"..."\` only if it contains whitespace or \`=\`).
+- Statement format: \`<field.id> <op> <value>\` (wrap \`<field.id>\` in JSON double quotes \`"..."\` if it contains whitespace, \`=\`, \`#\`, or \`//\`).
 
 | \`field.type\` | Allowed \`<op>\` | \`<value>\` Format | Example |
 | :--- | :--- | :--- | :--- |

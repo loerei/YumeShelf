@@ -403,12 +403,13 @@ export function buildVirtualRows({
 
 export interface ExportedSaveFieldEntry {
   readonly id: string;
-  readonly tab: string;
+  readonly tabId: string;
   readonly key: string;
   readonly label: string;
   readonly translatedLabel?: string;
   readonly type: SaveFieldDto['type'];
   readonly value: unknown;
+  readonly readOnly?: boolean;
 }
 
 /**
@@ -425,25 +426,30 @@ export function buildSaveFieldsExportJson(params: {
   const { dto, filters, translations, modifiedFields, getTranslationFn } = params;
   const fields: ExportedSaveFieldEntry[] = [];
   for (const field of dto.fields) {
+    const hasOverride = modifiedFields && Object.hasOwn(modifiedFields, field.id);
+    const currentValue = hasOverride ? modifiedFields[field.id] : field.value;
+    const effectiveField =
+      hasOverride && currentValue !== undefined && currentValue !== null
+        ? ({ ...field, value: currentValue } as SaveFieldDto)
+        : field;
     if (
       !filters.showEmpty &&
-      isEmptyField(field) &&
-      !(filters.showImportant && isImportantField(field))
+      isEmptyField(effectiveField) &&
+      !(filters.showImportant && isImportantField(effectiveField))
     ) {
       continue;
     }
     const rawLabel = field.label || '';
     const translated = getTranslationFn(translations, rawLabel.trim().normalize('NFC'));
-    const hasOverride = modifiedFields && Object.hasOwn(modifiedFields, field.id);
-    const currentValue = hasOverride ? modifiedFields[field.id] : field.value;
     fields.push({
       id: field.id,
-      tab: field.tabId,
+      tabId: field.tabId,
       key: field.key,
       label: rawLabel,
       ...(translated && translated !== rawLabel ? { translatedLabel: translated } : {}),
       type: field.type,
       value: currentValue,
+      ...(field.readOnly ? { readOnly: true } : {}),
     });
   }
   return JSON.stringify(

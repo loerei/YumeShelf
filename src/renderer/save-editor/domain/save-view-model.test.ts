@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NormalizedSaveDto, SaveFieldDto } from '@yumeshelf/engine/types';
 import {
+  buildSaveFieldsExportJson,
   buildVirtualRows,
   buildVisibleTabs,
   computeGridColumnCount,
@@ -450,5 +451,34 @@ describe('save-view-model (Pure Save Editor Projection)', () => {
       expect(vars2Col.rows[0].fields.map((f) => f.id)).toEqual(['variables:1', 'variables:2']);
       expect(vars2Col.rows[1].fields.map((f) => f.id)).toEqual(['variables:3']);
     }
+  });
+
+  it('exports tabId, readOnly flag, and fields edited from empty to non-empty when showEmpty is false', () => {
+    const dto: NormalizedSaveDto = {
+      gameKey: 'g1',
+      fileName: 'slot1.sav',
+      strategy: 'rpg-maker-mv',
+      tabs: [{ id: 'variables', label: 'Variables', count: 3 }],
+      fields: [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Variable 1', value: 0, type: 'number' },
+        { id: 'variables:2', tabId: 'variables', key: '2', label: 'Variable 2', value: 0, type: 'number' },
+        { id: 'variables:3', tabId: 'variables', key: '3', label: 'Checksum', value: 42, type: 'number', readOnly: true },
+      ],
+    };
+
+    const parsed = JSON.parse(
+      buildSaveFieldsExportJson({
+        dto,
+        filters: { showEmpty: false, showImportant: false },
+        translations: {},
+        modifiedFields: { 'variables:1': 500 },
+        getTranslationFn: lookupTranslation,
+      })
+    );
+
+    expect(parsed.fields).toEqual([
+      { id: 'variables:1', tabId: 'variables', key: '1', label: 'Variable 1', type: 'number', value: 500 },
+      { id: 'variables:3', tabId: 'variables', key: '3', label: 'Checksum', type: 'number', value: 42, readOnly: true },
+    ]);
   });
 });

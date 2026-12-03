@@ -71,9 +71,9 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
 
   const handleCopyJson = async () => {
     const content = buildExportJson();
-    if (!content) return;
+    if (!content || !navigator.clipboard?.writeText) return;
     try {
-      await navigator.clipboard?.writeText(content);
+      await navigator.clipboard.writeText(content);
       markCopied('json');
     } catch (err) {
       console.warn(
@@ -84,8 +84,9 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
   };
 
   const handleCopySkill = async () => {
+    if (!navigator.clipboard?.writeText) return;
     try {
-      await navigator.clipboard?.writeText(YUMESHELF_SAVE_PATCHER_SKILL);
+      await navigator.clipboard.writeText(YUMESHELF_SAVE_PATCHER_SKILL);
       markCopied('skill');
     } catch (err) {
       console.warn(

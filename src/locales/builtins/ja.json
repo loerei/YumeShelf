@@ -344,7 +344,7 @@
     "save_editor_export_json_tooltip": "JSON項目を書き出し",
     "save_editor_ai_patch_tooltip": "AIパッチアシスタント",
     "save_editor_ai_patch_title": "AIパッチ",
-    "save_editor_ai_patch_placeholder": "variables:1 += 5000\nswitches:2 = true\nactors:1.name = \"Luna\"",
+    "save_editor_ai_patch_info": "Copy Skill と Copy JSON を変更内容と一緒に AI へ渡し、返ってきた内容をここに貼り付けて 実行 を押します。",
     "save_editor_ai_copy_json": "JSONをコピー",
     "save_editor_ai_copy_skill": "スキルをコピー",
     "save_editor_ai_copied": "コピーしました",

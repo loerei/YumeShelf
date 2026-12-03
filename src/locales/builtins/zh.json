@@ -345,7 +345,7 @@
     "save_editor_export_json_tooltip": "导出字段 JSON",
     "save_editor_ai_patch_tooltip": "AI 批量修改助手",
     "save_editor_ai_patch_title": "AI 补丁",
-    "save_editor_ai_patch_placeholder": "variables:1 += 5000\nswitches:2 = true\nactors:1.name = \"Luna\"",
+    "save_editor_ai_patch_info": "将 Copy Skill、Copy JSON 与修改要求发送给 AI，再把回复粘贴到这里并点击 运行。",
     "save_editor_ai_copy_json": "复制 JSON",
     "save_editor_ai_copy_skill": "复制 Skill",
     "save_editor_ai_copied": "已复制",

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -575,7 +576,7 @@ export class SaveDataEngine {
       }
 
       const nowMs = this.config.nowProvider ? this.config.nowProvider() : Date.now();
-      const tempPath = `${savePath}.tmp.${nowMs}_${process.pid}_${++this.tempCounter}_${Math.random().toString(36).slice(2, 8)}`;
+      const tempPath = `${savePath}.tmp.${nowMs}_${process.pid}_${++this.tempCounter}_${crypto.randomBytes(4).toString('hex')}`;
       let handle: any = null;
 
       // Ensure parent directory exists recursively before allocating temporary staging file

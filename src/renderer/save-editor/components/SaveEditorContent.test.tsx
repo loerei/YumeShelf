@@ -348,6 +348,7 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     const { container } = render(<SwitchHarness />);
     const row = container.querySelector('.checkbox-row');
     expect(row).not.toBeNull();
+    expect(row?.querySelector('.checkbox-row-text')).not.toBeNull();
 
     const labelEl = container.querySelector('label.data-label');
     expect(labelEl).toHaveAttribute('for', 'field-switches:1');
@@ -432,6 +433,8 @@ describe('SaveFieldRow (Memoized Presentational Row)', () => {
     expect(rows[0].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Gold');
     expect(rows[1].querySelector('.data-id')).toHaveAttribute('data-tooltip', '#2');
     expect(rows[1].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Title');
+    expect(rows[2].querySelector('.checkbox-row-text .data-id')).toHaveAttribute('data-tooltip', '#1');
+    expect(rows[2].querySelector('.checkbox-row-text .data-label')).toHaveAttribute('data-tooltip', 'Clear Flag');
     expect(rows[1]).toHaveClass('is-dirty');
     expect(rows[1]).toHaveAttribute('data-dirty', 'true');
 
@@ -652,7 +655,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(onRetryLoad).toHaveBeenCalledTimes(2);
   });
 
-  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (48 section / 64 boolean / 104 number row) and getItemKey', () => {
+  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (48 section / 72 boolean / 104 number row) and getItemKey', () => {
     const store = createSaveEditorStore('game-1');
     const fields: SaveFieldDto[] = [];
     for (let i = 0; i < 10000; i++) {
@@ -680,10 +683,10 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThan(40);
 
-    // 2500 2-col number rows * 104 + 2500 2-col boolean rows * 64 = 420,000px total height
+    // 2500 2-col number rows * 104 + 2500 2-col boolean rows * 72 = 440,000px total height
     const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
     expect(spacer).not.toBeNull();
-    expect(spacer.style.height).toBe('420000px');
+    expect(spacer.style.height).toBe('440000px');
 
     const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
     const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
@@ -1098,7 +1101,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
 
     const boolRowBlock = css.match(/\.save-field-row:has\(\.checkbox-row\)\s*\{([^}]+)\}/);
     expect(boolRowBlock).not.toBeNull();
-    expect(boolRowBlock![1]).toMatch(/min-height:\s*48px/);
+    expect(boolRowBlock![1]).toMatch(/min-height:\s*56px/);
 
     const labelBlock = css.match(/\.save-field-label\s*\{([^}]+)\}/);
     expect(labelBlock).not.toBeNull();

@@ -796,4 +796,68 @@ describe('SaveEditorSearchBar', () => {
     });
     expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(999);
   });
+
+  it('copies normalized fields JSON (including edits, respecting showEmpty) and exports via electronAPI.exportSaveJson', async () => {
+    const store = createSaveEditorStore('game-1');
+    const dto = createMockDto('slot1.sav', [
+      { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 100, type: 'number' },
+      { id: 'variables:2', tabId: 'variables', key: '2', label: 'Variable 2', value: 0, type: 'number' },
+    ]);
+    store.setFileLoaded(dto, { allowLargeSaves: true });
+    store.updateField('variables:1', 500);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const exportSaveJson = vi.fn().mockResolvedValue({ ok: true, canceled: false, filePath: '<USER_DIR>/slot1.sav.fields.json' });
+    const mockApi = createMockElectronAPI({ exportSaveJson });
+
+    try {
+      const { container } = render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorSearchBar />
+        </SaveEditorStoreProvider>
+      );
+
+      const actions = container.querySelector('.save-editor-search-actions');
+      expect(actions).not.toBeNull();
+      const buttons = Array.from(actions!.querySelectorAll('button'));
+      expect(buttons[0]).toHaveClass('copy-save-json-btn');
+      expect(buttons[1]).toHaveClass('export-save-json-btn');
+      expect(buttons[2]).toHaveClass('refresh-save-btn');
+
+      await act(async () => {
+        fireEvent.click(buttons[0]);
+        await flushPromises();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedParsed = JSON.parse(writeText.mock.calls[0][0]);
+      expect(copiedParsed.fileName).toBe('slot1.sav');
+      expect(copiedParsed.fields).toEqual([
+        { id: 'variables:1', tab: 'variables', key: '1', label: 'Gold', type: 'number', value: 500 },
+      ]);
+      expect(buttons[0]).toHaveAttribute('data-tooltip', 'Copied fields JSON');
+
+      await act(async () => {
+        fireEvent.click(buttons[1]);
+        await flushPromises();
+      });
+
+      expect(exportSaveJson).toHaveBeenCalledWith({
+        gameKey: 'game-1',
+        defaultFileName: 'slot1.sav.fields.json',
+        content: writeText.mock.calls[0][0],
+      });
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
 });

@@ -2,9 +2,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
+  SaveCodecError,
   YumeEngine,
   normalizeSaveStrategy,
   type SaveCodecOptions,
+  type SaveSchemaOptions,
 } from '@yumeshelf/engine';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { formatSaveTooLargeError } from '../../shared/save-size-limit';
@@ -24,6 +26,16 @@ import pureJson from './formats/pure-json';
 import bakinSgs from './formats/bakin-sgs';
 import flashSol from './formats/flash-sol';
 
+export type LoadSaveOptions = SaveCodecOptions & {
+  fsPromises?: typeof fs | typeof fs.promises;
+  fs?: typeof fs;
+  maxDecompressedBytes?: number;
+  resolveEs3Candidates?: (signal?: AbortSignal) => Promise<string[]>;
+  onEs3CandidateMatched?: (password: string) => void;
+  signal?: AbortSignal;
+  shouldCancel?: () => boolean;
+};
+
 export type WriteSaveOptions = SaveCodecOptions & {
   isUpdates?: boolean;
   createBackup?: boolean;
@@ -31,7 +43,17 @@ export type WriteSaveOptions = SaveCodecOptions & {
   maxBackups?: number;
   maxBufferSizeBytes?: number;
   fsPromises?: typeof fs | typeof fs.promises;
+  resolveEs3Candidates?: (signal?: AbortSignal) => Promise<string[]>;
+  onEs3CandidateMatched?: (password: string) => void;
+  signal?: AbortSignal;
+  shouldCancel?: () => boolean;
 };
+
+function createAbortError(message = 'Operation aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
 
 export interface SaveFormatStrategy {
   strategy?: string;
@@ -234,14 +256,15 @@ export class SaveDataEngine {
     return files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   }
 
-  async loadSave(gameKey: string, fileName: string, options?: any) {
+  async loadSave(gameKey: string, fileName: string, options?: LoadSaveOptions) {
     const paths = await this.config.getGamePaths(gameKey);
     if (!paths) throw new Error('Could not resolve game paths');
 
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
-      const fsImpl = this.resolveFsPromises(options?.fsPromises);
+      const { resolveEs3Candidates, onEs3CandidateMatched, signal, ...codecOptions } = options ?? {};
+      const fsImpl = this.resolveFsPromises(codecOptions.fsPromises);
       const stat = await fsImpl.stat(savePath);
       if (!stat.isFile()) {
         throw new Error(`Target save path is not a regular file: ${fileName}`);
@@ -250,7 +273,7 @@ export class SaveDataEngine {
         throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
       }
 
-      const maxBytes = resolveMaxBufferSizeBytes(options?.maxBufferSizeBytes, options?.allowLargeSaves);
+      const maxBytes = resolveMaxBufferSizeBytes(codecOptions.maxBufferSizeBytes, codecOptions.allowLargeSaves);
       if (maxBytes !== undefined && stat.size > maxBytes) {
         throw new Error(formatSaveTooLargeError(stat.size, maxBytes));
       }
@@ -260,13 +283,76 @@ export class SaveDataEngine {
         throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
       }
 
-      const decodeContext = options ? { ...options, ...paths } : paths;
+      const decodeContext = { ...codecOptions, ...paths };
       const format = this.findFormat(fileName, rawData, undefined, decodeContext);
-      const decodedData = await format.decode(rawData, decodeContext, fileName);
+
+      let decodedData: any;
+      try {
+        decodedData = await format.decode(rawData, decodeContext, fileName);
+      } catch (initialErr: unknown) {
+        if (
+          initialErr instanceof SaveCodecError &&
+          (initialErr.code === 'ES3_KEY_REQUIRED' || initialErr.code === 'ES3_KEY_INVALID') &&
+          resolveEs3Candidates
+        ) {
+          if (codecOptions.shouldCancel?.() || signal?.aborted) {
+            throw createAbortError();
+          }
+          const localController = signal ? null : new AbortController();
+          const effectiveSignal = signal ?? localController!.signal;
+          let candidates: string[];
+          try {
+            candidates = await resolveEs3Candidates(effectiveSignal);
+          } catch (extractErr: unknown) {
+            if (extractErr instanceof Error && extractErr.name === 'AbortError') {
+              throw extractErr;
+            }
+            throw initialErr;
+          }
+
+          if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
+            throw createAbortError();
+          }
+
+          let matched = false;
+          for (const candidate of candidates) {
+            if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
+              throw createAbortError();
+            }
+            try {
+              decodedData = await format.decode(
+                rawData,
+                { ...decodeContext, password: candidate },
+                fileName
+              );
+              if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
+                throw createAbortError();
+              }
+              onEs3CandidateMatched?.(candidate);
+              matched = true;
+              break;
+            } catch (err: unknown) {
+              if (
+                err instanceof SaveCodecError &&
+                (err.code === 'ES3_KEY_INVALID' || err.code === 'ES3_KEY_REQUIRED')
+              ) {
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          if (!matched) {
+            throw initialErr;
+          }
+        } else {
+          throw initialErr;
+        }
+      }
 
       // Inject user variable mappings without leaking host OS disk I/O
       const raw =
-        (options as any)?.fs ?? options?.fsPromises ?? this.config.fs ?? this.config.fsPromises ?? fs;
+        codecOptions.fs ?? codecOptions.fsPromises ?? this.config.fs ?? this.config.fsPromises ?? fs;
       const rawFs = raw && typeof (raw as any).existsSync === 'function' ? (raw as typeof fs) : undefined;
       const mappingMgr = new SaveMappingManager(gameKey, {
         fs: rawFs,
@@ -290,12 +376,31 @@ export class SaveDataEngine {
 
       const detected = YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
       const resolvedStrategy = normalizeSaveStrategy(format.strategy || detected || fileName);
-      const normalizedDto = YumeEngine.extractSaveSchema(resolvedStrategy, decodedData, {
-        ...options,
+      const schemaOptions: SaveSchemaOptions = {
+        ...(codecOptions.stalenessTimeoutMs !== undefined
+          ? { stalenessTimeoutMs: codecOptions.stalenessTimeoutMs }
+          : {}),
+        ...(codecOptions.stalenessTracker !== undefined
+          ? { stalenessTracker: codecOptions.stalenessTracker }
+          : {}),
+        ...(codecOptions.earlyExit !== undefined ? { earlyExit: codecOptions.earlyExit } : {}),
+        ...(codecOptions.earlyExitRoots !== undefined
+          ? { earlyExitRoots: codecOptions.earlyExitRoots }
+          : {}),
+        ...(codecOptions.onProgress !== undefined ? { onProgress: codecOptions.onProgress } : {}),
+        ...(codecOptions.shouldCancel !== undefined ? { shouldCancel: codecOptions.shouldCancel } : {}),
+        ...(codecOptions.logger !== undefined ? { logger: codecOptions.logger } : {}),
+        ...(codecOptions.maxBufferSizeBytes !== undefined
+          ? { maxBufferSizeBytes: codecOptions.maxBufferSizeBytes }
+          : {}),
+        ...(codecOptions.allowLargeSaves !== undefined
+          ? { allowLargeSaves: codecOptions.allowLargeSaves }
+          : {}),
         gameKey,
         fileName,
         metadata,
-      });
+      };
+      const normalizedDto = YumeEngine.extractSaveSchema(resolvedStrategy, decodedData, schemaOptions);
 
       return { ...normalizedDto, data: decodedData, metadata };
     });
@@ -338,12 +443,13 @@ export class SaveDataEngine {
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
-      let outputBuffer: Buffer;
-      const fsImpl = this.resolveFsPromises(options?.fsPromises);
+      let outputBuffer!: Buffer;
+      const { resolveEs3Candidates, onEs3CandidateMatched, signal, ...codecInputOptions } = options ?? {};
+      const fsImpl = this.resolveFsPromises(codecInputOptions.fsPromises);
 
       const isSurgicalUpdates =
-        typeof options?.isUpdates === 'boolean'
-          ? options.isUpdates
+        typeof codecInputOptions.isUpdates === 'boolean'
+          ? codecInputOptions.isUpdates
           : updatesOrData !== null &&
             typeof updatesOrData === 'object' &&
             !Buffer.isBuffer(updatesOrData) &&
@@ -354,7 +460,10 @@ export class SaveDataEngine {
         if (!stat.isFile()) {
           throw new Error(`Target save path is not a regular file: ${fileName}`);
         }
-        const maxBytes = resolveMaxBufferSizeBytes(options?.maxBufferSizeBytes, options?.allowLargeSaves);
+        const maxBytes = resolveMaxBufferSizeBytes(
+          codecInputOptions.maxBufferSizeBytes,
+          codecInputOptions.allowLargeSaves
+        );
         if (maxBytes !== undefined && stat.size > maxBytes) {
           throw new Error(formatSaveTooLargeError(stat.size, maxBytes));
         }
@@ -362,7 +471,7 @@ export class SaveDataEngine {
         if (rawBuffer.length === 0) {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
-        const encodeContext = options ? { ...options, ...paths } : paths;
+        const encodeContext = { ...codecInputOptions, ...paths };
         const format = this.findFormat(fileName, rawBuffer, undefined, encodeContext);
         const detectedStrategy =
           format.strategy ||
@@ -371,7 +480,7 @@ export class SaveDataEngine {
         const resolvedStrategy = normalizeSaveStrategy(detectedStrategy);
 
         const codecOptions: SaveCodecOptions = {
-          ...options,
+          ...codecInputOptions,
           ...paths,
           langDataDir: paths.langDataDir ?? undefined,
           paths: {
@@ -382,14 +491,80 @@ export class SaveDataEngine {
           savePath,
         };
 
-        outputBuffer = await YumeEngine.applySaveUpdates(
-          resolvedStrategy,
-          rawBuffer,
-          updatesOrData as Record<string, any>,
-          codecOptions
-        );
+        try {
+          outputBuffer = await YumeEngine.applySaveUpdates(
+            resolvedStrategy,
+            rawBuffer,
+            updatesOrData as Record<string, any>,
+            codecOptions
+          );
+        } catch (initialErr: unknown) {
+          if (
+            initialErr instanceof SaveCodecError &&
+            (initialErr.code === 'ES3_KEY_REQUIRED' || initialErr.code === 'ES3_KEY_INVALID') &&
+            resolveEs3Candidates
+          ) {
+            signal?.throwIfAborted();
+            if (codecInputOptions.shouldCancel?.()) {
+              throw createAbortError();
+            }
+            const localController = signal ? null : new AbortController();
+            const effectiveSignal = signal ?? localController!.signal;
+            let candidates: string[];
+            try {
+              candidates = await resolveEs3Candidates(effectiveSignal);
+            } catch (extractErr: unknown) {
+              if (extractErr instanceof Error && extractErr.name === 'AbortError') {
+                throw extractErr;
+              }
+              throw initialErr;
+            }
+
+            effectiveSignal.throwIfAborted();
+            if (codecInputOptions.shouldCancel?.()) {
+              throw createAbortError();
+            }
+
+            let matched = false;
+            for (const candidate of candidates) {
+              effectiveSignal.throwIfAborted();
+              if (codecInputOptions.shouldCancel?.()) {
+                throw createAbortError();
+              }
+              try {
+                outputBuffer = await YumeEngine.applySaveUpdates(
+                  resolvedStrategy,
+                  rawBuffer,
+                  updatesOrData as Record<string, any>,
+                  { ...codecOptions, password: candidate }
+                );
+                effectiveSignal.throwIfAborted();
+                if (codecInputOptions.shouldCancel?.()) {
+                  throw createAbortError();
+                }
+                onEs3CandidateMatched?.(candidate);
+                matched = true;
+                break;
+              } catch (err: unknown) {
+                if (
+                  err instanceof SaveCodecError &&
+                  (err.code === 'ES3_KEY_INVALID' || err.code === 'ES3_KEY_REQUIRED')
+                ) {
+                  continue;
+                }
+                throw err;
+              }
+            }
+
+            if (!matched) {
+              throw initialErr;
+            }
+          } else {
+            throw initialErr;
+          }
+        }
       } else {
-        const encodeContext = options ? { ...options, ...paths } : paths;
+        const encodeContext = { ...codecInputOptions, ...paths };
         const format = this.findFormat(fileName, undefined, updatesOrData, encodeContext);
         const cleanData = this.sanitizeSaveData(updatesOrData);
         outputBuffer = await format.encode(cleanData, encodeContext, fileName);
@@ -421,7 +596,7 @@ export class SaveDataEngine {
         }
 
         // Backup creation before atomic replacement (stored inside .yumeshelf-backups/ subfolder):
-        if (options?.createBackup !== false && (await this.exists(savePath, fsImpl))) {
+        if (codecInputOptions.createBackup !== false && (await this.exists(savePath, fsImpl))) {
           const bakPath = getBackupPath(paths.saveDir, fileName);
           try {
             await fsImpl.mkdir(path.dirname(bakPath), { recursive: true });

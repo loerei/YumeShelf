@@ -19,6 +19,7 @@ import {
 } from '../../../shared/path-sanitizer';
 import { isCancellationError } from '../../utils/errors';
 import { useLocaleStrings } from '../../i18n/locale-strings';
+import { buildSaveFieldsExportJson } from '../domain/save-view-model';
 
 export interface SaveEditorSearchBarProps {
   batchSize?: number;
@@ -646,6 +647,80 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     }
   };
 
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [isExportingJson, setIsExportingJson] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopiedJson(false);
+    setIsExportingJson(false);
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [fileStatus.state === 'loaded' ? fileStatus.dto.fileName : null]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const isJsonActionDisabled = fileStatus.state !== 'loaded';
+
+  const buildCurrentExportPayload = () => {
+    if (fileStatus.state !== 'loaded') return null;
+    const snap = store.getSnapshot();
+    return buildSaveFieldsExportJson({
+      dto: fileStatus.dto,
+      filters: snap.filters,
+      translations: snap.translations,
+      modifiedFields: snap.modifiedFields,
+      getTranslationFn: getTranslation,
+    });
+  };
+
+  const handleCopyJson = async () => {
+    const content = buildCurrentExportPayload();
+    if (!content) return;
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopiedJson(true);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedJson(false);
+      }, 1500);
+    } catch (err) {
+      console.warn('[SaveEditorSearchBar] Clipboard copy failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleExportJson = async () => {
+    if (fileStatus.state !== 'loaded' || isExportingJson) return;
+    const content = buildCurrentExportPayload();
+    if (!content) return;
+    const exportFn = apiRef.current?.exportSaveJson;
+    if (!exportFn) return;
+    setIsExportingJson(true);
+    try {
+      await exportFn({
+        gameKey,
+        defaultFileName: `${fileStatus.dto.fileName}.fields.json`,
+        content,
+      });
+    } catch (err) {
+      console.warn('[SaveEditorSearchBar] Export JSON failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setIsExportingJson(false);
+    }
+  };
+
   return (
     <>
       <input
@@ -659,6 +734,85 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         aria-label={strings.save_editor_search_aria || 'Search variables'}
       />
       <div className="save-editor-search-actions">
+        <button
+          type="button"
+          className={copiedJson ? 'copy-save-json-btn copied' : 'copy-save-json-btn'}
+          aria-label={
+            copiedJson
+              ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON (for AI)'
+          }
+          data-tooltip={
+            copiedJson
+              ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON (for AI)'
+          }
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled}
+          style={{
+            pointerEvents: isJsonActionDisabled ? 'none' : undefined,
+          }}
+          onClick={handleCopyJson}
+        >
+          {copiedJson ? (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          ) : (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+          )}
+        </button>
+        <button
+          type="button"
+          className="export-save-json-btn"
+          aria-label={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
+          data-tooltip={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled || isExportingJson}
+          style={{
+            pointerEvents: isJsonActionDisabled || isExportingJson ? 'none' : undefined,
+          }}
+          onClick={handleExportJson}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
         <button
           type="button"
           className="refresh-save-btn"

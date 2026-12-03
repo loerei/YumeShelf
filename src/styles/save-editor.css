@@ -1003,7 +1003,9 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .translate-btn,
-.refresh-save-btn {
+.refresh-save-btn,
+.copy-save-json-btn,
+.export-save-json-btn {
     position: relative;
     overflow: hidden;
     background: rgba(255, 255, 255, 0.03);
@@ -1051,15 +1053,24 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .translate-btn:hover,
-.refresh-save-btn:hover {
+.refresh-save-btn:hover,
+.copy-save-json-btn:hover,
+.export-save-json-btn:hover {
     background: rgba(255, 255, 255, 0.06);
     color: #eee;
     border-color: rgba(255, 255, 255, 0.15);
 }
 
 .translate-btn svg,
-.refresh-save-btn svg {
+.refresh-save-btn svg,
+.copy-save-json-btn svg,
+.export-save-json-btn svg {
     opacity: 0.6;
+}
+
+.copy-save-json-btn.copied svg {
+    color: #4ade80;
+    opacity: 1;
 }
 
 .translate-btn.loading svg {

@@ -400,3 +400,59 @@ export function buildVirtualRows({
   appendChunkedFieldRows(rows, filtered, columnCount, usedKeys);
   return { rows, totalFilteredFields, sectionTabIds };
 }
+
+export interface ExportedSaveFieldEntry {
+  readonly id: string;
+  readonly tab: string;
+  readonly key: string;
+  readonly label: string;
+  readonly translatedLabel?: string;
+  readonly type: SaveFieldDto['type'];
+  readonly value: unknown;
+}
+
+/**
+ * Serializes active Save Editor fields (respecting showEmpty/showImportant and current edits)
+ * into clean JSON suitable for AI queries or external inspection without secrets or raw wire metadata.
+ */
+export function buildSaveFieldsExportJson(params: {
+  readonly dto: NormalizedSaveDto;
+  readonly filters: Pick<SaveEditorFilterState, 'showEmpty' | 'showImportant'>;
+  readonly translations: Readonly<Record<string, string>>;
+  readonly modifiedFields?: Readonly<Record<string, unknown>>;
+  readonly getTranslationFn: TranslationLookupFn;
+}): string {
+  const { dto, filters, translations, modifiedFields, getTranslationFn } = params;
+  const fields: ExportedSaveFieldEntry[] = [];
+  for (const field of dto.fields) {
+    if (
+      !filters.showEmpty &&
+      isEmptyField(field) &&
+      !(filters.showImportant && isImportantField(field))
+    ) {
+      continue;
+    }
+    const rawLabel = field.label || '';
+    const translated = getTranslationFn(translations, rawLabel.trim().normalize('NFC'));
+    const hasOverride = modifiedFields && Object.hasOwn(modifiedFields, field.id);
+    const currentValue = hasOverride ? modifiedFields[field.id] : field.value;
+    fields.push({
+      id: field.id,
+      tab: field.tabId,
+      key: field.key,
+      label: rawLabel,
+      ...(translated && translated !== rawLabel ? { translatedLabel: translated } : {}),
+      type: field.type,
+      value: currentValue,
+    });
+  }
+  return JSON.stringify(
+    {
+      fileName: dto.fileName,
+      strategy: dto.strategy,
+      fields,
+    },
+    null,
+    2
+  );
+}

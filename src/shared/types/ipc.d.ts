@@ -215,6 +215,11 @@ export interface ElectronAPI {
     getSaveFolder: (gameKey: string) => Promise<SaveFolderInfo>;
     openSaveFolder: (gameKey: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
     selectSaveFolder: () => Promise<{ canceled: boolean; folderPath: string | null }>;
+    exportSaveJson?: (params: {
+        gameKey: string;
+        defaultFileName: string;
+        content: string;
+    }) => Promise<{ ok: boolean; canceled: boolean; filePath?: string; error?: string }>;
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;

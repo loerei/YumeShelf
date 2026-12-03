@@ -5,6 +5,7 @@ export interface RegisterIpcOptions {
     ipcMain: IpcMain;
     shell?: Shell;
     dialog?: typeof import('electron').dialog;
+    fsPromises?: { writeFile: (filePath: string, data: string, encoding: BufferEncoding) => Promise<void> };
     browserWindow?: typeof import('electron').BrowserWindow;
     appUpdateServices: any;
     categoryState: any;

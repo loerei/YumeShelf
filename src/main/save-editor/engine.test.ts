@@ -930,17 +930,17 @@ describe('SaveDataEngine', () => {
         [path.join(saveDir, 'GameSaveSlot_0')]: encryptedBuf,
       });
 
-      const engine = new SaveDataEngine({
-        getGamePaths: async () => ({
-          exeDir: path.resolve('/game'),
-          saveDir,
-          dataDir: path.resolve('/game/data'),
-          langDataDir: null,
-          engine: 'unity',
-        }),
-        loadMetadata: async () => ({}),
-        fsPromises: vfs as any,
-      });
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'unity',
+          }),
+        })
+      );
 
       const loaded = await engine.loadSave('g1', 'GameSaveSlot_0', { password });
       expect(loaded.data['3200030'].value).toBe(100);

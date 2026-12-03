@@ -1621,7 +1621,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             const mtimes = new Map<string, number>();
             const errors = new Map<string, NodeJS.ErrnoException>();
 
-            const norm = (p: string) => path.normalize(p);
+            const norm = (p: string) => path.normalize(p.replaceAll('\\', '/'));
             for (const [k, v] of Object.entries(initialFiles)) {
                 files.set(norm(k), Buffer.from(v));
                 mtimes.set(norm(k), initialMtimes[k] ?? 1000);
@@ -1771,7 +1771,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         }
 
         it('auto-extracts ES3 password without persisting manual key, and invalidates cache when exePath mtimeMs changes on load and write', async () => {
-            const gameDir = 'C:\\Users\\Alice\\Games\\UnityAuto';
+            const gameDir = 'C:/Users/Alice/Games/UnityAuto';
             const exePath = path.join(gameDir, 'Game.exe');
             const assetsPath = path.join(gameDir, 'Game_Data', 'resources.assets');
             const saveDir = path.join(gameDir, 'Saves');
@@ -1850,7 +1850,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
         it('enforces ES3_KEY_REQUIRED vs ES3_KEY_INVALID precedence with SaveCodecError cause and verify-before-commit', async () => {
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             try {
-                const gameDir = 'C:\\Users\\Alice\\Games\\UnityPrecedence';
+                const gameDir = 'C:/Users/Alice/Games/UnityPrecedence';
                 const exePath = path.join(gameDir, 'Game.exe');
                 const saveDir = path.join(gameDir, 'Saves');
                 const savePath = path.join(saveDir, 'slot1.es3');
@@ -2127,7 +2127,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 expect(errSpy).toHaveBeenCalled();
 
                 // Direct service test: populates autoKeyCache, clears via clearEs3Password, and verifies re-extraction fails
-                const gameDir = 'C:\\Users\\Alice\\Games\\ClearCache';
+                const gameDir = 'C:/Users/Alice/Games/ClearCache';
                 const exePath = path.join(gameDir, 'Game.exe');
                 const assetsPath = path.join(gameDir, 'Game_Data', 'resources.assets');
                 const saveDir = path.join(gameDir, 'Saves');
@@ -2179,7 +2179,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
             const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             try {
-                const gameDir = 'C:\\Users\\Alice\\Games\\EdgeCases';
+                const gameDir = 'C:/Users/Alice/Games/EdgeCases';
                 const exePath = path.join(gameDir, 'Game.exe');
                 const assetsPath = path.join(gameDir, 'Game_Data', 'resources.assets');
                 const saveDir = path.join(gameDir, 'Saves');
@@ -2262,7 +2262,7 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                 ).toHaveLength(1);
 
                 // 4) Missing exePath (ENOENT on stat) still decodes with Stage 3 default key ('password')
-                const missingExe = 'C:\\Users\\Alice\\Missing\\Game.exe';
+                const missingExe = 'C:/Users/Alice/Missing/Game.exe';
                 const stage3SavePath = path.join(saveDir, 'stage3.es3');
                 mem.files.set(path.normalize(stage3SavePath), await makeEncryptedEs3Save('password', 33));
                 const stage3Service = createSaveEditorService({

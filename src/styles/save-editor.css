@@ -1361,7 +1361,6 @@ button.save-editor-info-btn:focus-visible {
 .save-grid-virtual-row {
     display: grid;
     gap: 16px;
-    padding-bottom: 16px;
     box-sizing: border-box;
 }
 

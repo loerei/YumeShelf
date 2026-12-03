@@ -202,11 +202,12 @@ export function SaveEditorContent({
     count: rows.length,
     enabled: fileStatus.state === 'loaded',
     getScrollElement: () => scrollViewportRef.current,
+    gap: 16,
     estimateSize: (index: number) => {
       const row = rows[index];
-      if (!row) return 104;
-      if (row.kind === 'section-header') return 48;
-      return row.isBooleanRow ? 72 : 104;
+      if (!row) return 88;
+      if (row.kind === 'section-header') return 40;
+      return row.isBooleanRow ? 56 : 88;
     },
     overscan: 8,
     getItemKey: (index: number) => rows[index]?.key ?? index,
@@ -223,14 +224,21 @@ export function SaveEditorContent({
     measureElement: (element, _entry, instance) => {
       const height = element?.getBoundingClientRect()?.height;
       return height && height > 0
-        ? Math.round(height)
+        ? Math.ceil(height)
         : instance.options.estimateSize(instance.indexFromElement(element));
     },
   });
 
-  useEffect(() => {
+  const remeasureMountedRows = useCallback(() => {
     rowVirtualizer.measure();
-  }, [filters.truncateFields, rowVirtualizer]);
+    for (const itemEl of rowVirtualizer.elementsCache.values()) {
+      rowVirtualizer.measureElement(itemEl);
+    }
+  }, [rowVirtualizer]);
+
+  useLayoutEffect(() => {
+    remeasureMountedRows();
+  }, [filters.truncateFields, columnCount, translations, remeasureMountedRows]);
 
   const activeFileName =
     fileStatus.state === 'loaded'
@@ -411,11 +419,19 @@ export function SaveEditorContent({
     }
     stickyPushOffsetRef.current = 0;
     setStickySection(null);
-  }, [activeFileName, activeTabId, searchQuery, filters, rowVirtualizer, fileStatus.state]);
+  }, [
+    activeFileName,
+    activeTabId,
+    searchQuery,
+    filters.showEmpty,
+    filters.showImportant,
+    rowVirtualizer,
+    fileStatus.state,
+  ]);
 
   useLayoutEffect(() => {
     syncStickyHeader();
-  }, [syncStickyHeader, rows]);
+  }, [syncStickyHeader, rows, filters.truncateFields]);
 
   useLayoutEffect(() => {
     if (stickyBtnRef.current) {
@@ -450,16 +466,13 @@ export function SaveEditorContent({
 
     const observer = new ResizeObserver(() => {
       updateContainerWidth();
-      rowVirtualizer.measure();
-      for (const itemEl of rowVirtualizer.elementsCache.values()) {
-        rowVirtualizer.measureElement(itemEl);
-      }
+      remeasureMountedRows();
     });
     observer.observe(el);
     return () => {
       observer.disconnect();
     };
-  }, [rowVirtualizer]);
+  }, [remeasureMountedRows]);
 
   const virtualRows =
     fileStatus.state === 'loaded' && rows.length > 0

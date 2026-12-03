@@ -655,7 +655,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(onRetryLoad).toHaveBeenCalledTimes(2);
   });
 
-  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (48 section / 72 boolean / 104 number row) and getItemKey', () => {
+  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (40 section / 56 boolean / 88 number row + 16px gap) and getItemKey', () => {
     const store = createSaveEditorStore('game-1');
     const fields: SaveFieldDto[] = [];
     for (let i = 0; i < 10000; i++) {
@@ -683,10 +683,10 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThan(40);
 
-    // 2500 2-col number rows * 104 + 2500 2-col boolean rows * 72 = 440,000px total height
+    // 2500 * 88 + 2500 * 56 + 4999 * 16 = 439,984px total height (gap=16 between rows)
     const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
     expect(spacer).not.toBeNull();
-    expect(spacer.style.height).toBe('440000px');
+    expect(spacer.style.height).toBe('439984px');
 
     const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
     const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
@@ -971,12 +971,65 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
 
       const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
       expect(spacer.style.height).toBe('244px');
-      expect(row1.style.transform).toBe('translateY(140px)');
+      expect(row1.style.transform).toBe('translateY(156px)');
 
       unmount();
       expect(disconnectSpy).toHaveBeenCalled();
     } finally {
       window.ResizeObserver = origResizeObserver;
+    }
+  });
+
+  it('re-measures mounted rows with Math.ceil and keeps scroll position when toggling truncateFields', () => {
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(
+      createSaveDto('slot1.sav', [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Very long field name that wraps across multiple lines', value: 1, type: 'number' },
+        { id: 'variables:2', tabId: 'variables', key: '2', label: 'Row 0b', value: 2, type: 'number' },
+        { id: 'variables:3', tabId: 'variables', key: '3', label: 'Row 1a', value: 3, type: 'number' },
+        { id: 'variables:4', tabId: 'variables', key: '4', label: 'Row 1b', value: 4, type: 'number' },
+      ])
+    );
+    store.setActiveTab('variables');
+
+    const origScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    try {
+      const { container } = render(
+        <SaveEditorStoreProvider store={store}>
+          <SaveEditorContent />
+        </SaveEditorStoreProvider>
+      );
+
+      const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
+      const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
+      expect(row1.style.transform).toBe('translateY(104px)');
+
+      // Simulate subpixel wrapped height 148.3px once truncateFields turns false
+      vi.spyOn(row0, 'getBoundingClientRect').mockReturnValue({
+        width: 800,
+        height: 148.3,
+        top: 0,
+        left: 0,
+        right: 800,
+        bottom: 148.3,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      scrollToSpy.mockClear();
+      act(() => {
+        store.setFilter({ truncateFields: false });
+      });
+
+      // Math.ceil(148.3) + 16px virtualizer gap = 165px; scrollTo(0) must not be triggered
+      expect(row1.style.transform).toBe('translateY(165px)');
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollTo = origScrollTo;
     }
   });
 

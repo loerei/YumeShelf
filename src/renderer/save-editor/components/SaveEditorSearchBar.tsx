@@ -18,8 +18,14 @@ import {
   sanitizeUserPaths,
 } from '../../../shared/path-sanitizer';
 import { isCancellationError } from '../../utils/errors';
+import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import { buildSaveFieldsExportJson } from '../domain/save-view-model';
+import { SaveEditorAiDialog } from './SaveEditorAiDialog';
+import type { SavePatchUpdate } from '../domain/save-patch-dsl';
+
+const EMPTY_PRISTINE_MAP: ReadonlyMap<string, SaveFieldDto> = new Map();
+const EMPTY_MODIFIED_FIELDS: Readonly<SaveUpdatesPayload> = Object.freeze({});
 
 export interface SaveEditorSearchBarProps {
   batchSize?: number;
@@ -649,11 +655,14 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
 
   const [copiedJson, setCopiedJson] = useState(false);
   const [isExportingJson, setIsExportingJson] = useState(false);
+  const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aiPatchBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setCopiedJson(false);
     setIsExportingJson(false);
+    setIsAiDialogOpen(false);
     if (copiedTimerRef.current !== null) {
       clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
@@ -720,6 +729,16 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
       setIsExportingJson(false);
     }
   };
+
+  const handleApplyAiUpdates = (updates: SavePatchUpdate[]) => {
+    for (const update of updates) {
+      dispatch.updateField(update.id, update.value);
+    }
+  };
+
+  const aiDialogSnapshot = isAiDialogOpen && fileStatus.state === 'loaded'
+    ? store.getSnapshot()
+    : null;
 
   return (
     <>
@@ -814,6 +833,37 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           </svg>
         </button>
         <button
+          ref={aiPatchBtnRef}
+          type="button"
+          className="ai-patch-btn"
+          aria-label={strings.save_editor_ai_patch_tooltip || 'AI patch helper'}
+          data-tooltip={strings.save_editor_ai_patch_tooltip || 'AI patch helper'}
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled}
+          style={{
+            pointerEvents: isJsonActionDisabled ? 'none' : undefined,
+          }}
+          onClick={() => {
+            if (!isJsonActionDisabled) {
+              setIsAiDialogOpen(true);
+            }
+          }}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M10 5.5 Q10.8 13.2 18.5 14 Q10.8 14.8 10 22.5 Q9.2 14.8 1.5 14 Q9.2 13.2 10 5.5 Z" />
+            <path d="M18 2 Q18.5 6 22.5 6.5 Q18.5 7 18 11 Q17.5 7 13.5 6.5 Q17.5 6 18 2 Z" />
+          </svg>
+        </button>
+        <button
           type="button"
           className="refresh-save-btn"
           aria-label={strings.save_editor_reload_aria || 'Reload from disk'}
@@ -896,6 +946,16 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           )}
         </div>
       </div>
+      <SaveEditorAiDialog
+        isOpen={isAiDialogOpen && fileStatus.state === 'loaded'}
+        onClose={() => setIsAiDialogOpen(false)}
+        fallbackFocusRef={aiPatchBtnRef}
+        buildExportJson={buildCurrentExportPayload}
+        pristineFieldsById={aiDialogSnapshot?.pristineFieldsById ?? EMPTY_PRISTINE_MAP}
+        modifiedFields={aiDialogSnapshot?.modifiedFields ?? EMPTY_MODIFIED_FIELDS}
+        onApplyUpdates={handleApplyAiUpdates}
+        strings={strings}
+      />
     </>
   );
 };

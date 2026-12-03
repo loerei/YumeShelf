@@ -66,6 +66,8 @@ export const {
     finalizeTrackedSession,
     getGameRecord,
     setSaveFolderOverride,
+    getGameEs3Password,
+    setGameEs3Password,
     setFolderAlias,
     addManualGameCore,
     addManualGame
@@ -318,6 +320,8 @@ export function createLibraryState(options: LibraryContext) {
         resolveLibraryConfig: (targetPlatform?: PlatformInput) => serializedQueue(() => resolveLibraryConfig(context, targetPlatform)),
         resolveLibraryFolderToOpen: () => resolveLibraryFolderToOpen(context),
         setSaveFolderOverride: (gameKey: string, folderPath: string) => serializedQueue(() => setSaveFolderOverride(context, gameKey, folderPath)),
+        getGameEs3Password: (gameKey: string) => getGameEs3Password(context, gameKey),
+        setGameEs3Password: (gameKey: string, password: string | null) => serializedQueue(() => setGameEs3Password(context, gameKey, password)),
         setupLibrary: (type: 'default' | 'custom', targetPlatform?: PlatformInput) => setupLibrary(context, type, targetPlatform),
         addLibraryPath: (targetPlatform?: PlatformInput) => addLibraryPath(context, targetPlatform),
         removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(context, path, targetPlatform),

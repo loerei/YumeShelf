@@ -65,7 +65,7 @@ export class LibraryIpcController {
             await playtimeSessionManager.refreshSessions({ recover: true, emit: false });
             const games = await startupServices.loadGamesForConfig(await startupServices.resolveLibraryConfig());
             return playtimeSessionManager.overlayGames(games).map((game: any) => {
-                const { iconData, ...rest } = game;
+                const { iconData, es3Password: _omitEs3Password, ...rest } = game;
                 return rest;
             });
         });

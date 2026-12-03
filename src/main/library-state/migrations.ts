@@ -17,7 +17,7 @@ import { buildLogicalGameId } from './continuity';
 import { resolveBundleRoot } from '@yumeshelf/engine';
 import type { LibraryContext } from './index';
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export interface StoredGameRecord {
   folderPath: string;
@@ -35,6 +35,7 @@ export interface StoredGameRecord {
   dateAdded?: number;
   engine?: string | null;
   saveFolderOverride?: string;
+  es3Password?: string;
   manual?: boolean;
   platform?: 'macos' | 'windows' | 'linux';
   sizeBytes?: number;
@@ -108,9 +109,16 @@ export async function canonicalizeStoredGames(
       typeof record.folderPath !== 'string' ||
       !record.folderPath.trim()
     ) {
+      const safeRecord =
+        record && typeof record === 'object'
+          ? (() => {
+              const { es3Password: _omitEs3Password, ...rest } = record as Record<string, any>;
+              return rest;
+            })()
+          : record;
       console.warn(
         '[STORAGE_CANONICALIZE] Skipping malformed stored game record with missing or invalid folderPath:',
-        { legacyKey, record }
+        { legacyKey, record: safeRecord }
       );
       continue;
     }
@@ -218,6 +226,8 @@ export async function canonicalizeStoredGames(
           customName: !!(existing.customName || record.customName),
           saveFolderOverride:
             existing.saveFolderOverride || record.saveFolderOverride,
+          es3Password:
+            existing.es3Password || record.es3Password,
           dateAdded: Math.min(
             existing.dateAdded || Date.now(),
             record.dateAdded || Date.now()
@@ -282,6 +292,8 @@ export async function canonicalizeStoredGames(
             : existing.name || record.name,
           saveFolderOverride:
             existing.saveFolderOverride || record.saveFolderOverride,
+          es3Password:
+            existing.es3Password || record.es3Password,
           dateAdded: Math.min(
             existing.dateAdded || Date.now(),
             record.dateAdded || Date.now()
@@ -598,6 +610,8 @@ export const migrationM0to1: StorageMigrationFunction = async (
           customName: Boolean(existingRecord.customName || record.customName),
           saveFolderOverride:
             existingRecord.saveFolderOverride || record.saveFolderOverride,
+          es3Password:
+            existingRecord.es3Password || record.es3Password,
           dateAdded: Math.min(
             existingRecord.dateAdded || Date.now(),
             record.dateAdded || Date.now()
@@ -628,8 +642,35 @@ export const migrationM0to1: StorageMigrationFunction = async (
   return db;
 };
 
+export const migrationM1to2: StorageMigrationFunction = async (db: any) => {
+  if (!isPlainObject(db.games)) {
+    db.games = {};
+  }
+  for (const [key, record] of Object.entries(db.games)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      continue;
+    }
+    if (!isPlainObject(record)) {
+      continue;
+    }
+    const rawPassword = (record as StoredGameRecord).es3Password;
+    if (typeof rawPassword === 'string') {
+      const trimmed = rawPassword.trim();
+      if (trimmed) {
+        (record as StoredGameRecord).es3Password = trimmed;
+      } else {
+        delete (record as StoredGameRecord).es3Password;
+      }
+    } else {
+      delete (record as StoredGameRecord).es3Password;
+    }
+  }
+  return db;
+};
+
 const BASELINE_MIGRATIONS: Record<number, StorageMigrationFunction> = {
-  1: migrationM0to1
+  1: migrationM0to1,
+  2: migrationM1to2
 };
 
 const MIGRATIONS: Record<number, StorageMigrationFunction> = {

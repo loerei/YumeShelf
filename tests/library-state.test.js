@@ -498,7 +498,7 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     // Cold start (missing file) is NOT degraded
     assert.equal(state.isDegraded(), false);
     const initial = await state.loadDB();
-    assert.equal(initial.schemaVersion, 1);
+    assert.equal(initial.schemaVersion, 2);
     assert.deepEqual(initial.games, {});
     assert.equal(state.isDegraded(), false);
 
@@ -516,7 +516,7 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     assert.equal((await fs.stat(dbFilePath)).size, 0);
 
     // Simulate restoring valid database
-    const validDb = { schemaVersion: 1, config: { libraryPaths: [], folderAliases: {} }, games: { myGame: { name: 'Valid' } } };
+    const validDb = { schemaVersion: 2, config: { libraryPaths: [], folderAliases: {} }, games: { myGame: { name: 'Valid' } } };
     await fs.writeFile(dbFilePath, JSON.stringify(validDb));
 
     const recovered = await state.loadDB();

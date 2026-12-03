@@ -375,3 +375,49 @@ describe('LibraryIpcController - library:add-manual-game', () => {
     });
 });
 
+describe('LibraryIpcController - get-games secret stripping', () => {
+    it('strips es3Password and iconData from emitted GameEntry payloads', async () => {
+        const handlers = new Map<string, (...args: any[]) => any>();
+        const mockIpcMain = {
+            handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
+                handlers.set(channel, handler);
+            }),
+            on: vi.fn(),
+        };
+
+        const sampleGames = [
+            {
+                gameId: 'game:unity-1',
+                name: 'Unity Game',
+                iconData: 'data:image/png;base64,AAA',
+                es3Password: 'leaked-password',
+                primaryInstance: { gameKey: 'UnityGame', name: 'Unity Game' },
+                instances: [{ gameKey: 'UnityGame', name: 'Unity Game' }],
+            },
+        ];
+
+        const controller = new LibraryIpcController({
+            ipcMain: mockIpcMain as any,
+            libraryState: {} as any,
+            playtimeSessionManager: {
+                refreshSessions: vi.fn(async () => {}),
+                overlayGames: vi.fn((g: any[]) => g),
+            } as any,
+            startupServices: {
+                resolveLibraryConfig: vi.fn(async () => ({ libraryPaths: ['/games'] })),
+                loadGamesForConfig: vi.fn(async () => sampleGames),
+            } as any,
+        } as any);
+
+        controller.registerHandlers();
+        const handler = handlers.get('get-games')!;
+        const result = await handler({});
+
+        expect(result).toHaveLength(1);
+        expect('iconData' in result[0]).toBe(false);
+        expect('es3Password' in result[0]).toBe(false);
+        expect('es3Password' in result[0].primaryInstance).toBe(false);
+        expect('es3Password' in result[0].instances[0]).toBe(false);
+    });
+});
+

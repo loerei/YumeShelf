@@ -1374,7 +1374,7 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .save-field-row:has(.checkbox-row) {
-    min-height: 48px;
+    min-height: 56px;
     justify-content: center;
     padding: 10px 14px;
 }
@@ -1578,10 +1578,37 @@ button.data-delta:focus-visible {
     padding-right: 48px;
 }
 
-.checkbox-row .data-label {
-    margin-bottom: 0;
+.checkbox-row-text {
     flex: 1;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.checkbox-row .data-id {
+    max-width: 100%;
+}
+
+.checkbox-row .data-label {
+    margin-bottom: 0;
+    min-width: 0;
+}
+
+.save-editor-loaded-stage.is-untruncated .data-id {
+    max-width: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+}
+
+.save-editor-loaded-stage.is-untruncated .save-field-label,
+.save-editor-loaded-stage.is-untruncated .checkbox-row .data-label {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
 }
 
 .checkbox-row input[type="checkbox"] {

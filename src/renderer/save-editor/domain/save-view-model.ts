@@ -12,6 +12,7 @@ export interface SaveEditorFilterState {
   readonly searchValue: boolean;
   readonly searchIndex: boolean;
   readonly switchFilter: 'all' | 'true' | 'false';
+  readonly truncateFields: boolean;
 }
 
 export const DEFAULT_SAVE_EDITOR_FILTERS: SaveEditorFilterState = {
@@ -22,6 +23,7 @@ export const DEFAULT_SAVE_EDITOR_FILTERS: SaveEditorFilterState = {
   searchValue: true,
   searchIndex: false,
   switchFilter: 'all',
+  truncateFields: true,
 };
 
 export const IMPORTANT_VARIABLE_IDS = new Set<number>([

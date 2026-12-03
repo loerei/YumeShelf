@@ -206,7 +206,7 @@ export function SaveEditorContent({
       const row = rows[index];
       if (!row) return 104;
       if (row.kind === 'section-header') return 48;
-      return row.isBooleanRow ? 64 : 104;
+      return row.isBooleanRow ? 72 : 104;
     },
     overscan: 8,
     getItemKey: (index: number) => rows[index]?.key ?? index,
@@ -227,6 +227,10 @@ export function SaveEditorContent({
         : instance.options.estimateSize(instance.indexFromElement(element));
     },
   });
+
+  useEffect(() => {
+    rowVirtualizer.measure();
+  }, [filters.truncateFields, rowVirtualizer]);
 
   const activeFileName =
     fileStatus.state === 'loaded'
@@ -712,7 +716,14 @@ export function SaveEditorContent({
       );
   } else {
     content = (
-      <div key={activeFileName ?? 'loaded'} className="save-editor-loaded-stage">
+      <div
+        key={activeFileName ?? 'loaded'}
+        className={
+          filters.truncateFields
+            ? 'save-editor-loaded-stage'
+            : 'save-editor-loaded-stage is-untruncated'
+        }
+      >
         {activeTabId === 'all' && sectionTabIds.length > 0 && (
           <div className="all-tab-controls">
             <button

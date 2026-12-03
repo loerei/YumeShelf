@@ -309,15 +309,17 @@ export function CheckboxSwitch({
 }: CheckboxSwitchProps): React.JSX.Element {
   return (
     <div className="checkbox-row">
-      {badge}
-      <label
-        htmlFor={id}
-        className={isTranslated ? 'data-label is-translated' : 'data-label'}
-        data-tooltip={label}
-        data-tooltip-compact="true"
-      >
-        {label}
-      </label>
+      <div className="checkbox-row-text">
+        {badge}
+        <label
+          htmlFor={id}
+          className={isTranslated ? 'data-label is-translated' : 'data-label'}
+          data-tooltip={label}
+          data-tooltip-compact="true"
+        >
+          {label}
+        </label>
+      </div>
       {delta}
       <input
         id={id}

@@ -892,6 +892,13 @@ describe('SaveEditorSearchBar', () => {
       const dialog = screen.getByRole('dialog', { name: 'AI Patch' });
       expect(dialog).toBeInTheDocument();
 
+      const infoBtn = dialog.querySelector('.save-editor-info-btn');
+      expect(infoBtn).not.toBeNull();
+      expect(infoBtn).toHaveAttribute(
+        'data-tooltip',
+        'Send Copy Skill and Copy JSON to your AI with what to change, then paste its reply here and click Run.',
+      );
+
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
         await flushPromises();
@@ -907,6 +914,7 @@ describe('SaveEditorSearchBar', () => {
       expect(writeText.mock.calls[1][0]).toContain('name: yumeshelf-save-patcher');
 
       const textarea = screen.getByRole('textbox', { name: 'AI Patch' });
+      expect(textarea).not.toHaveAttribute('placeholder');
       fireEvent.change(textarea, {
         target: { value: 'variables:1 = 999\nunknown:2 = 1' },
       });

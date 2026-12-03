@@ -134,6 +134,9 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
   };
 
   const titleText = strings.save_editor_ai_patch_title || 'AI Patch';
+  const infoText =
+    strings.save_editor_ai_patch_info ||
+    'Send Copy Skill and Copy JSON to your AI with what to change, then paste its reply here and click Run.';
   const copiedLabel = strings.save_editor_ai_copied || 'Copied';
 
   return (
@@ -144,7 +147,20 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
       panelClassName="save-editor-ai-dialog"
       fallbackFocusRef={fallbackFocusRef}
     >
-      <Modal.Header onClose={onClose}>{titleText}</Modal.Header>
+      <Modal.Header onClose={onClose} className="save-editor-ai-header">
+        <span>{titleText}</span>
+        <button
+          type="button"
+          className="save-editor-info-btn"
+          aria-label={infoText}
+          data-tooltip={infoText}
+          data-tooltip-compact="true"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 3a.9.9 0 1 1 0 1.8A.9.9 0 0 1 8 4zm-.75 3h1.5v5h-1.5V7z" />
+          </svg>
+        </button>
+      </Modal.Header>
       <Modal.Body className="save-editor-ai-body">
         <textarea
           ref={textareaRef}
@@ -160,10 +176,6 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
           }}
           onKeyDown={handleTextareaKeyDown}
           aria-label={titleText}
-          placeholder={
-            strings.save_editor_ai_patch_placeholder ||
-            'variables:1 += 5000\nswitches:2 = true\nactors:1.name = "Luna"'
-          }
         />
         {errors.length > 0 && (
           <ul className="save-editor-ai-errors" role="alert">

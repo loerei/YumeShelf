@@ -1953,6 +1953,11 @@ body.standalone-save-editor {
     max-width: min(92vw, 38rem);
 }
 
+.save-editor-ai-header .modal-title {
+    align-items: center;
+    gap: 6px;
+}
+
 .save-editor-ai-body {
     display: flex;
     flex-direction: column;

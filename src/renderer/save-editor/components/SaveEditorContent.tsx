@@ -198,6 +198,8 @@ export function SaveEditorContent({
     return list;
   }, [rows]);
 
+  const layoutModeKey = `${columnCount}:${filters.truncateFields ? 't' : 'u'}`;
+
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     enabled: fileStatus.state === 'loaded',
@@ -205,12 +207,15 @@ export function SaveEditorContent({
     gap: 16,
     estimateSize: (index: number) => {
       const row = rows[index];
-      if (!row) return 88;
+      if (!row) return 104;
       if (row.kind === 'section-header') return 40;
-      return row.isBooleanRow ? 56 : 88;
+      return row.isBooleanRow ? 64 : 104;
     },
     overscan: 8,
-    getItemKey: (index: number) => rows[index]?.key ?? index,
+    getItemKey: (index: number) => {
+      const row = rows[index];
+      return row ? `${layoutModeKey}:${row.key}` : index;
+    },
     initialRect: { width: 800, height: 600 },
     observeElementRect: (instance, cb) =>
       defaultObserveElementRect(instance, (rect) => {
@@ -228,17 +233,6 @@ export function SaveEditorContent({
         : instance.options.estimateSize(instance.indexFromElement(element));
     },
   });
-
-  const remeasureMountedRows = useCallback(() => {
-    rowVirtualizer.measure();
-    for (const itemEl of rowVirtualizer.elementsCache.values()) {
-      rowVirtualizer.measureElement(itemEl);
-    }
-  }, [rowVirtualizer]);
-
-  useLayoutEffect(() => {
-    remeasureMountedRows();
-  }, [filters.truncateFields, columnCount, translations, remeasureMountedRows]);
 
   const activeFileName =
     fileStatus.state === 'loaded'
@@ -466,13 +460,12 @@ export function SaveEditorContent({
 
     const observer = new ResizeObserver(() => {
       updateContainerWidth();
-      remeasureMountedRows();
     });
     observer.observe(el);
     return () => {
       observer.disconnect();
     };
-  }, [remeasureMountedRows]);
+  }, []);
 
   const virtualRows =
     fileStatus.state === 'loaded' && rows.length > 0

@@ -655,7 +655,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(onRetryLoad).toHaveBeenCalledTimes(2);
   });
 
-  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (40 section / 56 boolean / 88 number row + 16px gap) and getItemKey', () => {
+  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (40 section / 64 boolean / 104 number row + 16px gap) and getItemKey', () => {
     const store = createSaveEditorStore('game-1');
     const fields: SaveFieldDto[] = [];
     for (let i = 0; i < 10000; i++) {
@@ -683,18 +683,18 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThan(40);
 
-    // 2500 * 88 + 2500 * 56 + 4999 * 16 = 439,984px total height (gap=16 between rows)
+    // 2500 * 104 + 2500 * 64 + 4999 * 16 = 499,984px total height (gap=16 between rows)
     const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
     expect(spacer).not.toBeNull();
-    expect(spacer.style.height).toBe('439984px');
+    expect(spacer.style.height).toBe('499984px');
 
     const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
     const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
     const row2 = container.querySelector('[data-index="2"]') as HTMLElement;
     expect(row0.style.transform).toBe('translateY(0px)');
     expect(row0.style.isolation).toBe('isolate');
-    expect(row1.style.transform).toBe('translateY(104px)');
-    expect(row2.style.transform).toBe('translateY(208px)');
+    expect(row1.style.transform).toBe('translateY(120px)');
+    expect(row2.style.transform).toBe('translateY(240px)');
   });
 
   it('renders accessible empty-state feedback for empty categories and empty search queries, transferring focus to scroll container before clearing search', async () => {
@@ -947,7 +947,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
 
       const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
       const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
-      expect(row1.style.transform).toBe('translateY(104px)');
+      expect(row1.style.transform).toBe('translateY(120px)');
 
       // Simulate row 0 label wrapping to 140px height without relying on browser layout engine
       vi.spyOn(row0, 'getBoundingClientRect').mockReturnValue({
@@ -965,12 +965,12 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(callbacks.length).toBeGreaterThan(0);
       act(() => {
         for (const cb of callbacks) {
-          cb([], {} as ResizeObserver);
+          cb([{ target: row0 } as unknown as ResizeObserverEntry], {} as ResizeObserver);
         }
       });
 
       const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
-      expect(spacer.style.height).toBe('244px');
+      expect(spacer.style.height).toBe('260px');
       expect(row1.style.transform).toBe('translateY(156px)');
 
       unmount();
@@ -993,6 +993,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     store.setActiveTab('variables');
 
     const origScrollTo = HTMLElement.prototype.scrollTo;
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
     const scrollToSpy = vi.fn();
     HTMLElement.prototype.scrollTo = scrollToSpy;
 
@@ -1003,33 +1004,39 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
         </SaveEditorStoreProvider>
       );
 
-      const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
-      const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
-      expect(row1.style.transform).toBe('translateY(104px)');
+      const initialRow1 = container.querySelector('[data-index="1"]') as HTMLElement;
+      expect(initialRow1.style.transform).toBe('translateY(120px)');
 
-      // Simulate subpixel wrapped height 148.3px once truncateFields turns false
-      vi.spyOn(row0, 'getBoundingClientRect').mockReturnValue({
-        width: 800,
-        height: 148.3,
-        top: 0,
-        left: 0,
-        right: 800,
-        bottom: 148.3,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      } as DOMRect);
+      // Simulate subpixel wrapped height 148.3px once stage becomes .is-untruncated
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.getAttribute('data-index') === '0' && this.closest('.is-untruncated')) {
+          return {
+            width: 800,
+            height: 148.3,
+            top: 0,
+            left: 0,
+            right: 800,
+            bottom: 148.3,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return origGetRect.call(this);
+      };
 
       scrollToSpy.mockClear();
       act(() => {
         store.setFilter({ truncateFields: false });
       });
 
+      const nextRow1 = container.querySelector('[data-index="1"]') as HTMLElement;
       // Math.ceil(148.3) + 16px virtualizer gap = 165px; scrollTo(0) must not be triggered
-      expect(row1.style.transform).toBe('translateY(165px)');
+      expect(nextRow1.style.transform).toBe('translateY(165px)');
       expect(scrollToSpy).not.toHaveBeenCalled();
     } finally {
       HTMLElement.prototype.scrollTo = origScrollTo;
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
     }
   });
 

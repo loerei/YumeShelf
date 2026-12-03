@@ -166,7 +166,82 @@ export function isSupportedSaveFile(fileName: string): boolean {
 }
 
 export function listSupportedSaveExtensions(): string[] {
-  return ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
+  return ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
+}
+
+export interface CandidateSaveFileOptions {
+  engine?: string | null;
+  byteLength?: number;
+}
+
+function isPlainTextWithoutControlChars(buf: Buffer): boolean {
+  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  let text = sample.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) {
+    text = text.slice(1);
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffd || code === 0x7f) return false;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return false;
+  }
+  return true;
+}
+
+function startsWithJsonObjectBrace(buf: Buffer): boolean {
+  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  let text = sample.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) {
+    text = text.slice(1);
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') continue;
+    return ch === '{';
+  }
+  return false;
+}
+
+export function isCandidateSaveFile(
+  fileName: string,
+  headerBytes?: Buffer,
+  options?: CandidateSaveFileOptions
+): boolean {
+  if (isSupportedSaveFile(fileName)) {
+    return true;
+  }
+
+  const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
+  if (engine !== 'unity') {
+    return false;
+  }
+
+  const clean = (fileName || '').trim().replace(/\\/g, '/');
+  const baseName = clean.substring(clean.lastIndexOf('/') + 1);
+  if (!baseName || baseName.startsWith('.') || baseName.includes('.')) {
+    return false;
+  }
+
+  if (!headerBytes || headerBytes.length === 0) {
+    return false;
+  }
+
+  // GZip ES3 (1f 8b)
+  if (headerBytes.length >= 2 && headerBytes[0] === 0x1f && headerBytes[1] === 0x8b) {
+    return true;
+  }
+
+  // Plain text / JSON ES3 ({...})
+  if (isPlainTextWithoutControlChars(headerBytes)) {
+    return startsWithJsonObjectBrace(headerBytes);
+  }
+
+  // Encrypted AES-128-CBC candidate blocks (16-byte IV + >= 16-byte ciphertext)
+  const totalBytes =
+    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
+      ? options.byteLength
+      : headerBytes.length;
+  return totalBytes >= 32 && (totalBytes - 16) % 16 === 0;
 }
 
 function normalizeStrategy(

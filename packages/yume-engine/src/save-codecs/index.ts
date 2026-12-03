@@ -14,6 +14,7 @@ import { BakinSgsSaveCodec } from './bakin-sgs.js';
 import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
+import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import {
   isDangerousKey,
   sanitizeDeep,
@@ -32,6 +33,7 @@ import type {
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
+import { applyUnityEs3Delta } from './schema/unity-es3.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -46,6 +48,7 @@ export * from './bakin-sgs.js';
 export * from './unity-binary-formatter.js';
 export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
+export * from './unity-es3.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(
@@ -81,6 +84,8 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'flash-sol': 'flash-sol',
     'sol': 'flash-sol',
     'flash': 'flash-sol',
+    'unity-es3': 'unity-es3',
+    'es3': 'unity-es3',
     'generic': 'generic',
   }
 );
@@ -108,6 +113,9 @@ export function detectSaveStrategy(
   if (Boolean(jsonData?.[FLASH_SOL_WIRE_META])) {
     return 'flash-sol';
   }
+  if (Boolean(jsonData?.[ES3_WIRE_META])) {
+    return 'unity-es3';
+  }
 
   // 2. Preserve dedicated non-JSON format invariants
   let baseName = '';
@@ -123,6 +131,7 @@ export function detectSaveStrategy(
     if (baseName.endsWith('.sgs')) return 'bakin-sgs';
     if (baseName.endsWith('.bin')) return 'unity-binary-formatter';
     if (baseName.endsWith('.sol')) return 'flash-sol';
+    if (baseName.endsWith('.es3')) return 'unity-es3';
   }
 
   // 3. Conditional TINC / Flash LSO buffer sniffing check
@@ -132,6 +141,9 @@ export function detectSaveStrategy(
     }
     if (FlashSolSaveCodec.sniff(rawBuffer)) {
       return 'flash-sol';
+    }
+    if (UnityEs3SaveCodec.sniff(rawBuffer, options)) {
+      return 'unity-es3';
     }
   }
 
@@ -234,6 +246,10 @@ export async function decodeSaveFile(
     case 'flash':
       return FlashSolSaveCodec.decode(rawBuffer, context);
 
+    case 'unity-es3':
+    case 'es3':
+      return UnityEs3SaveCodec.decode(rawBuffer, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
@@ -299,6 +315,10 @@ export async function encodeSaveFile(
     case 'sol':
     case 'flash':
       return FlashSolSaveCodec.encode(jsonData, context);
+
+    case 'unity-es3':
+    case 'es3':
+      return UnityEs3SaveCodec.encode(jsonData, context);
 
     default:
       throw new SaveCodecError(
@@ -599,7 +619,7 @@ export async function applySaveUpdates(
       !key ||
       isDangerousKey(tabId) ||
       isDangerousKey(key) ||
-      key.split('.').some((seg) => isDangerousKey(seg))
+      key.split(/[.:/\\[\]]/).some((seg) => isDangerousKey(seg))
     ) {
       safeLog(options?.logger, 'warn', '[applySaveUpdates] Prototype pollution attempt or dangerous key rejected', {
         qualifiedKey,
@@ -700,6 +720,17 @@ export async function applySaveUpdates(
 
       case 'flash-sol': {
         applyFlashSolDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
+        break;
+      }
+
+      case 'unity-es3': {
+        applyUnityEs3Delta(
           decoded as Record<string, unknown>,
           tabId,
           key,

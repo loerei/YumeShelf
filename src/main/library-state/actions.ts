@@ -27,6 +27,7 @@ import {
     type LogicalGame
 } from './continuity';
 import { resolveLibraryFolderToOpen } from './config';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 
 function readStoredGames(db: any): Record<string, any> {
     return isPlainObject(db.games) ? db.games : {};
@@ -292,6 +293,92 @@ export async function setSaveFolderOverride(context: any, gameKey: string, folde
     db.games = games;
     await saveDB(db);
     return { ok: true, saveFolderOverride: games[targetKey].saveFolderOverride || null };
+}
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export async function getGameEs3Password(context: any, gameKey: string): Promise<string | null> {
+    if (typeof gameKey !== 'string' || !gameKey.trim() || DANGEROUS_KEYS.has(gameKey)) {
+        return null;
+    }
+    const record = await getGameRecord(context, gameKey);
+    if (typeof record?.es3Password === 'string' && record.es3Password.trim()) {
+        return record.es3Password.trim();
+    }
+    return null;
+}
+
+export async function setGameEs3Password(
+    context: any,
+    gameKey: string,
+    password: string | null
+): Promise<{ ok: boolean; hasEs3Password: boolean } | null> {
+    if (typeof gameKey !== 'string' || !gameKey.trim() || DANGEROUS_KEYS.has(gameKey)) {
+        return null;
+    }
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][SET_ES3_PASSWORD] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey),
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const { loadDB, saveDB } = context;
+    const db = await loadDB();
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][SET_ES3_PASSWORD] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey),
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const games = readStoredGames(db);
+    let targetKey = gameKey;
+    if (!Object.prototype.hasOwnProperty.call(games, gameKey)) {
+        for (const [internalKey, record] of Object.entries(games)) {
+            if (DANGEROUS_KEYS.has(internalKey)) continue;
+            const logicalId = buildLogicalGameId({ ...record, gameKey: internalKey });
+            if (logicalId === gameKey) {
+                targetKey = internalKey;
+                break;
+            }
+        }
+    }
+
+    if (DANGEROUS_KEYS.has(targetKey) || !Object.prototype.hasOwnProperty.call(games, targetKey)) {
+        return null;
+    }
+
+    const normalizedPassword =
+        typeof password === 'string' && password.trim() ? password.trim() : undefined;
+    const previousPassword = games[targetKey].es3Password;
+
+    if (normalizedPassword !== undefined) {
+        games[targetKey].es3Password = normalizedPassword;
+    } else {
+        delete games[targetKey].es3Password;
+    }
+    db.games = games;
+
+    try {
+        await saveDB(db);
+    } catch (err: unknown) {
+        if (previousPassword !== undefined) {
+            games[targetKey].es3Password = previousPassword;
+        } else {
+            delete games[targetKey].es3Password;
+        }
+        console.error('[LIBRARY_STATE][SET_ES3_PASSWORD] Failed to persist ES3 password:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+            stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+        });
+        throw err;
+    }
+
+    return { ok: true, hasEs3Password: normalizedPassword !== undefined };
 }
 
 export async function setFolderAlias(

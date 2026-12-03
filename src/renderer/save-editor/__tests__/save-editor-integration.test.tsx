@@ -73,6 +73,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true, saveFolderOverride: '/saves/override' }),
     listSaveFiles: vi.fn().mockResolvedValue(['save01.sav', 'save02.sav']),
     loadSaveData: vi.fn().mockResolvedValue(canonicalDto),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     cancelLoadSaveData: vi.fn().mockResolvedValue({ cancelled: true }),
     onSaveLoadProgress: vi.fn().mockReturnValue(() => {}),
     writeSaveData: vi.fn().mockImplementation(
@@ -899,5 +900,76 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
       localStorage.removeItem('yumeshelf_lang');
       resetLocaleCacheForTests();
     }
+  });
+
+  it('handles ES3_KEY_REQUIRED -> ES3_KEY_INVALID -> valid unlock -> dirty edit & save commit with focus continuity', async () => {
+    const es3Dto: NormalizedSaveDto = {
+      ...createCanonicalSaveDto(),
+      fileName: 'slot1.es3',
+    };
+    const loadSaveData = vi.fn().mockImplementation(
+      async (req: { options?: { password?: string } }) => {
+        const pw = req?.options?.password;
+        if (pw === undefined) {
+          throw new Error('[ES3_KEY_REQUIRED] ES3 save is encrypted');
+        }
+        if (pw !== 'correct-es3-key') {
+          throw new Error('[ES3_KEY_INVALID] Invalid ES3 password');
+        }
+        return es3Dto;
+      }
+    );
+    const writeSaveData = vi.fn().mockResolvedValue({ ok: true });
+    const mockApi = createMockElectronAPI({
+      listSaveFiles: vi.fn().mockResolvedValue(['slot1.es3']),
+      loadSaveData,
+      writeSaveData,
+    });
+    const store = createSaveEditorStore('test-game');
+
+    render(
+      <SaveEditorApp
+        gameKey="test-game"
+        initialFile="slot1.es3"
+        store={store}
+        electronAPI={mockApi}
+      />
+    );
+
+    const passwordInput = (await screen.findByLabelText('Enter ES3 save password')) as HTMLInputElement;
+    expect(passwordInput.type).toBe('password');
+
+    // Submit wrong password -> settles to [ES3_KEY_INVALID] and refocuses password input
+    fireEvent.change(passwordInput, { target: { value: 'wrong-key' } });
+    fireEvent.keyDown(passwordInput, { key: 'Enter' });
+
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner).toHaveClass('save-editor-es3-key-error');
+    expect(screen.getByRole('button', { name: 'Clear saved key' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText('Enter ES3 save password'));
+    });
+
+    // Submit valid password -> unlocks, loads virtualized rows, and transfers focus to content container
+    fireEvent.change(screen.getByLabelText('Enter ES3 save password'), {
+      target: { value: 'correct-es3-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    const goldInput = (await screen.findByRole('textbox', { name: 'Gold' })) as HTMLInputElement;
+    expect(document.activeElement).toBe(document.querySelector('.save-editor-content'));
+
+    // Edit Gold and save
+    fireEvent.change(goldInput, { target: { value: '9999' } });
+    fireEvent.blur(goldInput);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => {
+      expect(writeSaveData).toHaveBeenCalledWith({
+        gameKey: 'test-game',
+        fileName: 'slot1.es3',
+        updates: { 'variables:1': 9999 },
+      });
+    });
   });
 });

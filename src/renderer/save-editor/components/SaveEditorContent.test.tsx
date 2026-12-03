@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { NormalizedSaveDto, SaveFieldDto } from '@yumeshelf/engine/types';
+import type { ElectronAPI } from '../../../shared/types/ipc';
 import {
   NumberInput,
   TextInput,
@@ -1402,5 +1403,233 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
     } finally {
       HTMLElement.prototype.scrollTo = origScrollTo;
     }
+  });
+
+  describe('ES3 Inline Password Recovery UI', () => {
+    it('renders inline ES3 password prompt on [ES3_KEY_REQUIRED], enforces IME Enter guard, sets aria-disabled on submit, and clears password on file switch without stealing focus', () => {
+      const store = createSaveEditorStore('game-1');
+      const onRetryLoad = vi.fn();
+
+      const { container } = render(
+        <SaveEditorStoreProvider store={store}>
+          <SaveEditorContent onRetryLoad={onRetryLoad} />
+        </SaveEditorStoreProvider>
+      );
+
+      act(() => {
+        store.setFileError('slot1.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+      });
+
+      const recoveryState = container.querySelector('.save-editor-es3-key-state');
+      expect(recoveryState).not.toBeNull();
+      expect(recoveryState?.getAttribute('role')).toBeNull();
+      expect(container.querySelector('.save-editor-error-box')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Clear saved key' })).toBeNull();
+
+      const input = screen.getByLabelText('Enter ES3 save password') as HTMLInputElement;
+      expect(input.type).toBe('password');
+
+      fireEvent.change(input, { target: { value: 'my-secret' } });
+
+      // IME composition guards must block Enter submission
+      fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+      fireEvent.compositionStart(input);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.compositionEnd(input);
+      expect(onRetryLoad).not.toHaveBeenCalled();
+
+      // Switch active file -> clears typed password and does not call contentRef.focus()
+      const contentEl = container.querySelector('.save-editor-content') as HTMLElement;
+      const focusSpy = vi.spyOn(contentEl, 'focus');
+      act(() => {
+        store.setFileError('slot2.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+      });
+      expect((screen.getByLabelText('Enter ES3 save password') as HTMLInputElement).value).toBe('');
+      expect(focusSpy).not.toHaveBeenCalled();
+      focusSpy.mockRestore();
+
+      // Non-IME Enter submits password and immediately marks Unlock aria-disabled="true"
+      const input2 = screen.getByLabelText('Enter ES3 save password') as HTMLInputElement;
+      fireEvent.change(input2, { target: { value: 'pass-123' } });
+      fireEvent.keyDown(input2, { key: 'Enter' });
+
+      expect(onRetryLoad).toHaveBeenCalledWith('slot2.es3', { password: 'pass-123' });
+      const unlockBtn = screen.getByRole('button', { name: 'Unlock' });
+      expect(unlockBtn.getAttribute('aria-disabled')).toBe('true');
+
+      // Settling back to [ES3_KEY_INVALID] re-enables Unlock and refocuses password input
+      act(() => {
+        store.setFileLoading('slot2.es3');
+      });
+      act(() => {
+        store.setFileError('slot2.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+      });
+
+      expect(screen.getByRole('button', { name: 'Unlock' }).getAttribute('aria-disabled')).toBe('false');
+      expect(screen.getByRole('alert')).toHaveClass('save-editor-es3-key-error');
+      expect(screen.getByRole('button', { name: 'Clear saved key' })).toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByLabelText('Enter ES3 save password'));
+    });
+
+    it('handles Clear saved key pending state, focus restoration, cross-file race, unmount safety, and { ok: false } / rejection warnings', async () => {
+      const store = createSaveEditorStore('game-1');
+      let resolveClear!: (val: { ok: boolean; error?: string }) => void;
+      const clearSaveEs3Password = vi.fn(
+        () =>
+          new Promise<{ ok: boolean; error?: string }>((resolve) => {
+            resolveClear = resolve;
+          })
+      );
+      const mockApi = { clearSaveEs3Password } as unknown as ElectronAPI;
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { unmount } = render(
+          <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+            <SaveEditorContent />
+          </SaveEditorStoreProvider>
+        );
+
+        act(() => {
+          store.setFileError('Save1.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+        });
+
+        const clearBtn = screen.getByRole('button', { name: 'Clear saved key' });
+        expect(clearBtn.getAttribute('aria-disabled')).toBe('false');
+
+        // 1. Happy path: deferred promise sets aria-disabled="true" and refocuses password input on resolve
+        fireEvent.click(clearBtn);
+        expect(clearSaveEs3Password).toHaveBeenCalledWith('game-1');
+        expect(clearBtn.getAttribute('aria-disabled')).toBe('true');
+
+        await act(async () => {
+          resolveClear({ ok: true });
+        });
+        expect(screen.getByRole('button', { name: 'Clear saved key' }).getAttribute('aria-disabled')).toBe('false');
+        expect(document.activeElement).toBe(screen.getByLabelText('Enter ES3 save password'));
+
+        // 2. Cross-file race: switch Save1.es3 -> Save2.es3 [ES3_KEY_INVALID] before resolve
+        (document.activeElement as HTMLElement)?.blur();
+        fireEvent.click(screen.getByRole('button', { name: 'Clear saved key' }));
+        act(() => {
+          store.setFileError('Save2.es3', '[ES3_KEY_INVALID] Invalid ES3 password');
+        });
+        const save2Input = screen.getByLabelText('Enter ES3 save password') as HTMLInputElement;
+        expect(document.activeElement).not.toBe(save2Input);
+
+        await act(async () => {
+          resolveClear({ ok: true });
+        });
+        expect(document.activeElement).not.toBe(save2Input);
+
+        // 3. { ok: false } response logs sanitized console.warn and resets aria-disabled="false"
+        fireEvent.click(screen.getByRole('button', { name: 'Clear saved key' }));
+        await act(async () => {
+          resolveClear({ ok: false, error: 'Failed at C:\\Users\\alice\\secret.json' });
+        });
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(warnSpy.mock.calls[0])).not.toContain('alice');
+        expect(screen.getByRole('button', { name: 'Clear saved key' }).getAttribute('aria-disabled')).toBe('false');
+
+        // 4. Rejected promise logs sanitized console.warn, resets aria-disabled="false", no unhandled rejection
+        clearSaveEs3Password.mockRejectedValueOnce(new Error('IPC failed for C:\\Users\\bob\\lib.json'));
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Clear saved key' }));
+        });
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+        expect(JSON.stringify(warnSpy.mock.calls[1])).not.toContain('bob');
+        expect(screen.getByRole('button', { name: 'Clear saved key' }).getAttribute('aria-disabled')).toBe('false');
+
+        // 5. Unmount before deferred promise resolves does not throw or refocus
+        fireEvent.click(screen.getByRole('button', { name: 'Clear saved key' }));
+        unmount();
+        await act(async () => {
+          resolveClear({ ok: true });
+        });
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('transfers focus to contentRef on valid unlock and on non-ES3 error settlement, and retains allowLargeSaves across SAVE_TOO_LARGE -> ES3_KEY_REQUIRED', async () => {
+      const store = createSaveEditorStore('game-1');
+      const onRetryLoad = vi.fn();
+
+      const { container } = render(
+        <SaveEditorStoreProvider store={store}>
+          <SaveEditorContent onRetryLoad={onRetryLoad} />
+        </SaveEditorStoreProvider>
+      );
+
+      const contentEl = container.querySelector('.save-editor-content') as HTMLElement;
+
+      // (a) SAVE_TOO_LARGE -> Proceed anyway -> [ES3_KEY_REQUIRED] -> Unlock retains allowLargeSaves: true
+      const bytes78Mb = Math.round(78.4 * 1024 * 1024);
+      act(() => {
+        store.setFileError(
+          'huge-encrypted.es3',
+          `SAVE_TOO_LARGE:${bytes78Mb}:${64 * 1024 * 1024}: Save file exceeds maximum allowed size`
+        );
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Proceed anyway' }));
+      });
+      expect(onRetryLoad).toHaveBeenLastCalledWith('huge-encrypted.es3', { allowLargeSaves: true });
+
+      act(() => {
+        store.setFileLoading('huge-encrypted.es3');
+      });
+      act(() => {
+        store.setFileError('huge-encrypted.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+      });
+      fireEvent.change(screen.getByLabelText('Enter ES3 save password'), {
+        target: { value: 'large-es3-pass' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+      expect(onRetryLoad).toHaveBeenLastCalledWith('huge-encrypted.es3', {
+        password: 'large-es3-pass',
+        allowLargeSaves: true,
+      });
+
+      // (b) Settling from loading to a non-ES3 error (e.g. PARSE_FAILED) moves focus to contentRef
+      act(() => {
+        store.setFileLoading('huge-encrypted.es3');
+      });
+      expect(document.activeElement).toBe(document.body);
+      act(() => {
+        store.setFileError('huge-encrypted.es3', 'PARSE_FAILED: corrupted payload');
+      });
+      expect(document.activeElement).toBe(contentEl);
+
+      // (c) Valid unlock settles to loaded -> moves focus to contentRef and displays virtualized rows
+      act(() => {
+        store.setFileError('slot1.es3', '[ES3_KEY_REQUIRED] ES3 save is encrypted');
+      });
+      fireEvent.change(screen.getByLabelText('Enter ES3 save password'), {
+        target: { value: 'valid-pass' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+      act(() => {
+        store.setFileLoading('slot1.es3');
+      });
+      act(() => {
+        store.setFileLoaded(
+          createSaveDto('slot1.es3', [
+            {
+              id: 'variables:1',
+              tabId: 'variables',
+              key: '1',
+              label: 'Gold',
+              value: 500,
+              type: 'number',
+            },
+          ])
+        );
+      });
+      expect(document.activeElement).toBe(contentEl);
+      expect(screen.getByRole('textbox', { name: 'Gold' })).toBeInTheDocument();
+    });
   });
 });

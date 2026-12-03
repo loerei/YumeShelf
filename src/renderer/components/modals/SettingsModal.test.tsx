@@ -98,6 +98,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     installLanguagePack: vi.fn(),
     listSaveFiles: vi.fn(),
     loadSaveData: vi.fn(),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     cancelLoadSaveData: vi.fn(),
     onSaveLoadProgress: vi.fn(() => () => {}),
     writeSaveData: vi.fn(),

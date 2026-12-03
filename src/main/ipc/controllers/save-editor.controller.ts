@@ -2,7 +2,7 @@ import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
 import { RegisterIpcOptions } from '../types';
 import { CircularRingBuffer } from '../../../shared/ring-buffer';
-import { sanitizeLoneSurrogates, sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeLoneSurrogates, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -46,7 +46,10 @@ function isValidFileName(fileName: unknown): fileName is string {
     return SAFE_FILENAME_REGEX.test(fileName);
 }
 
-function sanitizeSaveOptions(rawOptions: any): Record<string, any> {
+function sanitizeSaveOptions(
+    rawOptions: any,
+    opts?: { allowPassword?: boolean }
+): Record<string, any> {
     const safeOptions = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions) ? rawOptions : {};
     const sanitized: Record<string, any> = {};
     for (const key of Object.keys(safeOptions)) {
@@ -56,6 +59,9 @@ function sanitizeSaveOptions(rawOptions: any): Record<string, any> {
         if (ALLOWED_SAVE_OPTIONS.has(key)) {
             sanitized[key] = safeOptions[key];
         }
+    }
+    if (opts?.allowPassword === true && typeof safeOptions.password === 'string') {
+        sanitized.password = safeOptions.password;
     }
     return sanitized;
 }
@@ -237,8 +243,10 @@ export class SaveEditorIpcController {
             }
             const key = `${gameKey}:${fileName}`;
             let cancelled = false;
+            const abortController = new AbortController();
             const cancelFn = () => {
                 cancelled = true;
+                abortController.abort();
             };
             let loadSet = activeLoads.get(key);
             if (!loadSet) {
@@ -247,7 +255,7 @@ export class SaveEditorIpcController {
             }
             loadSet.add(cancelFn);
 
-            const sanitizedOptions = sanitizeSaveOptions(options);
+            const sanitizedOptions = sanitizeSaveOptions(options, { allowPassword: true });
             let resolvedEarlyExit = true;
             if (earlyExit !== undefined) {
                 resolvedEarlyExit = Boolean(earlyExit);
@@ -291,6 +299,7 @@ export class SaveEditorIpcController {
                         });
                     }
                 },
+                signal: abortController.signal,
                 shouldCancel: () => cancelled,
             };
 
@@ -308,6 +317,7 @@ export class SaveEditorIpcController {
                     fileName: sanitizeUserPaths(fileName),
                     error: sanitizeUserPaths(rawMsg),
                     stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
                 });
                 throw new Error(sanitizeUserPaths(rawMsg));
             } finally {
@@ -360,7 +370,7 @@ export class SaveEditorIpcController {
                 return { ok: false, error: 'invalid-payload' };
             }
 
-            const sanitizedOptions = sanitizeSaveOptions(options);
+            const sanitizedOptions = sanitizeSaveOptions(options, { allowPassword: false });
             if (sanitizedOptions.isUpdates === false) {
                 console.warn('[IPC][save-editor:write-data] Rejecting mismatched write envelope and isUpdates option:', {
                     abort_reason: 'ENVELOPE_OPTION_MISMATCH',
@@ -439,12 +449,31 @@ export class SaveEditorIpcController {
                     error: sanitizedErrorMsg,
                     code: errorCode,
                     stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                    causeChain: err instanceof Error && err.cause ? extractSanitizedCauseChain(err.cause) : undefined,
                 });
                 return {
                     ok: false,
                     error: sanitizedErrorMsg,
                     ...(errorCode ? { code: errorCode } : {}),
                 };
+            }
+        });
+
+        ipcMain.handle('save-editor:clear-es3-password', async (_event, gameKey: unknown) => {
+            if (!isValidGameKey(gameKey)) {
+                return { ok: false, error: 'invalid-payload' };
+            }
+            try {
+                return await saveEditorService?.clearEs3Password(gameKey);
+            } catch (err: unknown) {
+                const rawMsg = err instanceof Error ? err.message : String(err);
+                const sanitizedErrorMsg = sanitizeUserPaths(rawMsg);
+                console.error('[IPC][save-editor:clear-es3-password] Failed to clear ES3 password:', {
+                    gameKey: sanitizeUserPaths(gameKey),
+                    error: sanitizedErrorMsg,
+                    stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
+                });
+                return { ok: false, error: sanitizedErrorMsg };
             }
         });
 

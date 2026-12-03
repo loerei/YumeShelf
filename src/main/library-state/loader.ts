@@ -233,6 +233,9 @@ export async function loadGamesForConfig(
                 runInBackground: existingRecord?.runInBackground || false,
                 autoTranslate: existingRecord?.autoTranslate || false,
                 saveFolderOverride: existingRecord?.saveFolderOverride || undefined,
+                ...(typeof existingRecord?.es3Password === 'string' && existingRecord.es3Password.trim()
+                    ? { es3Password: existingRecord.es3Password.trim() }
+                    : {}),
                 sizeBytes,
                 sizeMtime
             };
@@ -327,6 +330,11 @@ export async function loadGamesForConfig(
                 if (typeof latest.autoTranslate === 'boolean') scannedRecord.autoTranslate = latest.autoTranslate;
                 if (latest.dateAdded !== undefined) scannedRecord.dateAdded = latest.dateAdded;
                 if (latest.saveFolderOverride !== undefined) scannedRecord.saveFolderOverride = latest.saveFolderOverride;
+                if (typeof latest.es3Password === 'string' && latest.es3Password.trim()) {
+                    scannedRecord.es3Password = latest.es3Password.trim();
+                } else {
+                    delete scannedRecord.es3Password;
+                }
             }
 
             nextGames[gameKey] = scannedRecord;

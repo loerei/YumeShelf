@@ -55,11 +55,15 @@ import {
   decodeSaveFile,
   encodeSaveFile,
   detectSaveStrategy,
+  isCandidateSaveFile,
   isSupportedSaveFile,
   listSupportedSaveExtensions,
+  type CandidateSaveFileOptions,
   extractSaveSchema,
   applySaveUpdates,
   normalizeSaveStrategy,
+  extractUnityEs3PasswordCandidates,
+  type ExtractEs3PasswordOptions,
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
@@ -328,6 +332,14 @@ export class YumeEngine {
     return isSupportedSaveFile(fileName);
   }
 
+  static isCandidateSaveFile(
+    fileName: string,
+    headerBytes?: Buffer,
+    options?: CandidateSaveFileOptions
+  ): boolean {
+    return isCandidateSaveFile(fileName, headerBytes, options);
+  }
+
   static listSupportedSaveExtensions(): string[] {
     return listSupportedSaveExtensions();
   }
@@ -369,6 +381,14 @@ export class YumeEngine {
     options?: SaveCodecOptions
   ): Promise<Buffer> {
     return applySaveUpdates(strategy, rawBuffer, updates, options);
+  }
+
+  static async extractEs3PasswordCandidates(
+    exePath: string,
+    fs?: IFileSystem,
+    options?: ExtractEs3PasswordOptions
+  ): Promise<string[]> {
+    return extractUnityEs3PasswordCandidates(exePath, fs, options);
   }
 
   static readonly STRATEGY_CANONICAL_MAP = STRATEGY_CANONICAL_MAP;

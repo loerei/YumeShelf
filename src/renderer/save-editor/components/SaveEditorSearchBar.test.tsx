@@ -64,6 +64,7 @@ function createMockElectronAPI(
       return out;
     }),
     cancelTranslateBatch: vi.fn().mockResolvedValue({ cancelled: true }),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

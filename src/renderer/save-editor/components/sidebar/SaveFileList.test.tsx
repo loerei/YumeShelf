@@ -1031,4 +1031,55 @@ describe('SaveFileList (Connected Container Mode)', () => {
     const buttons = Array.from(dialog.querySelectorAll('button'));
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Cancel', 'Confirm']);
   });
+
+  it('forwards retryRequest password nested under options in loadSaveData without passing password to setFileLoaded', async () => {
+    const store = createSaveEditorStore('game-1');
+    const setFileLoadedSpy = vi.spyOn(store, 'setFileLoaded');
+    const dto = createMockDto('slot1.es3');
+    const loadSaveData = vi.fn().mockResolvedValue(dto);
+    const electronAPI = {
+      listSaveFiles: vi.fn().mockResolvedValue(['slot1.es3']),
+      loadSaveData,
+      onSaveLoadProgress: vi.fn().mockReturnValue(() => {}),
+    } as unknown as ElectronAPI;
+
+    const { rerender } = render(
+      <SaveEditorStoreProvider store={store} electronAPI={electronAPI}>
+        <SaveFileList retryRequest={null} />
+      </SaveEditorStoreProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    rerender(
+      <SaveEditorStoreProvider store={store} electronAPI={electronAPI}>
+        <SaveFileList
+          retryRequest={{
+            fileName: 'slot1.es3',
+            requestId: 1,
+            password: 'secret-es3-password',
+          }}
+        />
+      </SaveEditorStoreProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(loadSaveData).toHaveBeenCalledTimes(1);
+
+    const callArg = loadSaveData.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(callArg).toEqual({
+      gameKey: 'game-1',
+      fileName: 'slot1.es3',
+      options: { password: 'secret-es3-password' },
+    });
+    expect('password' in callArg).toBe(false);
+
+    expect(setFileLoadedSpy).toHaveBeenCalledTimes(1);
+    expect(setFileLoadedSpy).toHaveBeenCalledWith(dto, undefined);
+  });
 });

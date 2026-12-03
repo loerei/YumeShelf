@@ -551,7 +551,7 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
             fs,
             fsSync,
             targetPlatform: 'win32',
-            loadDB: vi.fn(async () => ({ schemaVersion: 1, config: { libraryPaths: ['D:/Games'] }, games: {} })),
+            loadDB: vi.fn(async () => ({ schemaVersion: 2, config: { libraryPaths: ['D:/Games'] }, games: {} })),
             saveDB: saveFn,
             categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
         };
@@ -560,7 +560,7 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
 
         expect(saveFn).toHaveBeenCalledTimes(1);
         const persistedPayload = saveFn.mock.calls[0][0];
-        expect(persistedPayload.schemaVersion).toBe(1);
+        expect(persistedPayload.schemaVersion).toBe(2);
         expect(persistedPayload.games).toBeDefined();
     });
 
@@ -1076,5 +1076,71 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
             expect.stringContaining('[LOADER][MANUAL_PURGE]'),
             expect.objectContaining({ reason: 'root-level-executable' })
         );
+    });
+
+    it('24. preserves es3Password across standard rescans and moved-folder (moveMigrationMap) rescans while omitting es3Password from GameEntry', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/MovedGroup': { isDir: true },
+            'D:/Games/MovedGroup/UnityGame': { isDir: true },
+            'D:/Games/MovedGroup/UnityGame/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/ExistingFolder': { isDir: true },
+            'D:/Games/ExistingFolder/Existing.exe': { isDir: false, content: 'exe' },
+        });
+
+        const initialDb = {
+            schemaVersion: 2,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                'OldGroup/UnityGame': {
+                    folderPath: 'D:/Games/OldGroup/UnityGame',
+                    exePath: 'D:/Games/OldGroup/UnityGame/Game.exe',
+                    folderName: 'UnityGame',
+                    name: 'Moved Game',
+                    gameKey: 'OldGroup/UnityGame',
+                    relativePath: 'OldGroup/UnityGame',
+                    es3Password: '  secret  ',
+                },
+                'ExistingFolder': {
+                    folderPath: 'D:/Games/ExistingFolder',
+                    exePath: 'D:/Games/ExistingFolder/Existing.exe',
+                    folderName: 'ExistingFolder',
+                    name: 'Existing Game',
+                    gameKey: 'ExistingFolder',
+                    relativePath: 'ExistingFolder',
+                    es3Password: 'existing-secret',
+                },
+            },
+        };
+
+        const saveFn = vi.fn(async (_db: any) => {});
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => JSON.parse(JSON.stringify(initialDb))),
+            saveDB: saveFn,
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) },
+        };
+
+        const games = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+
+        expect(saveFn).toHaveBeenCalledTimes(1);
+        const persistedPayload = saveFn.mock.calls[0][0];
+        expect(persistedPayload.games['MovedGroup/UnityGame'].es3Password).toBe('secret');
+        expect(persistedPayload.games['ExistingFolder'].es3Password).toBe('existing-secret');
+
+        for (const entry of games) {
+            expect('es3Password' in entry).toBe(false);
+            expect(entry.es3Password).toBeUndefined();
+            if (entry.primaryInstance) {
+                expect('es3Password' in entry.primaryInstance).toBe(false);
+            }
+            if (Array.isArray(entry.instances)) {
+                for (const inst of entry.instances) {
+                    expect('es3Password' in inst).toBe(false);
+                }
+            }
+        }
     });
 });

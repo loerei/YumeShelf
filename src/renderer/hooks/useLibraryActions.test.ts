@@ -72,6 +72,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     toggleRunInBackground: vi.fn().mockResolvedValue(true),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

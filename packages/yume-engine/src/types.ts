@@ -227,6 +227,8 @@ export interface SaveCodecOptions {
   innerKey?: string | Buffer;
   innerIv?: string | Buffer;
   key?: string;
+  password?: string;
+  engine?: string;
   converterPath?: string;
   assemblyPath?: string;
   baseArgs?: string[];
@@ -255,7 +257,8 @@ export type CanonicalSaveStrategy =
   | 'bakin-sgs'
   | 'pure-json'
   | 'keyed-json'
-  | 'flash-sol';
+  | 'flash-sol'
+  | 'unity-es3';
 
 export type ShorthandSaveStrategy =
   | 'renpy'
@@ -280,6 +283,7 @@ export type ShorthandSaveStrategy =
   | 'simple-keyed-json'
   | 'sol'
   | 'flash'
+  | 'es3'
   | 'generic';
 
 export type SupportedSaveStrategy = CanonicalSaveStrategy | ShorthandSaveStrategy;
@@ -317,6 +321,8 @@ export interface SaveCodecContext {
   fileName?: string;
   gameTitle?: string;
   gameKey?: string;
+  password?: string;
+  engine?: string;
   options?: SaveCodecOptions;
   runner?: import('./process/types.js').IProcessRunner;
   assemblyPath?: string;

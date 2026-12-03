@@ -65,6 +65,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     getGames: vi.fn().mockResolvedValue(SAMPLE_GAMES),
     getCategoryTree: vi.fn().mockResolvedValue(SAMPLE_TREE),
     beginDeferredAppUpdateInstall: vi.fn().mockResolvedValue({ launched: true }),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

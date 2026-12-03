@@ -85,6 +85,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
   return {
     toggleFavorite: vi.fn(async (_key: string, nextFav: boolean) => nextFav),
     setupLibrary: vi.fn(async () => true),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

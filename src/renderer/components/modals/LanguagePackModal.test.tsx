@@ -99,6 +99,7 @@ function createMockElectronAPI(
       ok: true,
       installedCode: 'ja',
     } satisfies InstallLanguagePackResult),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

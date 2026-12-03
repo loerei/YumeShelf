@@ -14,6 +14,7 @@ import { BakinSgsSaveCodec } from './bakin-sgs.js';
 import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
+import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import {
   isDangerousKey,
   sanitizeDeep,
@@ -32,6 +33,7 @@ import type {
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
+import { applyUnityEs3Delta } from './schema/unity-es3.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -46,6 +48,8 @@ export * from './bakin-sgs.js';
 export * from './unity-binary-formatter.js';
 export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
+export * from './unity-es3.js';
+export * from './es3-key-extractor.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(
@@ -81,6 +85,8 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'flash-sol': 'flash-sol',
     'sol': 'flash-sol',
     'flash': 'flash-sol',
+    'unity-es3': 'unity-es3',
+    'es3': 'unity-es3',
     'generic': 'generic',
   }
 );
@@ -108,6 +114,9 @@ export function detectSaveStrategy(
   if (Boolean(jsonData?.[FLASH_SOL_WIRE_META])) {
     return 'flash-sol';
   }
+  if (Boolean(jsonData?.[ES3_WIRE_META])) {
+    return 'unity-es3';
+  }
 
   // 2. Preserve dedicated non-JSON format invariants
   let baseName = '';
@@ -123,6 +132,7 @@ export function detectSaveStrategy(
     if (baseName.endsWith('.sgs')) return 'bakin-sgs';
     if (baseName.endsWith('.bin')) return 'unity-binary-formatter';
     if (baseName.endsWith('.sol')) return 'flash-sol';
+    if (baseName.endsWith('.es3')) return 'unity-es3';
   }
 
   // 3. Conditional TINC / Flash LSO buffer sniffing check
@@ -132,6 +142,9 @@ export function detectSaveStrategy(
     }
     if (FlashSolSaveCodec.sniff(rawBuffer)) {
       return 'flash-sol';
+    }
+    if (UnityEs3SaveCodec.sniff(rawBuffer, options)) {
+      return 'unity-es3';
     }
   }
 
@@ -153,7 +166,82 @@ export function isSupportedSaveFile(fileName: string): boolean {
 }
 
 export function listSupportedSaveExtensions(): string[] {
-  return ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
+  return ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
+}
+
+export interface CandidateSaveFileOptions {
+  engine?: string | null;
+  byteLength?: number;
+}
+
+function isPlainTextWithoutControlChars(buf: Buffer): boolean {
+  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  let text = sample.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) {
+    text = text.slice(1);
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffd || code === 0x7f) return false;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return false;
+  }
+  return true;
+}
+
+function startsWithJsonObjectBrace(buf: Buffer): boolean {
+  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  let text = sample.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) {
+    text = text.slice(1);
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') continue;
+    return ch === '{';
+  }
+  return false;
+}
+
+export function isCandidateSaveFile(
+  fileName: string,
+  headerBytes?: Buffer,
+  options?: CandidateSaveFileOptions
+): boolean {
+  if (isSupportedSaveFile(fileName)) {
+    return true;
+  }
+
+  const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
+  if (engine !== 'unity') {
+    return false;
+  }
+
+  const clean = (fileName || '').trim().replace(/\\/g, '/');
+  const baseName = clean.substring(clean.lastIndexOf('/') + 1);
+  if (!baseName || baseName.startsWith('.') || baseName.includes('.')) {
+    return false;
+  }
+
+  if (!headerBytes || headerBytes.length === 0) {
+    return false;
+  }
+
+  // GZip ES3 (1f 8b)
+  if (headerBytes.length >= 2 && headerBytes[0] === 0x1f && headerBytes[1] === 0x8b) {
+    return true;
+  }
+
+  // Plain text / JSON ES3 ({...})
+  if (isPlainTextWithoutControlChars(headerBytes)) {
+    return startsWithJsonObjectBrace(headerBytes);
+  }
+
+  // Encrypted AES-128-CBC candidate blocks (16-byte IV + >= 16-byte ciphertext)
+  const totalBytes =
+    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
+      ? options.byteLength
+      : headerBytes.length;
+  return totalBytes >= 32 && (totalBytes - 16) % 16 === 0;
 }
 
 function normalizeStrategy(
@@ -234,6 +322,10 @@ export async function decodeSaveFile(
     case 'flash':
       return FlashSolSaveCodec.decode(rawBuffer, context);
 
+    case 'unity-es3':
+    case 'es3':
+      return UnityEs3SaveCodec.decode(rawBuffer, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
@@ -299,6 +391,10 @@ export async function encodeSaveFile(
     case 'sol':
     case 'flash':
       return FlashSolSaveCodec.encode(jsonData, context);
+
+    case 'unity-es3':
+    case 'es3':
+      return UnityEs3SaveCodec.encode(jsonData, context);
 
     default:
       throw new SaveCodecError(
@@ -599,7 +695,7 @@ export async function applySaveUpdates(
       !key ||
       isDangerousKey(tabId) ||
       isDangerousKey(key) ||
-      key.split('.').some((seg) => isDangerousKey(seg))
+      key.split(/[.:/\\[\]]/).some((seg) => isDangerousKey(seg))
     ) {
       safeLog(options?.logger, 'warn', '[applySaveUpdates] Prototype pollution attempt or dangerous key rejected', {
         qualifiedKey,
@@ -700,6 +796,17 @@ export async function applySaveUpdates(
 
       case 'flash-sol': {
         applyFlashSolDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
+        break;
+      }
+
+      case 'unity-es3': {
+        applyUnityEs3Delta(
           decoded as Record<string, unknown>,
           tabId,
           key,

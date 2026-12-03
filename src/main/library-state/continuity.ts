@@ -116,8 +116,9 @@ export function buildMoveMigrationMap({ candidates, libraryPath, storedGames, ta
 }
 
 export function normalizeGameRecord(gameKey: string, record: any): any {
+    const { es3Password: _omitEs3Password, ...safeRecord } = record ?? {};
     return {
-        ...record,
+        ...safeRecord,
         engine: typeof record.engine === 'string' ? record.engine : (record.engine === null ? null : undefined),
         folderName: record.folderName || getLeafFolderName(record.folderPath),
         gameKey,

@@ -42,9 +42,10 @@ export function SaveEditorShell({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const saveActionRef = useRef<(() => boolean) | null>(null);
   const [retryRequest, setRetryRequest] = useState<{
-    fileName: string;
-    requestId: number;
-    allowLargeSaves?: boolean;
+    readonly fileName: string;
+    readonly requestId: number;
+    readonly allowLargeSaves?: boolean;
+    readonly password?: string;
   } | null>(null);
 
   useFindShortcut(
@@ -112,11 +113,15 @@ export function SaveEditorShell({
     };
   }, [store, dispatch]);
 
-  const handleRetryLoad = (fileName: string, options?: { allowLargeSaves?: boolean }) => {
+  const handleRetryLoad = (
+    fileName: string,
+    options?: { allowLargeSaves?: boolean; password?: string }
+  ) => {
     setRetryRequest({
       fileName,
       requestId: ++retryCounterRef.current,
       ...(options?.allowLargeSaves ? { allowLargeSaves: true } : {}),
+      ...(options?.password !== undefined ? { password: options.password } : {}),
     });
   };
 

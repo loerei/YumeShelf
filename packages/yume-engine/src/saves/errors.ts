@@ -11,7 +11,9 @@ export type SaveCodecErrorCode =
   | 'UNSUPPORTED_FORMAT'
   | 'PROCESS_TIMEOUT'
   | 'PROCESS_BUFFER_OVERFLOW'
-  | 'PROCESS_EXECUTION_FAILED';
+  | 'PROCESS_EXECUTION_FAILED'
+  | 'ES3_KEY_REQUIRED'
+  | 'ES3_KEY_INVALID';
 
 export class SaveCodecError extends Error {
   readonly code: SaveCodecErrorCode;

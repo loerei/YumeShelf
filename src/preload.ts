@@ -110,6 +110,7 @@ const api: ElectronAPI = {
         };
     },
     writeSaveData: (data: Parameters<ElectronAPI['writeSaveData']>[0]) => ipcRenderer.invoke('save-editor:write-data', data),
+    clearSaveEs3Password: (gameKey: string) => ipcRenderer.invoke('save-editor:clear-es3-password', gameKey),
     renameSaveFile: (data: Parameters<ElectronAPI['renameSaveFile']>[0]) => ipcRenderer.invoke('save-editor:rename-file', data),
     deleteSaveFile: (data: Parameters<ElectronAPI['deleteSaveFile']>[0]) => ipcRenderer.invoke('save-editor:delete-file', data),
     openSaveEditorWindow: async (gameKey: string): Promise<void> => {

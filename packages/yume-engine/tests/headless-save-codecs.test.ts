@@ -1863,6 +1863,7 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
       assert.equal(YumeEngine.isSupportedSaveFile('save.json'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('savedata.json'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('save.sol'), true);
+      assert.equal(YumeEngine.isSupportedSaveFile('save.es3'), true);
 
       assert.equal(YumeEngine.isSupportedSaveFile('save.txt'), false);
       assert.equal(YumeEngine.isSupportedSaveFile('save.dat'), false);
@@ -1871,7 +1872,68 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
 
     it('listSupportedSaveExtensions returns sorted canonical extension list', () => {
       const extensions = YumeEngine.listSupportedSaveExtensions();
-      assert.deepEqual(extensions, ['.bin', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol']);
+      assert.deepEqual(extensions, ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol']);
+    });
+
+    it('isCandidateSaveFile recognizes extensionless Unity ES3 files and rejects non-saves', () => {
+      assert.equal(YumeEngine.isCandidateSaveFile('save.es3'), true);
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('GameSaveSlot_0', Buffer.from('{"hp":100}', 'utf8'), {
+          engine: 'unity',
+          byteLength: 10,
+        }),
+        true
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('GameSaveSlot_0', Buffer.from([0x1f, 0x8b, 0x08, 0x00]), {
+          engine: 'unity',
+          byteLength: 40,
+        }),
+        true
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('GameSaveSlot_0', Buffer.alloc(32, 0xff), {
+          engine: 'unity',
+          byteLength: 48,
+        }),
+        true
+      );
+      // Reject non-unity engine, hidden files, files with non-save extensions, plain README, 17-byte blob
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('GameSaveSlot_0', Buffer.from('{"hp":100}', 'utf8'), {
+          engine: 'rpgmaker',
+          byteLength: 10,
+        }),
+        false
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('.DS_Store', Buffer.alloc(32, 0xff), {
+          engine: 'unity',
+          byteLength: 32,
+        }),
+        false
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('Player.log', Buffer.from('{"hp":100}', 'utf8'), {
+          engine: 'unity',
+          byteLength: 10,
+        }),
+        false
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('README', Buffer.from('This is a 48-byte plain text readme file here!!', 'utf8'), {
+          engine: 'unity',
+          byteLength: 47,
+        }),
+        false
+      );
+      assert.equal(
+        YumeEngine.isCandidateSaveFile('blob', Buffer.alloc(17, 0xff), {
+          engine: 'unity',
+          byteLength: 17,
+        }),
+        false
+      );
     });
   });
 

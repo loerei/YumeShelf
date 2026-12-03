@@ -7,6 +7,7 @@ import {
 } from '../../utils/staleness-tracker.js';
 import { safeLog } from '../safe-log.js';
 import { extractFlashSolSchema } from './flash-sol.js';
+import { extractUnityEs3Schema } from './unity-es3.js';
 import type {
   EngineLogger,
   NormalizedSaveDto,
@@ -526,6 +527,11 @@ export function extractSaveSchema(
 
     case 'flash-sol': {
       extractFlashSolSchema(rawData, addField, options?.shouldCancel);
+      break;
+    }
+
+    case 'unity-es3': {
+      extractUnityEs3Schema(rawData, addField, options?.shouldCancel);
       break;
     }
 

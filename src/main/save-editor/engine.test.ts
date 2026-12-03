@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as crypto from 'node:crypto';
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
 import { YumeEngine } from '@yumeshelf/engine';
@@ -88,11 +89,27 @@ function createVirtualFs(initialFiles: Record<string, Buffer | string | VirtualE
     entries.set(resolvedDest, { type: 'file', content: Buffer.from(s.content!), mode: 0o644 });
   });
 
-  const open = vi.fn(async (p: string, flags: string) => {
+  const open = vi.fn(async (p: string, flags?: string) => {
     const norm = path.resolve(p);
     let written = Buffer.alloc(0);
-    if (flags === 'r+' && !entries.has(norm)) throw makeErrno('ENOENT');
+    if ((flags === 'r' || flags === 'r+' || flags === undefined) && !entries.has(norm)) {
+      throw makeErrno('ENOENT', `ENOENT: ${norm}`);
+    }
     return {
+      read: vi.fn(async (buffer: Buffer, offset = 0, length = buffer.length, position = 0) => {
+        const entry = entries.get(norm);
+        if (!entry || entry.type !== 'file' || !entry.content) {
+          throw makeErrno('ENOENT', `ENOENT: ${norm}`);
+        }
+        const src = entry.content;
+        const start = Math.max(0, position ?? 0);
+        if (start >= src.length || length <= 0) {
+          return { bytesRead: 0, buffer };
+        }
+        const end = Math.min(src.length, start + length);
+        const bytesRead = src.copy(buffer, offset, start, end);
+        return { bytesRead, buffer };
+      }),
       writeFile: vi.fn(async (data: Buffer | string) => {
         written = Buffer.isBuffer(data) ? Buffer.from(data) : Buffer.from(data, 'utf8');
       }),
@@ -298,7 +315,7 @@ describe('SaveDataEngine', () => {
       });
 
       const origOpen = promises.open.getMockImplementation()!;
-      promises.open.mockImplementationOnce(async (p: string, flags: string) => {
+      promises.open.mockImplementationOnce(async (p: string, flags?: string) => {
         order.push('write-open');
         await writeBarrier;
         order.push('write-after-barrier');
@@ -420,6 +437,7 @@ describe('SaveDataEngine', () => {
       const { customFs, promises, entries } = createVirtualFs();
       const closeMock = vi.fn().mockResolvedValue(undefined);
       promises.open.mockResolvedValueOnce({
+        read: vi.fn().mockResolvedValue({ bytesRead: 0, buffer: Buffer.alloc(0) }),
         writeFile: vi.fn().mockResolvedValue(undefined),
         sync: vi.fn().mockRejectedValue(makeErrno('ENOSPC', 'No space left')),
         close: closeMock,
@@ -799,6 +817,166 @@ describe('SaveDataEngine', () => {
       };
       expect(fullMeta.datePaths.get('savedAt')?.marker).toBe('amf3');
       expect(fullMeta.numberKinds.get('gold')).toBe('int29');
+    });
+  });
+
+  describe('Unity ES3 (.es3 & extensionless) Sniffing, Round-Trip & Rename', () => {
+    it('lists .es3 and extensionless Unity ES3 files via bounded header sniffing without full readFile, tolerates ENOENT/EPERM, and preserves unity engine with saveFolderOverride', async () => {
+      const saveDir = path.resolve('/game/save');
+      const es3Plain = Buffer.from('{3200030:{"__type":"System.Int32","value":42}}', 'utf8');
+      const es3Encrypted = await YumeEngine.encodeSaveFile(
+        'unity-es3',
+        await YumeEngine.decodeSaveFile('unity-es3', es3Plain, { fileName: 'GameSaveSlot_0' }),
+        { fileName: 'GameSaveSlot_0', options: { password: 'test-es3-password' } }
+      );
+
+      const vfs = createVirtualFs({
+        [path.join(saveDir, 'SaveFile.es3')]: es3Plain,
+        [path.join(saveDir, 'GameSaveSlot_0')]: es3Encrypted,
+        [path.join(saveDir, 'Player.log')]: Buffer.from('Mono path[0] = ...', 'utf8'),
+        [path.join(saveDir, 'README')]: Buffer.from('This is a plain text readme with 48 bytes total!!', 'utf8'),
+        [path.join(saveDir, 'random_blob')]: Buffer.alloc(17, 0xab),
+        [path.join(saveDir, 'SubFolder')]: { type: 'dir' },
+        [path.join(saveDir, 'LockedSlot')]: Buffer.alloc(32, 0xcd),
+      });
+
+      const originalReaddir = vfs.promises.readdir;
+      const readdirSpy = vi.fn(async (dir: string, opts?: any) => {
+        const res = await originalReaddir(dir, opts);
+        return [
+          ...res,
+          { name: 'VanishedSlot', isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false },
+        ];
+      });
+      const originalStat = vfs.promises.stat;
+      const statSpy = vi.fn(async (p: string) => {
+        if (path.basename(p) === 'LockedSlot') {
+          throw makeErrno('EPERM', 'EPERM: operation not permitted');
+        }
+        return originalStat(p);
+      });
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const engine = new SaveDataEngine({
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'unity',
+          }),
+          loadMetadata: async () => ({}),
+          fsPromises: { ...vfs.promises, readdir: readdirSpy, stat: statSpy } as any,
+        });
+
+        const listed = await engine.listSaveFiles('g1');
+        expect(listed).toEqual(['GameSaveSlot_0', 'SaveFile.es3']);
+        expect(vfs.promises.readFile).not.toHaveBeenCalled();
+
+        // VanishedSlot (ENOENT) should not warn; LockedSlot (EPERM) should warn once with sanitized fields
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][1]).toMatchObject({
+          fileName: 'LockedSlot',
+          code: 'EPERM',
+        });
+
+        // Non-Unity directory should NOT list extensionless files
+        const nonUnityEngine = new SaveDataEngine({
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'rpgmaker',
+          }),
+          loadMetadata: async () => ({}),
+          fsPromises: vfs as any,
+        });
+        expect(await nonUnityEngine.listSaveFiles('g1')).toEqual(['SaveFile.es3']);
+      } finally {
+        warnSpy.mockRestore();
+      }
+
+      // Verify getGamePaths preserves unity engine when saveFolderOverride is set
+      const service = createSaveEditorService({
+        libraryState: {
+          getGameRecord: async () => ({
+            exePath: path.resolve('/game/Game.exe'),
+            engine: 'Unity',
+            saveFolderOverride: saveDir,
+          }),
+        },
+        saveFolderResolver: {
+          resolveSaveFolder: async () => ({ path: saveDir, engine: 'user-override' }),
+        },
+        fsPromises: vfs as any,
+      });
+      const serviceFiles = await service.listSaveFiles('g1');
+      expect(serviceFiles).toContain('GameSaveSlot_0');
+      expect(serviceFiles).toContain('SaveFile.es3');
+    });
+
+    it('supports loadSave, surgical and non-surgical writeSave, and renameSave on encrypted extensionless Unity ES3 files', async () => {
+      const saveDir = path.resolve('/game/save');
+      const password = 'es3-slot-password';
+      const initialPlain = Buffer.from('{3200030:{"__type":"System.Int32","value":100},"heroName":{"__type":"System.String","value":"Yume"}}', 'utf8');
+      const iv = crypto.randomBytes(16);
+      const key = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), iv, 100, 16, 'sha1');
+      const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
+      const encryptedBuf = Buffer.concat([iv, cipher.update(initialPlain), cipher.final()]);
+
+      const vfs = createVirtualFs({
+        [path.join(saveDir, 'GameSaveSlot_0')]: encryptedBuf,
+      });
+
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'unity',
+          }),
+        })
+      );
+
+      const loaded = await engine.loadSave('g1', 'GameSaveSlot_0', { password });
+      expect(loaded.data['3200030'].value).toBe(100);
+      expect(loaded.data.heroName.value).toBe('Yume');
+
+      // Surgical writeSave (isUpdates: true)
+      const surgicalRes = await engine.writeSave(
+        'g1',
+        'GameSaveSlot_0',
+        { 'variables:3200030': 250 },
+        { isUpdates: true, password }
+      );
+      expect(surgicalRes).toEqual({ ok: true });
+      const afterSurgical = await engine.loadSave('g1', 'GameSaveSlot_0', { password });
+      expect(afterSurgical.data['3200030'].value).toBe(250);
+
+      // Non-surgical writeSave (isUpdates: false) preserving ES3_WIRE_META Symbol via sanitizeSaveData
+      const fullObj = afterSurgical.data;
+      fullObj['3200030'].value = 500;
+      const fullRes = await engine.writeSave('g1', 'GameSaveSlot_0', fullObj, { isUpdates: false, password });
+      expect(fullRes).toEqual({ ok: true });
+
+      const afterFull = await engine.loadSave('g1', 'GameSaveSlot_0', { password });
+      expect(afterFull.data['3200030'].value).toBe(500);
+      const es3MetaSym = Symbol.for('yumeshelf.es3WireMeta');
+      expect(afterFull.data[es3MetaSym]).toBeDefined();
+      expect(afterFull.data[es3MetaSym].encrypted).toBe(true);
+
+      // Rename extensionless Unity ES3 file without calling full readFile
+      vfs.promises.readFile.mockClear();
+      const renameRes = await engine.renameSave('g1', 'GameSaveSlot_0', 'GameSaveSlot_1');
+      expect(renameRes).toEqual({ ok: true, renamed: true, fileName: 'GameSaveSlot_1' });
+      expect(vfs.promises.readFile).not.toHaveBeenCalled();
+
+      const reloadedRenamed = await engine.loadSave('g1', 'GameSaveSlot_1', { password });
+      expect(reloadedRenamed.data['3200030'].value).toBe(500);
     });
   });
 });

@@ -90,6 +90,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     onAppUpdateStatus: vi.fn().mockReturnValue(() => {}),
     onTranslationStatus: vi.fn().mockReturnValue(() => {}),
     onLibraryUpdated: vi.fn().mockReturnValue(() => {}),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

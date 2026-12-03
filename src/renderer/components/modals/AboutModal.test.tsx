@@ -8,6 +8,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
   return {
     getAppVersion: vi.fn().mockResolvedValue('2.3.0'),
     openExternalUrl: vi.fn().mockResolvedValue(undefined),
+    clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
   } as unknown as ElectronAPI;
 }

@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.4.0] - working
+## [2.4.0] - 2026-12-03 — released
 
 ### What Changed
 - Added native read/write support for Unity Easy Save 3 (`.es3` and extensionless) save files in the Save Editor, with local password extraction and an inline password prompt for encrypted saves.

@@ -342,6 +342,7 @@
     "category_empty_desc_matched": "Chưa có game nào phù hợp với \"{name}\".",
     "save_editor_all": "Tất cả",
     "save_editor_show_empty": "Hiện biến trống",
+    "save_editor_truncate_fields": "Thu gọn tên dài",
     "save_editor_show_important": "Luôn hiện mục quan trọng",
     "save_editor_exact": "Khớp chính xác",
     "save_editor_search_name": "Tên",

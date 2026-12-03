@@ -338,6 +338,7 @@
     "category_empty_desc_matched": "No games match \"{name}\" yet.",
     "save_editor_all": "All",
     "save_editor_show_empty": "Show empty variables",
+    "save_editor_truncate_fields": "Truncate fields",
     "save_editor_show_important": "Always show important",
     "save_editor_exact": "Exact match",
     "save_editor_search_name": "Name",

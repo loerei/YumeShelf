@@ -339,6 +339,7 @@
     "category_empty_desc_matched": "暂无匹配 \"{name}\" 的游戏。",
     "save_editor_all": "全部",
     "save_editor_show_empty": "显示空变量",
+    "save_editor_truncate_fields": "截断过长字段",
     "save_editor_show_important": "始终显示重要项",
     "save_editor_exact": "精确匹配",
     "save_editor_search_name": "名称",

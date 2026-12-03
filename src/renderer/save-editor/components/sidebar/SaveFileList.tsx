@@ -28,7 +28,12 @@ export interface SaveFileListProps {
   onRenameFile?: (fileName: string, nextName: string) => Promise<void>;
   folderRevision?: number;
   initialFile?: string;
-  retryRequest?: { readonly fileName: string; readonly requestId: number; readonly allowLargeSaves?: boolean } | null;
+  retryRequest?: {
+    readonly fileName: string;
+    readonly requestId: number;
+    readonly allowLargeSaves?: boolean;
+    readonly password?: string;
+  } | null;
   listFocusRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -600,7 +605,7 @@ export function SaveFileList(props: SaveFileListProps) {
 
   const handleSelectSlot = async (
     fileName: string,
-    options?: { forceDiscard?: boolean; allowLargeSaves?: boolean }
+    options?: { forceDiscard?: boolean; allowLargeSaves?: boolean; password?: string }
   ) => {
     if (fileName === activeLoadingSlotRef.current) return;
 
@@ -640,12 +645,16 @@ export function SaveFileList(props: SaveFileListProps) {
     }
 
     try {
-      const { forceDiscard: _forceDiscard, allowLargeSaves, ...loadOptions } = options ?? {};
+      const { forceDiscard: _forceDiscard, allowLargeSaves, password, ...loadOptions } = options ?? {};
+      const nestedOptions = {
+        ...(allowLargeSaves ? { allowLargeSaves: true } : {}),
+        ...(password !== undefined ? { password } : {}),
+      };
       const res = await electronAPI.loadSaveData({
         gameKey,
         fileName,
         ...loadOptions,
-        ...(allowLargeSaves ? { options: { allowLargeSaves: true } } : {}),
+        ...(Object.keys(nestedOptions).length > 0 ? { options: nestedOptions } : {}),
       });
       if (loadToken !== currentLoadTokenRef.current) return;
       dispatch.setFileLoaded(res, allowLargeSaves ? { allowLargeSaves: true } : undefined);
@@ -675,10 +684,15 @@ export function SaveFileList(props: SaveFileListProps) {
 
   useEffect(() => {
     if (props.retryRequest && props.retryRequest.requestId > 0) {
-      void handleSelectSlot(
-        props.retryRequest.fileName,
-        props.retryRequest.allowLargeSaves ? { allowLargeSaves: true } : undefined
-      );
+      const { fileName, allowLargeSaves, password } = props.retryRequest;
+      const retryOptions =
+        allowLargeSaves || password !== undefined
+          ? {
+              ...(allowLargeSaves ? { allowLargeSaves: true } : {}),
+              ...(password !== undefined ? { password } : {}),
+            }
+          : undefined;
+      void handleSelectSlot(fileName, retryOptions);
     }
   }, [props.retryRequest?.requestId]);
 

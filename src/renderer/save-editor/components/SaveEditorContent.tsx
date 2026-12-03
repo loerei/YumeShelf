@@ -11,6 +11,8 @@ import {
   useVirtualizer,
 } from '@tanstack/react-virtual';
 import type { SaveFieldScalar } from '@yumeshelf/engine/types';
+import { parseEs3KeyError } from '../../../shared/es3-key-error';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { formatBytesMiB, parseSaveTooLargeError } from '../../../shared/save-size-limit';
 import { useLocaleStrings } from '../../i18n/locale-strings';
 import {
@@ -28,6 +30,7 @@ import {
   useSaveElectronAPI,
   useSaveFileStatus,
   useSaveFilters,
+  useSaveGameKey,
   useSaveModifiedFields,
   useSavePinnedIds,
   useSaveSearchQuery,
@@ -36,7 +39,10 @@ import {
 import { SaveFieldRow } from './SaveFieldRow';
 
 export interface SaveEditorContentProps {
-  onRetryLoad?: (fileName: string, options?: { allowLargeSaves?: boolean }) => void;
+  onRetryLoad?: (
+    fileName: string,
+    options?: { allowLargeSaves?: boolean; password?: string }
+  ) => void;
 }
 
 const EMPTY_VIRTUAL_ROWS: readonly SaveVirtualRow[] = [];
@@ -53,7 +59,14 @@ export function SaveEditorContent({
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const stickyBtnRef = useRef<HTMLButtonElement | null>(null);
   const stickyPushOffsetRef = useRef<number>(0);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
+  const es3UnlockPendingRef = useRef<string | null>(null);
+  const allowLargeSavesForFileRef = useRef<string | null>(null);
   const fileStatus = useSaveFileStatus();
+  const latestFileStatusRef = useRef(fileStatus);
+  latestFileStatusRef.current = fileStatus;
+  const gameKey = useSaveGameKey();
   const pristineFieldsByTab = useSaveEditorSelector((s) => s.pristineFieldsByTab);
   const activeTabId = useActiveSaveTabId();
   const searchQuery = useSaveSearchQuery();
@@ -71,6 +84,9 @@ export function SaveEditorContent({
   const columnCount = computeGridColumnCount(containerWidth);
   const [autoAllowLargeSavesChecked, setAutoAllowLargeSavesChecked] = useState(false);
   const [isProceedingLargeSave, setIsProceedingLargeSave] = useState(false);
+  const [es3Password, setEs3Password] = useState('');
+  const [isSubmittingEs3Key, setIsSubmittingEs3Key] = useState(false);
+  const [isClearingEs3Key, setIsClearingEs3Key] = useState(false);
   const [expandingTabs, setExpandingTabs] = useState<ReadonlySet<string>>(() => new Set());
   const [prevCollapsed, setPrevCollapsed] = useState<ReadonlySet<string>>(collapsedSections);
   const expandTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -218,6 +234,44 @@ export function SaveEditorContent({
       : fileStatus.state === 'loading' || fileStatus.state === 'error'
         ? fileStatus.fileName
         : null;
+
+  useEffect(() => {
+    setEs3Password('');
+    isComposingRef.current = false;
+    if (allowLargeSavesForFileRef.current !== activeFileName) {
+      allowLargeSavesForFileRef.current = null;
+    }
+  }, [activeFileName]);
+
+  useEffect(() => {
+    if (fileStatus.state !== 'loading') {
+      setIsSubmittingEs3Key(false);
+    }
+  }, [fileStatus]);
+
+  useEffect(() => {
+    const pendingFile = es3UnlockPendingRef.current;
+    if (!pendingFile) return;
+    if (fileStatus.state === 'idle' || activeFileName !== pendingFile) {
+      es3UnlockPendingRef.current = null;
+      return;
+    }
+    if (fileStatus.state === 'loaded') {
+      es3UnlockPendingRef.current = null;
+      allowLargeSavesForFileRef.current = null;
+      setEs3Password('');
+      contentRef.current?.focus();
+      return;
+    }
+    if (fileStatus.state === 'error') {
+      es3UnlockPendingRef.current = null;
+      if (parseEs3KeyError(fileStatus.errorMessage) === 'invalid') {
+        passwordInputRef.current?.focus();
+      } else {
+        contentRef.current?.focus();
+      }
+    }
+  }, [fileStatus, activeFileName]);
 
   useEffect(() => {
     const timers = expandTimersRef.current;
@@ -450,6 +504,7 @@ export function SaveEditorContent({
               console.warn('[SaveEditorContent] Failed to persist autoAllowLargeSaves setting:', err);
             });
           }
+          allowLargeSavesForFileRef.current = fileStatus.fileName;
           onRetryLoad?.(fileStatus.fileName, { allowLargeSaves: true });
         } finally {
           setIsProceedingLargeSave(false);
@@ -512,23 +567,130 @@ export function SaveEditorContent({
         </div>
       );
     } else {
-      content = (
-        <div className="save-editor-error-box" role="alert">
-          <div className="save-editor-error-title">
-            {(strings.save_editor_failed_load_file || 'Failed to load {file}').replace('{file}', fileStatus.fileName)}
+      const es3KeyError = parseEs3KeyError(fileStatus.errorMessage);
+      if (es3KeyError) {
+        const handleUnlockSubmit = () => {
+          if (isSubmittingEs3Key || isClearingEs3Key) return;
+          setIsSubmittingEs3Key(true);
+          es3UnlockPendingRef.current = fileStatus.fileName;
+          const shouldAllowLarge = allowLargeSavesForFileRef.current === fileStatus.fileName;
+          onRetryLoad?.(fileStatus.fileName, {
+            password: es3Password,
+            ...(shouldAllowLarge ? { allowLargeSaves: true } : {}),
+          });
+        };
+
+        const handleClearSavedKey = async () => {
+          if (isSubmittingEs3Key || isClearingEs3Key) return;
+          const targetFileName = fileStatus.fileName;
+          setIsClearingEs3Key(true);
+          try {
+            if (typeof contextApi?.clearSaveEs3Password === 'function') {
+              const res = await contextApi.clearSaveEs3Password(gameKey);
+              if (res && res.ok === false) {
+                console.warn('[SaveEditorContent] Failed to clear saved ES3 password:', {
+                  gameKey: sanitizeUserPaths(gameKey),
+                  error: sanitizeUserPaths(res.error ?? 'Unknown error'),
+                });
+              }
+            }
+          } catch (err) {
+            console.warn('[SaveEditorContent] Failed to clear saved ES3 password:', {
+              gameKey: sanitizeUserPaths(gameKey),
+              error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+            });
+          } finally {
+            setIsClearingEs3Key(false);
+            if (
+              passwordInputRef.current?.isConnected &&
+              latestFileStatusRef.current.state === 'error' &&
+              latestFileStatusRef.current.fileName === targetFileName
+            ) {
+              passwordInputRef.current.focus();
+            }
+          }
+        };
+
+        content = (
+          <div className="save-editor-es3-key-state">
+            <div className="save-editor-es3-key-title">
+              {strings.save_editor_es3_key_title || 'Encrypted ES3 Save File'}
+            </div>
+            <p className="save-editor-es3-key-desc">
+              {strings.save_editor_es3_key_desc ||
+                'This Unity Easy Save 3 file is encrypted. Enter the save password to unlock and edit it.'}
+            </p>
+            {es3KeyError === 'invalid' && (
+              <div className="save-editor-es3-key-error" role="alert">
+                {strings.save_editor_es3_key_invalid ||
+                  'The password is incorrect or the saved key is no longer valid.'}
+              </div>
+            )}
+            <input
+              ref={passwordInputRef}
+              type="password"
+              className="save-editor-es3-key-input"
+              value={es3Password}
+              onChange={(e) => setEs3Password(e.target.value)}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+                    return;
+                  }
+                  e.preventDefault();
+                  handleUnlockSubmit();
+                }
+              }}
+              placeholder={strings.save_editor_es3_key_placeholder || 'Enter ES3 save password'}
+              aria-label={strings.save_editor_es3_key_placeholder || 'Enter ES3 save password'}
+            />
+            <div className="save-editor-es3-key-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                aria-disabled={isSubmittingEs3Key || isClearingEs3Key}
+                onClick={handleUnlockSubmit}
+              >
+                {strings.save_editor_es3_key_unlock || 'Unlock'}
+              </button>
+              {es3KeyError === 'invalid' && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  aria-disabled={isClearingEs3Key}
+                  onClick={() => void handleClearSavedKey()}
+                >
+                  {strings.save_editor_es3_key_clear || 'Clear saved key'}
+                </button>
+              )}
+            </div>
           </div>
-          <code>{fileStatus.errorMessage}</code>
-          <div className="save-editor-error-actions">
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => onRetryLoad?.(fileStatus.fileName)}
-            >
-              {strings.save_editor_retry || 'Retry'}
-            </button>
+        );
+      } else {
+        content = (
+          <div className="save-editor-error-box" role="alert">
+            <div className="save-editor-error-title">
+              {(strings.save_editor_failed_load_file || 'Failed to load {file}').replace('{file}', fileStatus.fileName)}
+            </div>
+            <code>{fileStatus.errorMessage}</code>
+            <div className="save-editor-error-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => onRetryLoad?.(fileStatus.fileName)}
+              >
+                {strings.save_editor_retry || 'Retry'}
+              </button>
+            </div>
           </div>
-        </div>
-      );
+        );
+      }
     }
   } else if (totalFilteredFields === 0) {
     content =

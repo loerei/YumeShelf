@@ -18,7 +18,12 @@ export interface SaveEditorSidebarProps {
   gameKey?: string;
   electronAPI?: ElectronAPI;
   initialFile?: string;
-  retryRequest?: { readonly fileName: string; readonly requestId: number; readonly allowLargeSaves?: boolean } | null;
+  retryRequest?: {
+    readonly fileName: string;
+    readonly requestId: number;
+    readonly allowLargeSaves?: boolean;
+    readonly password?: string;
+  } | null;
   listFocusRef?: React.RefObject<HTMLDivElement | null>;
 }
 

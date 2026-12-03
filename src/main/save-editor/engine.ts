@@ -16,6 +16,7 @@ import rpgMakerMz from './formats/rpg-maker-mz';
 import rpgMakerMv from './formats/rpg-maker-mv';
 import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
+import unityEs3 from './formats/unity-es3';
 import renpy from './formats/renpy';
 import tincDoubleAesJson from './formats/tinc-double-aes-json';
 import simpleKeyedJson from './formats/simple-keyed-json';
@@ -86,6 +87,7 @@ export class SaveDataEngine {
       rpgMakerMv,
       rpgWolfSav,
       unityMonoBin,
+      unityEs3,
       renpy,
       tincDoubleAesJson,
       simpleKeyedJson,
@@ -177,6 +179,43 @@ export class SaveDataEngine {
 
       if (this.formats.some((fmt) => fmt.match(name))) {
         files.push(name);
+        continue;
+      }
+
+      if (paths.engine === 'unity' && path.extname(name) === '' && !name.startsWith('.')) {
+        const fullPath = path.join(paths.saveDir, name);
+        try {
+          const stat = await fsImpl.stat(fullPath);
+          if (!stat.isFile() || stat.size === 0) {
+            continue;
+          }
+          const toRead = Math.min(stat.size, 4096);
+          const headerBuf = Buffer.allocUnsafe(toRead);
+          let handle: fs.promises.FileHandle | null = null;
+          let bytesRead = 0;
+          try {
+            handle = await fsImpl.open(fullPath, 'r');
+            const res = await handle.read(headerBuf, 0, toRead, 0);
+            bytesRead = res.bytesRead;
+          } finally {
+            await handle?.close().catch(() => {});
+          }
+          const headerSlice = headerBuf.subarray(0, bytesRead);
+          if (YumeEngine.isCandidateSaveFile(name, headerSlice, { engine: paths.engine, byteLength: stat.size })) {
+            files.push(name);
+          }
+        } catch (err: unknown) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          const isEnoent = code === 'ENOENT' || (err instanceof Error && /^ENOENT[:\s]/.test(err.message));
+          if (!isEnoent) {
+            console.warn('[SaveDataEngine] Failed to sniff extensionless Unity save candidate:', {
+              fileName: sanitizeUserPaths(name),
+              code: code ?? 'UNKNOWN',
+              error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+            });
+          }
+          continue;
+        }
       }
     }
 
@@ -221,8 +260,8 @@ export class SaveDataEngine {
         throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
       }
 
-      const format = this.findFormat(fileName, rawData, undefined, options);
       const decodeContext = options ? { ...options, ...paths } : paths;
+      const format = this.findFormat(fileName, rawData, undefined, decodeContext);
       const decodedData = await format.decode(rawData, decodeContext, fileName);
 
       // Inject user variable mappings without leaking host OS disk I/O
@@ -249,7 +288,7 @@ export class SaveDataEngine {
           ? await format.metadata(decodedData, paths, fileName)
           : await this.config.loadMetadata(paths.dataDir, paths.langDataDir);
 
-      const detected = YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, options);
+      const detected = YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
       const resolvedStrategy = normalizeSaveStrategy(format.strategy || detected || fileName);
       const normalizedDto = YumeEngine.extractSaveSchema(resolvedStrategy, decodedData, {
         ...options,
@@ -323,10 +362,11 @@ export class SaveDataEngine {
         if (rawBuffer.length === 0) {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
-        const format = this.findFormat(fileName, rawBuffer, undefined, options);
+        const encodeContext = options ? { ...options, ...paths } : paths;
+        const format = this.findFormat(fileName, rawBuffer, undefined, encodeContext);
         const detectedStrategy =
           format.strategy ||
-          YumeEngine.detectSaveStrategy(fileName, rawBuffer, undefined, options) ||
+          YumeEngine.detectSaveStrategy(fileName, rawBuffer, undefined, encodeContext) ||
           fileName;
         const resolvedStrategy = normalizeSaveStrategy(detectedStrategy);
 
@@ -414,10 +454,13 @@ export class SaveDataEngine {
     if (!trimmedNewName) {
       throw new Error('New save file name cannot be empty');
     }
-    this.findFormat(trimmedNewName);
 
     const paths = await this.config.getGamePaths(gameKey);
     if (!paths) throw new Error('Could not resolve game paths');
+
+    if (!(path.extname(trimmedNewName) === '' && paths.engine === 'unity')) {
+      this.findFormat(trimmedNewName);
+    }
 
     const oldPath = this.resolveSafePath(paths.saveDir, oldFileName);
     const newPath = this.resolveSafePath(paths.saveDir, trimmedNewName);
@@ -462,6 +505,7 @@ export class SaveDataEngine {
         if (!(await this.exists(oldPath, fsImpl))) {
           throw new Error(`Original save file does not exist: ${oldFileName}`);
         }
+        await this.assertExtensionlessUnityCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
         await resilientRename(oldPath, newPath, 5, 50, { promises: fsImpl } as unknown as typeof fs);
         await migrateBackup();
         return { ok: true, renamed: true, fileName: trimmedNewName };
@@ -478,6 +522,7 @@ export class SaveDataEngine {
         if (!(await this.exists(oldPath, fsImpl))) {
           throw new Error(`Original save file does not exist: ${oldFileName}`);
         }
+        await this.assertExtensionlessUnityCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
         const targetExists = await this.exists(newPath, fsImpl);
         if (targetExists && !overwrite) {
           return {
@@ -535,8 +580,43 @@ export class SaveDataEngine {
     if (Buffer.isBuffer(data)) return data;
     if (!data || typeof data !== 'object') return data;
     const clean = { ...data };
+    for (const sym of Object.getOwnPropertySymbols(data)) {
+      const desc = Object.getOwnPropertyDescriptor(data, sym);
+      if (desc) {
+        Object.defineProperty(clean, sym, desc);
+      }
+    }
     delete clean._userMappings;
     return clean;
+  }
+
+  private async assertExtensionlessUnityCandidate(
+    filePath: string,
+    targetName: string,
+    engine: string | undefined,
+    fsImpl: typeof fs.promises
+  ): Promise<void> {
+    if (path.extname(targetName) !== '' || engine !== 'unity') {
+      return;
+    }
+    const stat = await fsImpl.stat(filePath);
+    const toRead = Math.min(stat.size, 4096);
+    const headerBuf = Buffer.allocUnsafe(toRead);
+    let handle: fs.promises.FileHandle | null = null;
+    let bytesRead = 0;
+    try {
+      handle = await fsImpl.open(filePath, 'r');
+      if (toRead > 0) {
+        const res = await handle.read(headerBuf, 0, toRead, 0);
+        bytesRead = res.bytesRead;
+      }
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+    const headerSlice = headerBuf.subarray(0, bytesRead);
+    if (!YumeEngine.isCandidateSaveFile(targetName, headerSlice, { engine, byteLength: stat.size })) {
+      throw new Error(`Unsupported save file format for file: ${targetName}`);
+    }
   }
 
   private resolveSafePath(baseDir: string, fileName: string): string {

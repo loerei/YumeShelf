@@ -19,7 +19,8 @@ const formats = {
     'pure-json': getFormat('pure-json'),
     'simple-keyed-json': getFormat('simple-keyed-json'),
     'bakin-sgs': getFormat('bakin-sgs'),
-    'tinc-double-aes-json': getFormat('tinc-double-aes-json')
+    'tinc-double-aes-json': getFormat('tinc-double-aes-json'),
+    'unity-es3': getFormat('unity-es3')
 };
 
 test('Strict Strategy Interface Contracts - All formats must implement standard API', () => {
@@ -495,5 +496,34 @@ test('SaveDataEngine - End-to-end routing and custom key forwarding for TINC Dou
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
+});
+
+test('Unity ES3 Format Contract - Plain & Encrypted ES3 round-trip via dist/main/save-editor/formats/unity-es3.js', async () => {
+    const strategy = formats['unity-es3'];
+    assert.equal(strategy.match('SaveFile.es3'), true);
+    assert.equal(strategy.match('GameSaveSlot_0', Buffer.from('{"__type":"int","value":1}', 'utf8'), undefined, { engine: 'unity' }), true);
+
+    const plainRaw = Buffer.from('{3200030:{"__type":"System.Int32","value":777}}', 'utf8');
+    const decodedPlain = await strategy.decode(plainRaw, { engine: 'unity' }, 'SaveFile.es3');
+    assert.equal(decodedPlain['3200030'].value, 777);
+
+    const reencodedPlain = await strategy.encode(decodedPlain, { engine: 'unity' }, 'SaveFile.es3');
+    const roundTrippedPlain = await strategy.decode(reencodedPlain, { engine: 'unity' }, 'SaveFile.es3');
+    assert.equal(roundTrippedPlain['3200030'].value, 777);
+
+    // Encrypted AES-128-CBC round-trip
+    const password = 'es3-contract-password';
+    const iv = crypto.randomBytes(16);
+    const key = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), iv, 100, 16, 'sha1');
+    const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
+    const encryptedPayload = Buffer.concat([iv, cipher.update(plainRaw), cipher.final()]);
+
+    const decodedEncrypted = await strategy.decode(encryptedPayload, { engine: 'unity', password }, 'GameSaveSlot_0');
+    assert.equal(decodedEncrypted['3200030'].value, 777);
+
+    const reencodedEncrypted = await strategy.encode(decodedEncrypted, { engine: 'unity', password }, 'GameSaveSlot_0');
+    assert.ok(reencodedEncrypted.length >= 32);
+    const roundTrippedEncrypted = await strategy.decode(reencodedEncrypted, { engine: 'unity', password }, 'GameSaveSlot_0');
+    assert.equal(roundTrippedEncrypted['3200030'].value, 777);
 });
 

@@ -350,12 +350,19 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       }
     }
 
+    const resolvedEngine =
+      saveInfo.engine && saveInfo.engine !== 'user-override'
+        ? saveInfo.engine
+        : typeof record.engine === 'string' && record.engine.trim().toLowerCase() === 'unity'
+          ? 'unity'
+          : saveInfo.engine;
+
     return {
       exeDir,
       saveDir: saveInfo.path,
       dataDir,
       langDataDir,
-      engine: saveInfo.engine,
+      engine: resolvedEngine,
     };
   }
 

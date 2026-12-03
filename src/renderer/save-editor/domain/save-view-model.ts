@@ -12,6 +12,7 @@ export interface SaveEditorFilterState {
   readonly searchValue: boolean;
   readonly searchIndex: boolean;
   readonly switchFilter: 'all' | 'true' | 'false';
+  readonly truncateFields: boolean;
 }
 
 export const DEFAULT_SAVE_EDITOR_FILTERS: SaveEditorFilterState = {
@@ -22,6 +23,7 @@ export const DEFAULT_SAVE_EDITOR_FILTERS: SaveEditorFilterState = {
   searchValue: true,
   searchIndex: false,
   switchFilter: 'all',
+  truncateFields: true,
 };
 
 export const IMPORTANT_VARIABLE_IDS = new Set<number>([
@@ -397,4 +399,66 @@ export function buildVirtualRows({
   totalFilteredFields = filtered.length;
   appendChunkedFieldRows(rows, filtered, columnCount, usedKeys);
   return { rows, totalFilteredFields, sectionTabIds };
+}
+
+export interface ExportedSaveFieldEntry {
+  readonly id: string;
+  readonly tabId: string;
+  readonly key: string;
+  readonly label: string;
+  readonly translatedLabel?: string;
+  readonly type: SaveFieldDto['type'];
+  readonly value: unknown;
+  readonly readOnly?: boolean;
+}
+
+/**
+ * Serializes active Save Editor fields (respecting showEmpty/showImportant and current edits)
+ * into clean JSON suitable for AI queries or external inspection without secrets or raw wire metadata.
+ */
+export function buildSaveFieldsExportJson(params: {
+  readonly dto: NormalizedSaveDto;
+  readonly filters: Pick<SaveEditorFilterState, 'showEmpty' | 'showImportant'>;
+  readonly translations: Readonly<Record<string, string>>;
+  readonly modifiedFields?: Readonly<Record<string, unknown>>;
+  readonly getTranslationFn: TranslationLookupFn;
+}): string {
+  const { dto, filters, translations, modifiedFields, getTranslationFn } = params;
+  const fields: ExportedSaveFieldEntry[] = [];
+  for (const field of dto.fields) {
+    const hasOverride = modifiedFields && Object.hasOwn(modifiedFields, field.id);
+    const currentValue = hasOverride ? modifiedFields[field.id] : field.value;
+    const effectiveField =
+      hasOverride && currentValue !== undefined && currentValue !== null
+        ? ({ ...field, value: currentValue } as SaveFieldDto)
+        : field;
+    if (
+      !filters.showEmpty &&
+      isEmptyField(effectiveField) &&
+      !(filters.showImportant && isImportantField(effectiveField))
+    ) {
+      continue;
+    }
+    const rawLabel = field.label || '';
+    const translated = getTranslationFn(translations, rawLabel.trim().normalize('NFC'));
+    fields.push({
+      id: field.id,
+      tabId: field.tabId,
+      key: field.key,
+      label: rawLabel,
+      ...(translated && translated !== rawLabel ? { translatedLabel: translated } : {}),
+      type: field.type,
+      value: currentValue,
+      ...(field.readOnly ? { readOnly: true } : {}),
+    });
+  }
+  return JSON.stringify(
+    {
+      fileName: dto.fileName,
+      strategy: dto.strategy,
+      fields,
+    },
+    null,
+    2
+  );
 }

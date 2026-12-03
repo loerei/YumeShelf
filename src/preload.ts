@@ -36,6 +36,8 @@ const api: ElectronAPI = {
     getSaveFolder: (gameKey: string) => ipcRenderer.invoke('get-save-folder', gameKey),
     openSaveFolder: (gameKey: string) => ipcRenderer.invoke('save-folder:open', gameKey),
     selectSaveFolder: () => ipcRenderer.invoke('save-editor:select-directory'),
+    exportSaveJson: (params: { gameKey: string; defaultFileName: string; content: string }) =>
+        ipcRenderer.invoke('save-editor:export-json', params),
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         ipcRenderer.invoke('save-editor:set-save-folder-override', params),
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>

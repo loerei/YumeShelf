@@ -796,4 +796,153 @@ describe('SaveEditorSearchBar', () => {
     });
     expect(store.getSnapshot().pristineFieldsById.get('variables:1')?.value).toBe(999);
   });
+
+  it('copies normalized fields JSON (including edits, respecting showEmpty) and exports via electronAPI.exportSaveJson', async () => {
+    const store = createSaveEditorStore('game-1');
+    const dto = createMockDto('slot1.sav', [
+      { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 100, type: 'number' },
+      { id: 'variables:2', tabId: 'variables', key: '2', label: 'Variable 2', value: 0, type: 'number' },
+    ]);
+    store.setFileLoaded(dto, { allowLargeSaves: true });
+    store.updateField('variables:1', 500);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const exportSaveJson = vi.fn().mockResolvedValue({ ok: true, canceled: false, filePath: '<USER_DIR>/slot1.sav.fields.json' });
+    const mockApi = createMockElectronAPI({ exportSaveJson });
+
+    try {
+      const { container } = render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorSearchBar />
+        </SaveEditorStoreProvider>
+      );
+
+      const actions = container.querySelector('.save-editor-search-actions');
+      expect(actions).not.toBeNull();
+      const buttons = Array.from(actions!.querySelectorAll('button'));
+      expect(buttons[0]).toHaveClass('copy-save-json-btn');
+      expect(buttons[1]).toHaveClass('export-save-json-btn');
+      expect(buttons[2]).toHaveClass('ai-patch-btn');
+      expect(buttons[3]).toHaveClass('refresh-save-btn');
+
+      await act(async () => {
+        fireEvent.click(buttons[0]);
+        await flushPromises();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedParsed = JSON.parse(writeText.mock.calls[0][0]);
+      expect(copiedParsed.fileName).toBe('slot1.sav');
+      expect(copiedParsed.fields).toEqual([
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', type: 'number', value: 500 },
+      ]);
+      expect(buttons[0]).toHaveAttribute('data-tooltip', 'Copied fields JSON');
+
+      await act(async () => {
+        fireEvent.click(buttons[1]);
+        await flushPromises();
+      });
+
+      expect(exportSaveJson).toHaveBeenCalledWith({
+        gameKey: 'game-1',
+        defaultFileName: 'slot1.sav.fields.json',
+        content: writeText.mock.calls[0][0],
+      });
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
+
+  it('opens AI Patch dialog, copies JSON & Skill, keeps modal on invalid input, and applies valid DSL atomically', async () => {
+    const store = createSaveEditorStore('game-1');
+    const dto = createMockDto('slot1.sav', [
+      { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', value: 100, type: 'number' },
+      { id: 'switches:1', tabId: 'switches', key: '1', label: 'Clear', value: false, type: 'boolean' },
+    ]);
+    store.setFileLoaded(dto, { allowLargeSaves: true });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const mockApi = createMockElectronAPI();
+
+    try {
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
+          <SaveEditorSearchBar />
+        </SaveEditorStoreProvider>
+      );
+
+      const aiBtn = screen.getByRole('button', { name: /ai patch helper/i });
+      fireEvent.click(aiBtn);
+
+      const dialog = screen.getByRole('dialog', { name: 'AI Patch' });
+      expect(dialog).toBeInTheDocument();
+
+      const infoBtn = dialog.querySelector('.save-editor-info-btn');
+      expect(infoBtn).not.toBeNull();
+      expect(infoBtn).toHaveAttribute(
+        'data-tooltip',
+        'Send Copy Skill and Copy JSON to your AI with what to change, then paste its reply here and click Run.',
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy JSON' }));
+        await flushPromises();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const aiCopiedParsed = JSON.parse(writeText.mock.calls[0][0]);
+      expect(aiCopiedParsed.fileName).toBe('slot1.sav');
+      expect(aiCopiedParsed.fields).toEqual([
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Gold', type: 'number', value: 100 },
+        { id: 'switches:1', tabId: 'switches', key: '1', label: 'Clear', type: 'boolean', value: false },
+      ]);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Copy Skill' }));
+        await flushPromises();
+      });
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(writeText.mock.calls[1][0]).toContain('name: yumeshelf-save-patcher');
+
+      const textarea = screen.getByRole('textbox', { name: 'AI Patch' });
+      expect(textarea).not.toHaveAttribute('placeholder');
+      fireEvent.change(textarea, {
+        target: { value: 'variables:1 = 999\nunknown:2 = 1' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+      // Validation failed atomically: dialog stays open, no partial mutation
+      expect(screen.getByRole('dialog', { name: 'AI Patch' })).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('Line 2: Unknown field ID "unknown:2"');
+      expect(store.getSnapshot().modifiedFields['variables:1']).toBeUndefined();
+
+      fireEvent.change(textarea, {
+        target: { value: 'variables:1 += 400\nswitches:1 = true # unlock' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+
+      expect(screen.queryByRole('dialog', { name: 'AI Patch' })).toBeNull();
+      expect(store.getSnapshot().modifiedFields['variables:1']).toBe(500);
+      expect(store.getSnapshot().modifiedFields['switches:1']).toBe(true);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: originalClipboard,
+        configurable: true,
+      });
+    }
+  });
 });

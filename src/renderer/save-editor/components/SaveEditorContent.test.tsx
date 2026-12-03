@@ -348,10 +348,13 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     const { container } = render(<SwitchHarness />);
     const row = container.querySelector('.checkbox-row');
     expect(row).not.toBeNull();
+    expect(row?.querySelector('.checkbox-row-text')).not.toBeNull();
 
     const labelEl = container.querySelector('label.data-label');
     expect(labelEl).toHaveAttribute('for', 'field-switches:1');
     expect(labelEl?.textContent).toBe('Boss Defeated');
+    expect(labelEl).toHaveAttribute('data-tooltip', 'Boss Defeated');
+    expect(labelEl).toHaveAttribute('data-tooltip-compact', 'true');
 
     const toggle = screen.getByRole('switch', { name: 'Boss Defeated' });
     expect(toggle).toHaveAttribute('type', 'checkbox');
@@ -426,6 +429,12 @@ describe('SaveFieldRow (Memoized Presentational Row)', () => {
 
     const rows = container.querySelectorAll('.save-field-row');
     expect(rows).toHaveLength(3);
+    expect(rows[0].querySelector('.data-id')).toHaveAttribute('data-tooltip', '#1');
+    expect(rows[0].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Gold');
+    expect(rows[1].querySelector('.data-id')).toHaveAttribute('data-tooltip', '#2');
+    expect(rows[1].querySelector('.save-field-label')).toHaveAttribute('data-tooltip', 'Title');
+    expect(rows[2].querySelector('.checkbox-row-text .data-id')).toHaveAttribute('data-tooltip', '#1');
+    expect(rows[2].querySelector('.checkbox-row-text .data-label')).toHaveAttribute('data-tooltip', 'Clear Flag');
     expect(rows[1]).toHaveClass('is-dirty');
     expect(rows[1]).toHaveAttribute('data-dirty', 'true');
 
@@ -646,7 +655,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(onRetryLoad).toHaveBeenCalledTimes(2);
   });
 
-  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (48 section / 64 boolean / 104 number row) and getItemKey', () => {
+  it('virtualizes 10,000+ fields deterministically in HappyDOM via initialRect with calibrated estimateSize (40 section / 64 boolean / 104 number row + 16px gap) and getItemKey', () => {
     const store = createSaveEditorStore('game-1');
     const fields: SaveFieldDto[] = [];
     for (let i = 0; i < 10000; i++) {
@@ -674,18 +683,18 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     expect(renderedRows.length).toBeGreaterThan(0);
     expect(renderedRows.length).toBeLessThan(40);
 
-    // 2500 2-col number rows * 104 + 2500 2-col boolean rows * 64 = 420,000px total height
+    // 2500 * 104 + 2500 * 64 + 4999 * 16 = 499,984px total height (gap=16 between rows)
     const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
     expect(spacer).not.toBeNull();
-    expect(spacer.style.height).toBe('420000px');
+    expect(spacer.style.height).toBe('499984px');
 
     const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
     const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
     const row2 = container.querySelector('[data-index="2"]') as HTMLElement;
     expect(row0.style.transform).toBe('translateY(0px)');
     expect(row0.style.isolation).toBe('isolate');
-    expect(row1.style.transform).toBe('translateY(104px)');
-    expect(row2.style.transform).toBe('translateY(208px)');
+    expect(row1.style.transform).toBe('translateY(120px)');
+    expect(row2.style.transform).toBe('translateY(240px)');
   });
 
   it('renders accessible empty-state feedback for empty categories and empty search queries, transferring focus to scroll container before clearing search', async () => {
@@ -938,7 +947,7 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
 
       const row0 = container.querySelector('[data-index="0"]') as HTMLElement;
       const row1 = container.querySelector('[data-index="1"]') as HTMLElement;
-      expect(row1.style.transform).toBe('translateY(104px)');
+      expect(row1.style.transform).toBe('translateY(120px)');
 
       // Simulate row 0 label wrapping to 140px height without relying on browser layout engine
       vi.spyOn(row0, 'getBoundingClientRect').mockReturnValue({
@@ -956,18 +965,78 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
       expect(callbacks.length).toBeGreaterThan(0);
       act(() => {
         for (const cb of callbacks) {
-          cb([], {} as ResizeObserver);
+          cb([{ target: row0 } as unknown as ResizeObserverEntry], {} as ResizeObserver);
         }
       });
 
       const spacer = container.querySelector('.save-editor-virtual-spacer') as HTMLElement;
-      expect(spacer.style.height).toBe('244px');
-      expect(row1.style.transform).toBe('translateY(140px)');
+      expect(spacer.style.height).toBe('260px');
+      expect(row1.style.transform).toBe('translateY(156px)');
 
       unmount();
       expect(disconnectSpy).toHaveBeenCalled();
     } finally {
       window.ResizeObserver = origResizeObserver;
+    }
+  });
+
+  it('re-measures mounted rows with Math.ceil and keeps scroll position when toggling truncateFields', () => {
+    const store = createSaveEditorStore('game-1');
+    store.setFileLoaded(
+      createSaveDto('slot1.sav', [
+        { id: 'variables:1', tabId: 'variables', key: '1', label: 'Very long field name that wraps across multiple lines', value: 1, type: 'number' },
+        { id: 'variables:2', tabId: 'variables', key: '2', label: 'Row 0b', value: 2, type: 'number' },
+        { id: 'variables:3', tabId: 'variables', key: '3', label: 'Row 1a', value: 3, type: 'number' },
+        { id: 'variables:4', tabId: 'variables', key: '4', label: 'Row 1b', value: 4, type: 'number' },
+      ])
+    );
+    store.setActiveTab('variables');
+
+    const origScrollTo = HTMLElement.prototype.scrollTo;
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+
+    try {
+      const { container } = render(
+        <SaveEditorStoreProvider store={store}>
+          <SaveEditorContent />
+        </SaveEditorStoreProvider>
+      );
+
+      const initialRow1 = container.querySelector('[data-index="1"]') as HTMLElement;
+      expect(initialRow1.style.transform).toBe('translateY(120px)');
+
+      // Simulate subpixel wrapped height 148.3px once stage becomes .is-untruncated
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.getAttribute('data-index') === '0' && this.closest('.is-untruncated')) {
+          return {
+            width: 800,
+            height: 148.3,
+            top: 0,
+            left: 0,
+            right: 800,
+            bottom: 148.3,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return origGetRect.call(this);
+      };
+
+      scrollToSpy.mockClear();
+      act(() => {
+        store.setFilter({ truncateFields: false });
+      });
+
+      const nextRow1 = container.querySelector('[data-index="1"]') as HTMLElement;
+      // Math.ceil(148.3) + 16px virtualizer gap = 165px; scrollTo(0) must not be triggered
+      expect(nextRow1.style.transform).toBe('translateY(165px)');
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      HTMLElement.prototype.scrollTo = origScrollTo;
+      HTMLElement.prototype.getBoundingClientRect = origGetRect;
     }
   });
 
@@ -1092,12 +1161,21 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
 
     const boolRowBlock = css.match(/\.save-field-row:has\(\.checkbox-row\)\s*\{([^}]+)\}/);
     expect(boolRowBlock).not.toBeNull();
-    expect(boolRowBlock![1]).toMatch(/min-height:\s*48px/);
+    expect(boolRowBlock![1]).toMatch(/min-height:\s*56px/);
 
     const labelBlock = css.match(/\.save-field-label\s*\{([^}]+)\}/);
     expect(labelBlock).not.toBeNull();
     expect(labelBlock![1]).toMatch(/color:\s*var\(--text-sub\)/);
-    expect(labelBlock![1]).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(labelBlock![1]).toMatch(/min-width:\s*0/);
+    expect(labelBlock![1]).toMatch(/white-space:\s*nowrap/);
+    expect(labelBlock![1]).toMatch(/overflow:\s*hidden/);
+    expect(labelBlock![1]).toMatch(/text-overflow:\s*ellipsis/);
+
+    const dataIdBlock = /(?:^|\n)\.data-id\s*\{([^}]*)\}/.exec(css);
+    expect(dataIdBlock).not.toBeNull();
+    expect(dataIdBlock![1]).toMatch(/min-width:\s*0/);
+    expect(dataIdBlock![1]).toMatch(/max-width:\s*50%/);
+    expect(dataIdBlock![1]).toMatch(/text-overflow:\s*ellipsis/);
 
     expect(css).toMatch(/\.virtualized-table-number-input-wrapper\s*\{[^}]*\}/);
     expect(css).toMatch(

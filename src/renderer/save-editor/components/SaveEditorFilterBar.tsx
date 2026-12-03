@@ -53,6 +53,16 @@ export const SaveEditorFilterBar: React.FC = () => {
         <span>{strings.save_editor_exact || 'Exact match'}</span>
       </label>
 
+      <label className="save-editor-filter-check">
+        <input
+          type="checkbox"
+          className="truncate-fields-check"
+          checked={filters.truncateFields}
+          onChange={(e) => dispatch.setFilter({ truncateFields: e.target.checked })}
+        />
+        <span>{strings.save_editor_truncate_fields || 'Truncate fields'}</span>
+      </label>
+
       <div className="filter-divider" aria-hidden="true" />
 
       <label className="save-editor-filter-check">

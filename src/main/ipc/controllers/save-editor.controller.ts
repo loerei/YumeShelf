@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
 import { RegisterIpcOptions } from '../types';
@@ -145,6 +146,71 @@ export class SaveEditorIpcController {
             } catch (err) {
                 console.warn('[IPC][save-editor:select-directory] Dialog open failed:', err);
                 return { canceled: true, folderPath: null };
+            }
+        });
+
+        ipcMain.handle('save-editor:export-json', async (_event, payload) => {
+            if (
+                !payload ||
+                typeof payload !== 'object' ||
+                !isValidGameKey(payload.gameKey) ||
+                typeof payload.defaultFileName !== 'string' ||
+                !payload.defaultFileName.trim() ||
+                typeof payload.content !== 'string'
+            ) {
+                return { ok: false, canceled: false, error: 'invalid-payload' };
+            }
+
+            const dialog = this.options.dialog || electronDialog;
+            if (!dialog?.showSaveDialog) {
+                return { ok: false, canceled: true };
+            }
+
+            const safeName = path.basename(payload.defaultFileName.trim()) || 'save.fields.json';
+            let defaultPath = safeName;
+            try {
+                const record = await this.options.libraryState?.getGameRecord?.(payload.gameKey);
+                if (record) {
+                    const resolved = await this.options.saveFolderResolver?.resolveSaveFolder?.(
+                        record.exePath,
+                        record.saveFolderOverride
+                    );
+                    if (resolved?.path) {
+                        defaultPath = path.join(resolved.path, safeName);
+                    }
+                }
+            } catch (err) {
+                console.warn('[IPC][save-editor:export-json] Failed to resolve save folder:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+            }
+
+            try {
+                const BrowserWindowCtor = this.options.browserWindow || electronBrowserWindow;
+                const win =
+                    this.openWindows.get(payload.gameKey) ||
+                    BrowserWindowCtor?.getFocusedWindow?.() ||
+                    undefined;
+                const dialogOptions: Electron.SaveDialogOptions = {
+                    defaultPath,
+                    filters: [{ name: 'JSON', extensions: ['json'] }],
+                };
+                const result = win
+                    ? await dialog.showSaveDialog(win, dialogOptions)
+                    : await dialog.showSaveDialog(dialogOptions);
+
+                if (result?.canceled || !result?.filePath) {
+                    return { ok: true, canceled: true };
+                }
+
+                const fsImpl = (this.options as { fsPromises?: typeof fs.promises }).fsPromises ?? fs.promises;
+                await fsImpl.writeFile(result.filePath, payload.content, 'utf8');
+                return { ok: true, canceled: false, filePath: sanitizeUserPaths(result.filePath) };
+            } catch (err) {
+                console.warn('[IPC][save-editor:export-json] Export failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+                return {
+                    ok: false,
+                    canceled: false,
+                    error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+                };
             }
         });
 

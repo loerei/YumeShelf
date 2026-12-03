@@ -97,7 +97,15 @@ export const SaveFieldRow = React.memo(
       ? 'save-field-label is-translated'
       : 'save-field-label';
     const isBooleanField = field.type === 'boolean' || typeof field.value === 'boolean';
-    const idBadge = field.key ? <span className="data-id">#{field.key}</span> : null;
+    const idBadge = field.key ? (
+      <span
+        className="data-id"
+        data-tooltip={`#${field.key}`}
+        data-tooltip-compact="true"
+      >
+        #{field.key}
+      </span>
+    ) : null;
     const handleUndo = () => {
       if (field.readOnly) return;
       if (typeof document !== 'undefined') {
@@ -166,7 +174,12 @@ export const SaveFieldRow = React.memo(
           {pinButton}
           <div className="save-field-header">
             {idBadge}
-            <label htmlFor={inputId} className={labelClassName}>
+            <label
+              htmlFor={inputId}
+              className={labelClassName}
+              data-tooltip={label}
+              data-tooltip-compact="true"
+            >
               {label}
             </label>
           </div>
@@ -192,7 +205,12 @@ export const SaveFieldRow = React.memo(
         {pinButton}
         <div className="save-field-header">
           {idBadge}
-          <label htmlFor={inputId} className={labelClassName}>
+          <label
+            htmlFor={inputId}
+            className={labelClassName}
+            data-tooltip={label}
+            data-tooltip-compact="true"
+          >
             {label}
           </label>
         </div>

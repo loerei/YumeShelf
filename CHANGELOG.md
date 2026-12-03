@@ -6,17 +6,21 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.3.3] - working
+## [2.4.0] - working
 
 ### What Changed
 - Added native read/write support for Unity Easy Save 3 (`.es3` and extensionless) save files in the Save Editor, with local password extraction and an inline password prompt for encrypted saves.
 - Added native read/write support for Adobe Flash `.sol` (Local Shared Object) save files in the Save Editor.
+- Added Copy JSON, Export JSON, and AI Patch in the Save Editor so you can share save fields with an AI and paste bulk edits right back in.
+- The Save Editor will not bully your eyes anymore when there are saves with long names
 
 ### For the Nerds
 - [engine] Added `UnityEs3SaveCodec` (`packages/yume-engine/src/save-codecs/unity-es3.ts`) supporting unquoted numeric dictionary keys, `{"__type", "value"}` wrappers, GZip compression, AES-128-CBC (`PBKDF2-HMAC-SHA1`) round-trips, typed `ES3_KEY_REQUIRED` / `ES3_KEY_INVALID` errors, and local `ES3Defaults` / Mono assembly key extraction (`packages/yume-engine/src/save-codecs/es3-key-extractor.ts`), plus extensionless ES3 content sniffing for Unity save directories.
 - [save-editor] Bumped `library.json` schema to `V2` (`StoredGameRecord.es3Password` excluded from `GameEntry`), added mtime-scoped auto-key caching with verify-before-commit persistence and `clearSaveEs3Password` IPC, and added the inline ES3 password prompt in `SaveEditorContent.tsx` with 5-locale parity (`save_editor_es3_key_*`).
 - [engine] Added `FlashSolSaveCodec` (`packages/yume-engine/src/save-codecs/flash-sol.ts`) supporting Adobe LSO (`0x00BF...TCSO`) AMF0/AMF3 decoding and canonical reference-table re-encoding with wire-type metadata preservation (`Date`, `int29`, traits, arrays, and opaque binary fallbacks), schema projection (`packages/yume-engine/src/save-codecs/schema/flash-sol.ts`), and multi-game `localhost` scoping in `resolveFlashSave()`.
 - [save-editor] Added `FlashSolFormat` (`src/main/save-editor/formats/flash-sol.ts`) and registered it in `SaveDataEngine`.
+- [save-editor] Added `buildSaveFieldsExportJson()`, `save-editor:export-json` IPC (defaulting to the active save folder), `save-patch-dsl.ts` (Line DSL + JSON object validation), and `SaveEditorAiDialog` with 5-locale parity.
+- [save-editor] Stacked field IDs above labels across `SaveFieldRow` and `CheckboxSwitch`, added a `Truncate fields` toggle in `SaveEditorFilterBar`, and moved vertical row spacing to `useVirtualizer({ gap: 16 })` with layout-scoped `getItemKey` and `Math.ceil` measurement in `SaveEditorContent`.
 
 ---
 

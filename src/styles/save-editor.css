@@ -1003,7 +1003,10 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .translate-btn,
-.refresh-save-btn {
+.refresh-save-btn,
+.copy-save-json-btn,
+.export-save-json-btn,
+.ai-patch-btn {
     position: relative;
     overflow: hidden;
     background: rgba(255, 255, 255, 0.03);
@@ -1051,15 +1054,26 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .translate-btn:hover,
-.refresh-save-btn:hover {
+.refresh-save-btn:hover,
+.copy-save-json-btn:hover,
+.export-save-json-btn:hover,
+.ai-patch-btn:hover {
     background: rgba(255, 255, 255, 0.06);
     color: #eee;
     border-color: rgba(255, 255, 255, 0.15);
 }
 
 .translate-btn svg,
-.refresh-save-btn svg {
+.refresh-save-btn svg,
+.copy-save-json-btn svg,
+.export-save-json-btn svg,
+.ai-patch-btn svg {
     opacity: 0.6;
+}
+
+.copy-save-json-btn.copied svg {
+    color: #4ade80;
+    opacity: 1;
 }
 
 .translate-btn.loading svg {
@@ -1347,14 +1361,15 @@ button.save-editor-info-btn:focus-visible {
 .save-grid-virtual-row {
     display: grid;
     gap: 16px;
-    padding-bottom: 16px;
     box-sizing: border-box;
 }
 
 .save-field-row {
     position: relative;
     box-sizing: border-box;
+    min-width: 0;
     min-height: 88px;
+    overflow: hidden;
     background: rgba(255, 255, 255, 0.02);
     border: 1px solid rgba(255, 255, 255, 0.05);
     padding: 12px 14px;
@@ -1372,7 +1387,7 @@ button.save-editor-info-btn:focus-visible {
 }
 
 .save-field-row:has(.checkbox-row) {
-    min-height: 48px;
+    min-height: 56px;
     justify-content: center;
     padding: 10px 14px;
 }
@@ -1400,15 +1415,23 @@ button.save-editor-info-btn:focus-visible {
 
 .save-field-header {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
     min-width: 0;
 }
 
+.save-field-header .data-id {
+    max-width: 100%;
+}
+
 .save-field-label {
+    min-width: 0;
     font-size: 0.85rem;
     color: var(--text-sub);
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .data-value-wrapper {
@@ -1528,7 +1551,12 @@ button.data-delta:focus-visible {
     opacity: 0.85;
     text-transform: uppercase;
     letter-spacing: 0.5px;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 50%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .data-label {
@@ -1567,9 +1595,37 @@ button.data-delta:focus-visible {
     padding-right: 48px;
 }
 
+.checkbox-row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.checkbox-row .data-id {
+    max-width: 100%;
+}
+
 .checkbox-row .data-label {
     margin-bottom: 0;
-    flex: 1;
+    min-width: 0;
+}
+
+.save-editor-loaded-stage.is-untruncated .data-id {
+    max-width: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+}
+
+.save-editor-loaded-stage.is-untruncated .save-field-label,
+.save-editor-loaded-stage.is-untruncated .checkbox-row .data-label {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
 }
 
 .checkbox-row input[type="checkbox"] {
@@ -1888,4 +1944,75 @@ body.standalone-save-editor {
     color: #ff6b6b;
     font-size: 0.9rem;
     line-height: 1.5;
+}
+
+
+/* AI Patch Dialog */
+.save-editor-ai-dialog {
+    max-width: min(92vw, 38rem);
+}
+
+.save-editor-ai-header .modal-title {
+    align-items: center;
+    gap: 6px;
+}
+
+.save-editor-ai-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.save-editor-ai-textarea {
+    width: 100%;
+    min-height: 14rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(0, 0, 0, 0.28);
+    color: var(--text-main, #ffffff);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    resize: vertical;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.save-editor-ai-textarea:focus {
+    outline: none;
+    border-color: var(--accent, #0078d4);
+    box-shadow: 0 0 0 3px rgba(0, 120, 212, 0.2);
+}
+
+.save-editor-ai-errors {
+    margin: 0;
+    padding: 0.65rem 0.85rem 0.65rem 1.75rem;
+    border-radius: 8px;
+    background: rgba(224, 49, 49, 0.12);
+    border: 1px solid rgba(224, 49, 49, 0.4);
+    color: #ff6b6b;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    max-height: 9rem;
+    overflow-y: auto;
+}
+
+.save-editor-ai-footer {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+.save-editor-ai-footer-left,
+.save-editor-ai-footer-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.save-editor-ai-copy-btn,
+.save-editor-ai-run-btn {
+    padding: 0.45rem 0.9rem;
+    font-size: 0.85rem;
+    border-radius: 6px;
 }

@@ -18,7 +18,14 @@ import {
   sanitizeUserPaths,
 } from '../../../shared/path-sanitizer';
 import { isCancellationError } from '../../utils/errors';
+import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
+import { buildSaveFieldsExportJson } from '../domain/save-view-model';
+import { SaveEditorAiDialog } from './SaveEditorAiDialog';
+import type { SavePatchUpdate } from '../domain/save-patch-dsl';
+
+const EMPTY_PRISTINE_MAP: ReadonlyMap<string, SaveFieldDto> = new Map();
+const EMPTY_MODIFIED_FIELDS: Readonly<SaveUpdatesPayload> = Object.freeze({});
 
 export interface SaveEditorSearchBarProps {
   batchSize?: number;
@@ -646,6 +653,93 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     }
   };
 
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [isExportingJson, setIsExportingJson] = useState(false);
+  const [isAiDialogOpen, setIsAiDialogOpen] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aiPatchBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setCopiedJson(false);
+    setIsExportingJson(false);
+    setIsAiDialogOpen(false);
+    if (copiedTimerRef.current !== null) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [fileStatus.state === 'loaded' ? fileStatus.dto.fileName : null]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const isJsonActionDisabled = fileStatus.state !== 'loaded';
+
+  const buildCurrentExportPayload = () => {
+    if (fileStatus.state !== 'loaded') return null;
+    const snap = store.getSnapshot();
+    return buildSaveFieldsExportJson({
+      dto: fileStatus.dto,
+      filters: snap.filters,
+      translations: snap.translations,
+      modifiedFields: snap.modifiedFields,
+      getTranslationFn: getTranslation,
+    });
+  };
+
+  const handleCopyJson = async () => {
+    const content = buildCurrentExportPayload();
+    if (!content || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedJson(true);
+      if (copiedTimerRef.current !== null) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedJson(false);
+      }, 1500);
+    } catch (err) {
+      console.warn('[SaveEditorSearchBar] Clipboard copy failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleExportJson = async () => {
+    if (fileStatus.state !== 'loaded' || isExportingJson) return;
+    const content = buildCurrentExportPayload();
+    if (!content) return;
+    const exportFn = apiRef.current?.exportSaveJson;
+    if (!exportFn) return;
+    setIsExportingJson(true);
+    try {
+      await exportFn({
+        gameKey,
+        defaultFileName: `${fileStatus.dto.fileName}.fields.json`,
+        content,
+      });
+    } catch (err) {
+      console.warn('[SaveEditorSearchBar] Export JSON failed:', sanitizeUserPaths(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setIsExportingJson(false);
+    }
+  };
+
+  const handleApplyAiUpdates = (updates: SavePatchUpdate[]) => {
+    for (const update of updates) {
+      dispatch.updateField(update.id, update.value);
+    }
+  };
+
+  const aiDialogSnapshot = isAiDialogOpen && fileStatus.state === 'loaded'
+    ? store.getSnapshot()
+    : null;
+
   return (
     <>
       <input
@@ -659,6 +753,116 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         aria-label={strings.save_editor_search_aria || 'Search variables'}
       />
       <div className="save-editor-search-actions">
+        <button
+          type="button"
+          className={copiedJson ? 'copy-save-json-btn copied' : 'copy-save-json-btn'}
+          aria-label={
+            copiedJson
+              ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON'
+          }
+          data-tooltip={
+            copiedJson
+              ? strings.save_editor_copied_json_tooltip || 'Copied fields JSON'
+              : strings.save_editor_copy_json_tooltip || 'Copy fields JSON'
+          }
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled}
+          style={{
+            pointerEvents: isJsonActionDisabled ? 'none' : undefined,
+          }}
+          onClick={handleCopyJson}
+        >
+          {copiedJson ? (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          ) : (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+          )}
+        </button>
+        <button
+          type="button"
+          className="export-save-json-btn"
+          aria-label={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
+          data-tooltip={strings.save_editor_export_json_tooltip || 'Export fields JSON'}
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled || isExportingJson}
+          style={{
+            pointerEvents: isJsonActionDisabled || isExportingJson ? 'none' : undefined,
+          }}
+          onClick={handleExportJson}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        </button>
+        <button
+          ref={aiPatchBtnRef}
+          type="button"
+          className="ai-patch-btn"
+          aria-label={strings.save_editor_ai_patch_tooltip || 'AI patch helper'}
+          data-tooltip={strings.save_editor_ai_patch_tooltip || 'AI patch helper'}
+          data-tooltip-compact="true"
+          aria-disabled={isJsonActionDisabled}
+          style={{
+            pointerEvents: isJsonActionDisabled ? 'none' : undefined,
+          }}
+          onClick={() => {
+            if (!isJsonActionDisabled) {
+              setIsAiDialogOpen(true);
+            }
+          }}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M10 5.5 Q10.8 13.2 18.5 14 Q10.8 14.8 10 22.5 Q9.2 14.8 1.5 14 Q9.2 13.2 10 5.5 Z" />
+            <path d="M18 2 Q18.5 6 22.5 6.5 Q18.5 7 18 11 Q17.5 7 13.5 6.5 Q17.5 6 18 2 Z" />
+          </svg>
+        </button>
         <button
           type="button"
           className="refresh-save-btn"
@@ -742,6 +946,16 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           )}
         </div>
       </div>
+      <SaveEditorAiDialog
+        isOpen={isAiDialogOpen && fileStatus.state === 'loaded'}
+        onClose={() => setIsAiDialogOpen(false)}
+        fallbackFocusRef={aiPatchBtnRef}
+        buildExportJson={buildCurrentExportPayload}
+        pristineFieldsById={aiDialogSnapshot?.pristineFieldsById ?? EMPTY_PRISTINE_MAP}
+        modifiedFields={aiDialogSnapshot?.modifiedFields ?? EMPTY_MODIFIED_FIELDS}
+        onApplyUpdates={handleApplyAiUpdates}
+        strings={strings}
+      />
     </>
   );
 };

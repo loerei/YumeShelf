@@ -36,6 +36,7 @@ describe('SaveEditorFilterBar', () => {
     const showEmpty = screen.getByRole('checkbox', { name: 'Show empty variables' }) as HTMLInputElement;
     const showImportant = screen.getByRole('checkbox', { name: 'Always show important' }) as HTMLInputElement;
     const exactMatch = screen.getByRole('checkbox', { name: 'Exact match' }) as HTMLInputElement;
+    const truncateFields = screen.getByRole('checkbox', { name: 'Truncate fields' }) as HTMLInputElement;
     const searchName = screen.getByRole('checkbox', { name: 'Name' }) as HTMLInputElement;
     const searchValue = screen.getByRole('checkbox', { name: 'Value' }) as HTMLInputElement;
     const searchIndex = screen.getByRole('checkbox', { name: 'Index (ID)' }) as HTMLInputElement;
@@ -43,6 +44,7 @@ describe('SaveEditorFilterBar', () => {
     expect(showEmpty.checked).toBe(false);
     expect(showImportant.checked).toBe(true);
     expect(exactMatch.checked).toBe(false);
+    expect(truncateFields.checked).toBe(true);
     expect(searchName.checked).toBe(true);
     expect(searchValue.checked).toBe(true);
     expect(searchIndex.checked).toBe(false);
@@ -53,12 +55,14 @@ describe('SaveEditorFilterBar', () => {
     fireEvent.click(exactMatch);
     fireEvent.click(searchIndex);
     fireEvent.click(showImportant);
+    fireEvent.click(truncateFields);
 
     expect(store.getSnapshot().filters).toMatchObject({
       showEmpty: true,
       showImportant: false,
       exactMatch: true,
       searchIndex: true,
+      truncateFields: false,
     });
 
     act(() => {

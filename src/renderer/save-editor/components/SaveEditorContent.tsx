@@ -198,18 +198,24 @@ export function SaveEditorContent({
     return list;
   }, [rows]);
 
+  const layoutModeKey = `${columnCount}:${filters.truncateFields ? 't' : 'u'}`;
+
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     enabled: fileStatus.state === 'loaded',
     getScrollElement: () => scrollViewportRef.current,
+    gap: 16,
     estimateSize: (index: number) => {
       const row = rows[index];
       if (!row) return 104;
-      if (row.kind === 'section-header') return 48;
+      if (row.kind === 'section-header') return 40;
       return row.isBooleanRow ? 64 : 104;
     },
     overscan: 8,
-    getItemKey: (index: number) => rows[index]?.key ?? index,
+    getItemKey: (index: number) => {
+      const row = rows[index];
+      return row ? `${layoutModeKey}:${row.key}` : index;
+    },
     initialRect: { width: 800, height: 600 },
     observeElementRect: (instance, cb) =>
       defaultObserveElementRect(instance, (rect) => {
@@ -223,7 +229,7 @@ export function SaveEditorContent({
     measureElement: (element, _entry, instance) => {
       const height = element?.getBoundingClientRect()?.height;
       return height && height > 0
-        ? Math.round(height)
+        ? Math.ceil(height)
         : instance.options.estimateSize(instance.indexFromElement(element));
     },
   });
@@ -407,11 +413,24 @@ export function SaveEditorContent({
     }
     stickyPushOffsetRef.current = 0;
     setStickySection(null);
-  }, [activeFileName, activeTabId, searchQuery, filters, rowVirtualizer, fileStatus.state]);
+  }, [
+    activeFileName,
+    activeTabId,
+    searchQuery,
+    filters.showEmpty,
+    filters.showImportant,
+    filters.exactMatch,
+    filters.searchName,
+    filters.searchValue,
+    filters.searchIndex,
+    filters.switchFilter,
+    rowVirtualizer,
+    fileStatus.state,
+  ]);
 
   useLayoutEffect(() => {
     syncStickyHeader();
-  }, [syncStickyHeader, rows]);
+  }, [syncStickyHeader, rows, filters.truncateFields]);
 
   useLayoutEffect(() => {
     if (stickyBtnRef.current) {
@@ -446,16 +465,12 @@ export function SaveEditorContent({
 
     const observer = new ResizeObserver(() => {
       updateContainerWidth();
-      rowVirtualizer.measure();
-      for (const itemEl of rowVirtualizer.elementsCache.values()) {
-        rowVirtualizer.measureElement(itemEl);
-      }
     });
     observer.observe(el);
     return () => {
       observer.disconnect();
     };
-  }, [rowVirtualizer]);
+  }, []);
 
   const virtualRows =
     fileStatus.state === 'loaded' && rows.length > 0
@@ -712,7 +727,14 @@ export function SaveEditorContent({
       );
   } else {
     content = (
-      <div key={activeFileName ?? 'loaded'} className="save-editor-loaded-stage">
+      <div
+        key={activeFileName ?? 'loaded'}
+        className={
+          filters.truncateFields
+            ? 'save-editor-loaded-stage'
+            : 'save-editor-loaded-stage is-untruncated'
+        }
+      >
         {activeTabId === 'all' && sectionTabIds.length > 0 && (
           <div className="all-tab-controls">
             <button

@@ -2355,4 +2355,57 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             }
         });
     });
+
+    describe('save-editor:export-json', () => {
+        it('opens save dialog in the active save folder and writes exported JSON content', async () => {
+            const handlers = new Map<string, (...args: any[]) => any>();
+            const ipcMain = { handle: vi.fn((ch: string, fn: any) => handlers.set(ch, fn)), on: vi.fn() } as any;
+            const saveDir = path.join('C:', 'Games', 'Sample', 'Save');
+            const targetOut = path.join(saveDir, 'slot1.sav.fields.json');
+            const showSaveDialog = vi.fn(async () => ({ canceled: false, filePath: targetOut }));
+            const writeFile = vi.fn(async () => undefined);
+
+            const controller = new SaveEditorIpcController({
+                app: { getPath: vi.fn(() => '/mock-userData') } as any,
+                ipcMain,
+                dialog: { showSaveDialog } as any,
+                libraryState: {
+                    getGameRecord: vi.fn(async () => ({
+                        name: 'Sample',
+                        engine: 'Unity',
+                        exePath: path.join('C:', 'Games', 'Sample', 'Game.exe'),
+                    })),
+                } as any,
+                saveFolderResolver: {
+                    resolveSaveFolder: vi.fn(async () => ({ path: saveDir, engine: 'unity' })),
+                } as any,
+                fsPromises: { writeFile } as any,
+                appUpdateServices: {} as any,
+                categoryState: {} as any,
+            } as any);
+            controller.registerHandlers();
+
+            const handler = handlers.get('save-editor:export-json')!;
+            expect(await handler({}, { gameKey: '../bad', defaultFileName: 'a.json', content: '{}' })).toEqual({
+                ok: false,
+                canceled: false,
+                error: 'invalid-payload',
+            });
+
+            const res = await handler({}, {
+                gameKey: 'sample',
+                defaultFileName: 'slot1.sav.fields.json',
+                content: '{"fields":[]}',
+            });
+            expect(showSaveDialog).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    defaultPath: path.join(saveDir, 'slot1.sav.fields.json'),
+                    filters: [{ name: 'JSON', extensions: ['json'] }],
+                })
+            );
+            expect(writeFile).toHaveBeenCalledWith(targetOut, '{"fields":[]}', 'utf8');
+            expect(res.ok).toBe(true);
+            expect(res.canceled).toBe(false);
+        });
+    });
 });

@@ -1111,7 +1111,7 @@ describe('Save Editor Content & Typed Inputs Stylesheet Contract', () => {
     expect(labelBlock![1]).toMatch(/overflow:\s*hidden/);
     expect(labelBlock![1]).toMatch(/text-overflow:\s*ellipsis/);
 
-    const dataIdBlock = /\.data-id\s*\{([^}]*)\}/.exec(css);
+    const dataIdBlock = /(?:^|\n)\.data-id\s*\{([^}]*)\}/.exec(css);
     expect(dataIdBlock).not.toBeNull();
     expect(dataIdBlock![1]).toMatch(/min-width:\s*0/);
     expect(dataIdBlock![1]).toMatch(/max-width:\s*50%/);

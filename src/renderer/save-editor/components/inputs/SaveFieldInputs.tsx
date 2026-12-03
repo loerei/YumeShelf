@@ -313,6 +313,8 @@ export function CheckboxSwitch({
       <label
         htmlFor={id}
         className={isTranslated ? 'data-label is-translated' : 'data-label'}
+        data-tooltip={label}
+        data-tooltip-compact="true"
       >
         {label}
       </label>

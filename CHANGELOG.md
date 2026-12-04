@@ -11,7 +11,6 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 ### What Changed
 - Added native read/write support for RPG Maker XP (`.rxdata`), VX (`.rvdata`), and VX Ace (`.rvdata2`) save files in the Save Editor, preserving Ruby classes, `RPG::Table`/`Color`/`Tone` payloads, and shared object references.
 - Added automatic variable, switch, item, weapon, armor, and game title labeling for RGSS games from both loose `Data/` folders and encrypted `Game.rgssad` / `Game.rgss2a` / `Game.rgss3a` archives.
-- Added `@hyrious/marshal` and `rpgm-archive-decrypter` attributions to the About & Credits dialog.
 
 ### For the Nerds
 - [engine] Added hardened zero-dependency Ruby Marshal 4.8 `loadAllRubyMarshal`/`dumpAllRubyMarshal` (`packages/yume-engine/src/save-codecs/ruby-marshal.ts`) adapted from MIT `@hyrious/marshal` with bounds/allocation guards, cycle/depth limits, `isDangerousKey` filtering, and `shouldCancel` support.

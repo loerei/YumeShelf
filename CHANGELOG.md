@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.5.0] - working
+## [2.5.0] - 2026-12-04 — released
 
 ### What Changed
 - Added native read/write support for RPG Maker XP (`.rxdata`), VX (`.rvdata`), and VX Ace (`.rvdata2`) save files in the Save Editor, preserving Ruby classes, `RPG::Table`/`Color`/`Tone` payloads, and shared object references.

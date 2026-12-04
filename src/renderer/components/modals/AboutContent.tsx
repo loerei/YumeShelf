@@ -37,7 +37,7 @@ const CREDITS: CreditItem[] = [
   },
   {
     title: '@hyrious/marshal',
-    author: 'by hyrious (MIT)',
+    author: 'by hyrious',
     url: 'https://github.com/hyrious/marshal',
     description: 'Ruby Marshal 4.8 serialization and binary parser reference.',
   },

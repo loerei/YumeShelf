@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-03T22:57:03.910Z",
+  "generatedAt": "2026-12-04T18:13:18.642Z",
   "packs": [
     {
       "code": "vi",
@@ -21,7 +21,7 @@
         "southeast asia"
       ],
       "downloadUrl": "https://raw.githubusercontent.com/loerei/YumeShelf/main/language-packs/packs/vi.json",
-      "sha256": "52f1e642e6f4cef1a942f40b28ab0d9d7ce9b059246773714d6bb48b09bf373f"
+      "sha256": "4e97fcbbd044ab7d9ef02d9e5ed55faf6e50e7f6d0bbff9306dd10cfcdc2720f"
     }
   ]
 }

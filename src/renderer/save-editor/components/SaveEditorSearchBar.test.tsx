@@ -896,7 +896,7 @@ describe('SaveEditorSearchBar', () => {
       expect(infoBtn).not.toBeNull();
       expect(infoBtn).toHaveAttribute(
         'data-tooltip',
-        'Send Copy Skill and Copy JSON to your AI with what to change, then paste its reply here and click Run.',
+        'Copy the Skill and JSON, send them to your AI with your requested changes, then paste its reply here and click Run.',
       );
 
       await act(async () => {

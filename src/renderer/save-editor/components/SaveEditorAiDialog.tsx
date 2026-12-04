@@ -102,7 +102,7 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
         {
           line: 1,
           message:
-            strings.save_editor_ai_empty_error || 'Paste a patch payload before running.',
+            strings.save_editor_ai_empty_error || "Paste the AI's reply before running.",
         },
       ]);
       textareaRef.current?.focus();
@@ -137,7 +137,7 @@ export const SaveEditorAiDialog: React.FC<SaveEditorAiDialogProps> = ({
   const titleText = strings.save_editor_ai_patch_title || 'AI Patch';
   const infoText =
     strings.save_editor_ai_patch_info ||
-    'Send Copy Skill and Copy JSON to your AI with what to change, then paste its reply here and click Run.';
+    'Copy the Skill and JSON, send them to your AI with your requested changes, then paste its reply here and click Run.';
   const copiedLabel = strings.save_editor_ai_copied || 'Copied';
 
   return (

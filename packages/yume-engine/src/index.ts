@@ -4,8 +4,10 @@
  * Headless Game Engine Inspector, Save Resolver & Codec Core
  *
  * Derived from Detect-It-Easy & XPEViewer specifications by horsicq,
- * XUnity.AutoTranslator by bbepis, and BepInEx runtime hooking models.
- * MIT License - Copyright (c) horsicq, bbepis, BepInEx Contributors / YumeShelf Contributors
+ * XUnity.AutoTranslator by bbepis, BepInEx runtime hooking models,
+ * @hyrious/marshal by hyrious (Ruby Marshal 4.8 reference), and
+ * rpgm-archive-decrypter by savannstm (RGSSAD/2A/3A archive spec).
+ * MIT License - Copyright (c) horsicq, bbepis, BepInEx Contributors, hyrious / YumeShelf Contributors
  */
 
 import type {

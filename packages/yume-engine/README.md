@@ -24,9 +24,9 @@ Headless Game Engine Binary Inspector, Icon Extractor, Save Resolver, and Codec 
 | `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Unsupported (no GVAS codec; `.sav` currently assumes Wolf RPG) |
 | `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Read / Write (`FlashSolSaveCodec`: Adobe LSO AMF0 & AMF3) |
 | `.lsd` (RPG Maker 2000/2003) | Rule + resolver pattern | Unsupported (no LCF binary codec) |
-| `.rxdata` (RPG Maker XP) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
-| `.rvdata` (RPG Maker VX) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
-| `.rvdata2` (RPG Maker VX Ace) | Rule + resolver pattern | Unsupported (no Ruby Marshal codec) |
+| `.rxdata` (RPG Maker XP) | Rule + resolver pattern | Read / Write (`RpgMakerRgssSaveCodec`: Ruby Marshal 4.8 + RGSSAD/2A/3A metadata) |
+| `.rvdata` (RPG Maker VX) | Rule + resolver pattern | Read / Write (`RpgMakerRgssSaveCodec`: Ruby Marshal 4.8 + RGSSAD/2A/3A metadata) |
+| `.rvdata2` (RPG Maker VX Ace) | Rule + resolver pattern | Read / Write (`RpgMakerRgssSaveCodec`: Ruby Marshal 4.8 + RGSSAD/2A/3A metadata) |
 | `.rsv` (Rags Player 2.4) | Engine rule only (heuristic folder fallback) | Unsupported (no `.rsv` codec) |
 | `.*` (Java, HTML games, packed files) | `JavaRule` & `HTMLWebGLRule` detection | Loose `.json` files only; no Java serialization, Electron/NW.js IndexedDB/LocalStorage, or packed binary codecs |
 
@@ -37,6 +37,8 @@ YumeEngine builds on open-source engineering, research, and heuristics from the 
 - **[Detect-It-Easy](https://github.com/horsicq/Detect-It-Easy) / [XPEViewer](https://github.com/horsicq/XPEViewer)** (`horsicq`) - Binary inspection heuristics, PE structure analysis, and engine signatures.
 - **[XUnity.AutoTranslator](https://github.com/bbepis/XUnity.AutoTranslator)** (`bbepis`) - Unity runtime translation architecture and plugin hooking models.
 - **[BepInEx](https://github.com/BepInEx/BepInEx)** - Unity and .NET modding and runtime injection framework.
+- **[@hyrious/marshal](https://github.com/hyrious/marshal)** (`hyrious`) - Ruby Marshal 4.8 serialization and binary parser reference (MIT License).
+- **[rpgm-archive-decrypter](https://github.com/RPG-Maker-Translation-Tools/rpgm-archive-decrypter)** (`savannstm`) - RGSSAD/RGSS2A/RGSS3A archive container format specification reference.
 
 ## License
 

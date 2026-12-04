@@ -6,6 +6,21 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.4.1] - working
+
+### What Changed
+- Added native read/write support for RPG Maker XP (`.rxdata`), VX (`.rvdata`), and VX Ace (`.rvdata2`) save files in the Save Editor, preserving Ruby classes, `RPG::Table`/`Color`/`Tone` payloads, and shared object references.
+- Added automatic variable, switch, item, weapon, armor, and game title labeling for RGSS games from both loose `Data/` folders and encrypted `Game.rgssad` / `Game.rgss2a` / `Game.rgss3a` archives.
+- Added `@hyrious/marshal` and `rpgm-archive-decrypter` attributions to the About & Credits dialog.
+
+### For the Nerds
+- [engine] Added hardened zero-dependency Ruby Marshal 4.8 `loadAllRubyMarshal`/`dumpAllRubyMarshal` (`packages/yume-engine/src/save-codecs/ruby-marshal.ts`) adapted from MIT `@hyrious/marshal` with bounds/allocation guards, cycle/depth limits, `isDangerousKey` filtering, and `shouldCancel` support.
+- [engine] Added `RpgMakerRgssSaveCodec` (`packages/yume-engine/src/save-codecs/rpg-maker-rgss.ts`) and schema projection (`packages/yume-engine/src/save-codecs/schema/rpg-maker-rgss.ts`) preserving multi-stream Ruby object graphs via `RGSS_WIRE_META` (`Symbol.for('yumeshelf.rpgMakerRgssWireMeta')`), plus seek-only `RgssArchiveReader` (`rgss-archive.ts`) and `loadRpgMakerRgssMetadataWithSource` (`rpg-maker-rgss-metadata.ts`).
+- [save-editor] Added `RpgMakerRgssFormat` (`src/main/save-editor/formats/rpg-maker-rgss.ts`) with `WeakMap`-scoped bounded LRU metadata caching (`MAX_RGSS_METADATA_CACHE_ENTRIES = 16`) and `mtimeMs` invalidation, and extracted `resolveCandidateDataDir()` in `src/main/save-editor/index.ts` to support case-sensitive `Data/` lookup on POSIX alongside `www/data`.
+- [renderer] Added `@hyrious/marshal` and `rpgm-archive-decrypter` credit cards in `AboutContent.tsx` with localized descriptions across `en`, `ja`, `zh`, and `vi`.
+
+---
+
 ## [2.4.0] - 2026-12-03 — released
 
 ### What Changed

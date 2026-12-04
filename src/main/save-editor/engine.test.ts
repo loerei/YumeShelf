@@ -1369,6 +1369,7 @@ describe('SaveDataEngine', () => {
               ? { path: rgssSaveDir, engine: 'rpg-maker' }
               : { path: mvSaveDir, engine: 'rpg-maker' },
         },
+        fs: vfs.customFs as any,
         fsPromises: vfs.customFs.promises as any,
       });
 

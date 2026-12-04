@@ -18,6 +18,7 @@ export const RGSS_WIRE_META: unique symbol = Symbol.for('yumeshelf.rpgMakerRgssW
 
 const MAX_FALLBACK_DEPTH = 64;
 const MAX_FALLBACK_VISITS = 50_000;
+const RGSS_DTO_RESERVED_KEYS = new Set(['$type', '_userMappings']);
 
 export interface RpgMakerRgssWireMeta {
   mode: 'standard' | 'generic';
@@ -206,10 +207,32 @@ function updateScalarSlot(existing: unknown, nextVal: unknown): { changed: boole
     return { changed: true, value: nextVal };
   }
   if (existing instanceof RubyInteger) {
+    if (typeof existing.value === 'bigint') {
+      if (typeof nextVal === 'bigint') {
+        return nextVal === existing.value
+          ? { changed: false, value: existing }
+          : { changed: true, value: new RubyInteger(nextVal) };
+      }
+      if (typeof nextVal === 'number' && Number.isSafeInteger(nextVal) && !Object.is(nextVal, -0)) {
+        return BigInt(nextVal) === existing.value
+          ? { changed: false, value: existing }
+          : { changed: true, value: new RubyInteger(nextVal) };
+      }
+      if (typeof nextVal === 'string' && /^-?\d+$/.test(nextVal)) {
+        const parsed = BigInt(nextVal);
+        return parsed === existing.value
+          ? { changed: false, value: existing }
+          : { changed: true, value: new RubyInteger(parsed) };
+      }
+      return { changed: true, value: nextVal };
+    }
+    if (typeof nextVal === 'bigint') {
+      return nextVal === BigInt(existing.value)
+        ? { changed: false, value: existing }
+        : { changed: true, value: new RubyInteger(nextVal) };
+    }
     if (typeof nextVal === 'number' && Number.isInteger(nextVal)) {
-      const currentNum =
-        typeof existing.value === 'bigint' ? Number(existing.value) : existing.value;
-      if (Object.is(currentNum, nextVal)) {
+      if (Object.is(existing.value, nextVal)) {
         return { changed: false, value: existing };
       }
       return { changed: true, value: new RubyInteger(nextVal) };
@@ -258,7 +281,7 @@ function syncRubyObjectFromRecord(
   activeStack.add(obj);
   try {
     for (const [k, rawVal] of Object.entries(record)) {
-      if (isDangerousKey(k)) continue;
+      if (isDangerousKey(k) || (depth === 0 && RGSS_DTO_RESERVED_KEYS.has(k))) continue;
       const existingKey = resolveRubyObjectSlotKey(obj, k);
       if (existingKey !== undefined) {
         const existing = (obj as unknown as Record<string | symbol, unknown>)[existingKey];
@@ -303,6 +326,9 @@ function syncRubyContainer(
     try {
       const len = Math.min(target.length, nextVal.length);
       for (let i = 0; i < len; i += 1) {
+        if (nextVal[i] === undefined) {
+          continue;
+        }
         if (syncRubyContainer(target[i], nextVal[i], depth + 1, activeStack)) {
           continue;
         }
@@ -344,7 +370,7 @@ function syncRubyHashFromRecord(
     }
 
     for (const [k, rawVal] of Object.entries(record)) {
-      if (isDangerousKey(k)) continue;
+      if (isDangerousKey(k) || (depth === 0 && RGSS_DTO_RESERVED_KEYS.has(k))) continue;
       const existingKey = keyLookup.get(k);
       if (existingKey !== undefined) {
         const existingVal = hash.get(existingKey);
@@ -466,10 +492,7 @@ export class RpgMakerRgssSaveCodec {
         const rawArr = variablesTarget['@data'];
         if (Array.isArray(rawArr)) {
           meta.variableData = rawArr;
-          dto.variables = rawArr.map((v) => {
-            const scalar = unwrapRubyScalar(v);
-            return scalar !== undefined ? scalar : 0;
-          });
+          dto.variables = rawArr.map((v) => unwrapRubyScalar(v));
         }
       }
 
@@ -531,7 +554,10 @@ export class RpgMakerRgssSaveCodec {
       for (let i = 0; i < jsonData.switches.length; i += 1) {
         const nextVal = Boolean(jsonData.switches[i]);
         if (i < meta.switchData.length) {
-          if (meta.switchData[i] !== nextVal && !(i === 0 && meta.switchData[0] === null && !nextVal)) {
+          if (meta.switchData[i] === null && !nextVal) {
+            continue;
+          }
+          if (meta.switchData[i] !== nextVal) {
             meta.switchData[i] = nextVal;
           }
         } else {
@@ -544,7 +570,10 @@ export class RpgMakerRgssSaveCodec {
       for (let i = 0; i < jsonData.variables.length; i += 1) {
         const nextVal = jsonData.variables[i];
         if (i < meta.variableData.length) {
-          if (i === 0 && meta.variableData[0] === null && (nextVal === 0 || nextVal === null)) {
+          if (i === 0 && meta.variableData[0] === null && (nextVal === 0 || nextVal === null || nextVal === undefined)) {
+            continue;
+          }
+          if ((nextVal === undefined || nextVal === 0) && unwrapRubyScalar(meta.variableData[i]) === undefined) {
             continue;
           }
           const { changed, value } = updateScalarSlot(meta.variableData[i], nextVal);
@@ -597,21 +626,28 @@ export class RpgMakerRgssSaveCodec {
       syncRubyHashFromRecord(meta.genericObjectTarget, jsonData, false);
     } else if (meta.genericObjectTarget instanceof RubyObject || meta.genericObjectTarget instanceof RubyStruct) {
       syncRubyObjectFromRecord(meta.genericObjectTarget, jsonData);
-    } else if (meta.isGenericRoot && 'value' in jsonData) {
+    } else if (meta.isGenericRoot && 'value' in jsonData && jsonData.value !== undefined) {
       if (meta.streams.length === 1) {
         if (!syncRubyContainer(meta.streams[0], jsonData.value)) {
-          const { changed, value } = updateScalarSlot(meta.streams[0], jsonData.value);
-          if (changed && !Array.isArray(meta.streams[0])) {
-            meta.streams[0] = value;
+          if (!(jsonData.value === null && unwrapRubyScalar(meta.streams[0]) === undefined)) {
+            const { changed, value } = updateScalarSlot(meta.streams[0], jsonData.value);
+            if (changed && !Array.isArray(meta.streams[0])) {
+              meta.streams[0] = value;
+            }
           }
         }
       } else if (meta.streams.length > 1 && Array.isArray(jsonData.value)) {
         const count = Math.min(meta.streams.length, jsonData.value.length);
         for (let i = 0; i < count; i += 1) {
+          if (jsonData.value[i] === undefined) {
+            continue;
+          }
           if (!syncRubyContainer(meta.streams[i], jsonData.value[i])) {
-            const { changed, value } = updateScalarSlot(meta.streams[i], jsonData.value[i]);
-            if (changed && !Array.isArray(meta.streams[i])) {
-              meta.streams[i] = value;
+            if (!(jsonData.value[i] === null && unwrapRubyScalar(meta.streams[i]) === undefined)) {
+              const { changed, value } = updateScalarSlot(meta.streams[i], jsonData.value[i]);
+              if (changed && !Array.isArray(meta.streams[i])) {
+                meta.streams[i] = value;
+              }
             }
           }
         }

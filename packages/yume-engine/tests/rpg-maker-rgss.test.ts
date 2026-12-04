@@ -364,12 +364,14 @@ describe('RpgMakerRgssSaveCodec & Schema Projection', () => {
       assert.equal((reloadedStats.hp as RubyInteger).value, 999);
     });
 
-    it('does not misclassify generic saves with party key as standard mode and supports dotted keys', async () => {
+    it('does not misclassify generic saves with party key as standard mode and avoids dotted-key collisions', async () => {
       const party = new RubyHash([['gold', new RubyInteger(250)]]);
       const quests = new RubyHash([['stage', new RubyInteger(2)]]);
+      const nestedMap = new RubyHash([['id', new RubyInteger(101)]]);
       const root = new RubyHash([
         ['party', party],
         ['quests', quests],
+        ['map', nestedMap],
         ['map.id', new RubyInteger(7)],
       ]);
       const raw = dumpAllRubyMarshal([root]);
@@ -377,21 +379,149 @@ describe('RpgMakerRgssSaveCodec & Schema Projection', () => {
       const decoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', raw, { fileName: 'custom.rvdata2' });
       const schema = YumeEngine.extractSaveSchema('rpg-maker-rgss', decoded, { fileName: 'custom.rvdata2' });
       assert.equal(schema.fields.find((f) => f.id === 'variables:quests.stage')?.value, 2);
-      assert.equal(schema.fields.find((f) => f.id === 'variables:map.id')?.value, 7);
+      assert.equal(schema.fields.find((f) => f.id === 'variables:map.id')?.value, 101);
+      assert.equal(schema.fields.find((f) => f.id === 'variables:map\\.id')?.value, 7);
 
       const mutated = await YumeEngine.applySaveUpdates(
         'rpg-maker-rgss',
         raw,
         {
           'variables:quests.stage': 5,
-          'variables:map.id': 12,
+          'variables:map.id': 202,
+          'variables:map\\.id': 12,
         },
         { fileName: 'custom.rvdata2' }
       );
       const redecoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', mutated, { fileName: 'custom.rvdata2' });
       const reSchema = YumeEngine.extractSaveSchema('rpg-maker-rgss', redecoded, { fileName: 'custom.rvdata2' });
       assert.equal(reSchema.fields.find((f) => f.id === 'variables:quests.stage')?.value, 5);
-      assert.equal(reSchema.fields.find((f) => f.id === 'variables:map.id')?.value, 12);
+      assert.equal(reSchema.fields.find((f) => f.id === 'variables:map.id')?.value, 202);
+      assert.equal(reSchema.fields.find((f) => f.id === 'variables:map\\.id')?.value, 12);
+    });
+
+    it('preserves RubyInteger bigints, Array RubyRegexp slots, standard nil switches/non-scalar vars, and ignores reserved DTO keys', async () => {
+      // 1. Out-of-safe-range RubyInteger(bigint) identity + mutation round-trip
+      const bigSave = dumpAllRubyMarshal([new RubyHash([['big', new RubyInteger(18446744073709551616n)]])]);
+      const decBig = await RpgMakerRgssSaveCodec.decode(bigSave, { fileName: 'big.rvdata2' });
+      const idBig = await RpgMakerRgssSaveCodec.encode(decBig, { fileName: 'big.rvdata2' });
+      assert.deepEqual(idBig, bigSave);
+
+      const mutBig = await applySaveUpdates(
+        'rpg-maker-rgss',
+        bigSave,
+        { 'variables:big': '18446744073709551617' },
+        { fileName: 'big.rvdata2' }
+      );
+      const [reBig] = loadAllRubyMarshal(mutBig, { hash: 'wrap', numeric: 'wrap' });
+      const reBigVal = (reBig as RubyHash).get('big');
+      assert.ok(reBigVal instanceof RubyInteger);
+      assert.equal(reBigVal.value, 18446744073709551617n);
+
+      // 2. Generic Array containing omitted RubyRegexp + scalar mutation + single-stream scalar root
+      const arrRaw = dumpAllRubyMarshal([[new RubyRegexp('^hp', 1), new RubyInteger(42)]]);
+      const mutArr = await applySaveUpdates(
+        'rpg-maker-rgss',
+        arrRaw,
+        { 'variables:value.1': 99 },
+        { fileName: 'arr.rvdata2' }
+      );
+      const [reArr] = loadAllRubyMarshal(mutArr, { numeric: 'wrap', regexp: 'wrap' }) as [unknown[]];
+      assert.ok(reArr[0] instanceof RubyRegexp);
+      assert.equal((reArr[1] as RubyInteger).value, 99);
+
+      const scalarRaw = dumpAllRubyMarshal([new RubyInteger(42)]);
+      const mutScalar = await applySaveUpdates(
+        'rpg-maker-rgss',
+        scalarRaw,
+        { 'variables:value': 84 },
+        { fileName: 'scalar.rvdata2' }
+      );
+      const [reScalar] = loadAllRubyMarshal(mutScalar, { numeric: 'wrap' });
+      assert.ok(reScalar instanceof RubyInteger);
+      assert.equal(reScalar.value, 84);
+
+      // 3. Standard mode nil switch at i >= 1 & non-scalar variable slot preservation + full standard mutations
+      const baseStd = createSyntheticRgssSave();
+      const baseStreams = loadAllRubyMarshal(baseStd, { hash: 'wrap', numeric: 'wrap', regexp: 'wrap' });
+      const swArr = (baseStreams[1] as RubyObject)['@data'] as unknown[];
+      swArr.push(null); // index 4 is nil
+      const varArr = (baseStreams[2] as RubyObject)['@data'] as unknown[];
+      varArr.push([new RubyInteger(7), new RubyInteger(8)]); // index 5 is non-scalar Array
+      const partyObj = baseStreams[4] as RubyObject;
+      (partyObj['@weapons'] as RubyHash).set(new RubyInteger(2), new RubyInteger(1));
+      const extendedStd = dumpAllRubyMarshal(baseStreams);
+
+      const decStdId = await RpgMakerRgssSaveCodec.decode(extendedStd, { fileName: 'std.rvdata2' });
+      const encStdId = await RpgMakerRgssSaveCodec.encode(decStdId, { fileName: 'std.rvdata2' });
+      assert.deepEqual(encStdId, extendedStd);
+
+      const mutStd = await applySaveUpdates(
+        'rpg-maker-rgss',
+        extendedStd,
+        {
+          'system:saveCount': 15,
+          'system:playtime': 4200,
+          'party:steps': 123,
+          'items:1': 9,
+          'weapons:2': 4,
+          'weapons:6': 2,
+          'armors:3': 1,
+          'variables:10': 555,
+          'switches:10': true,
+        },
+        { fileName: 'std.rvdata2' }
+      );
+      const reStd = loadAllRubyMarshal(mutStd, { hash: 'wrap', numeric: 'wrap', regexp: 'wrap' });
+      assert.equal(((reStd[0] as RubyObject)['@save_count'] as RubyInteger).value, 15);
+      assert.equal(((reStd[0] as RubyObject)['@frame_count'] as RubyInteger).value, 4200);
+      assert.equal(((reStd[1] as RubyObject)['@data'] as unknown[])[4], null);
+      assert.equal(((reStd[1] as RubyObject)['@data'] as unknown[])[10], true);
+      assert.deepEqual(
+        (((reStd[2] as RubyObject)['@data'] as unknown[])[5] as RubyInteger[]).map((n) => n.value),
+        [7, 8]
+      );
+      assert.equal((((reStd[2] as RubyObject)['@data'] as unknown[])[10] as RubyInteger).value, 555);
+      assert.equal(((reStd[4] as RubyObject)['@steps'] as RubyInteger).value, 123);
+      const getHashNumVal = (hash: RubyHash, id: number) => {
+        for (const [k, v] of hash.entries()) {
+          if ((k instanceof RubyInteger ? Number(k.value) : k) === id) {
+            return (v as RubyInteger).value;
+          }
+        }
+        return undefined;
+      };
+      const reParty = reStd[4] as RubyObject;
+      assert.equal(getHashNumVal(reParty['@items'] as RubyHash, 1), 9);
+      assert.equal(getHashNumVal(reParty['@weapons'] as RubyHash, 2), 4);
+      assert.equal(getHashNumVal(reParty['@weapons'] as RubyHash, 6), 2);
+      assert.equal(getHashNumVal(reParty['@armors'] as RubyHash, 3), 1);
+
+      // 4. Generic single-stream root does not leak _userMappings or $type into AST
+      const objRoot = new RubyObject(Symbol.for('CustomRoot'));
+      objRoot['@gold'] = new RubyInteger(100);
+      objRoot['@list'] = [new RubyInteger(1), new RubyInteger(2)];
+      objRoot['@sjis'] = new Uint8Array([0x82, 0xa0]);
+      const objRaw = dumpAllRubyMarshal([objRoot]);
+      const decGen = await RpgMakerRgssSaveCodec.decode(objRaw, { fileName: 'gen.rxdata' });
+      (decGen as Record<string, unknown>)._userMappings = { gold: 'Gold' };
+      (decGen as Record<string, unknown>).$type = 'CustomRoot';
+      const encGen = await RpgMakerRgssSaveCodec.encode(decGen, { fileName: 'gen.rxdata' });
+      const [reObj] = loadAllRubyMarshal(encGen, { hash: 'wrap', numeric: 'wrap' });
+      assert.deepEqual(Object.keys(reObj as RubyObject).sort(), ['@gold', '@list', '@sjis']);
+
+      // Generic nested Array & raw Uint8Array edit round-trip
+      const mutGen = await applySaveUpdates(
+        'rpg-maker-rgss',
+        objRaw,
+        {
+          'variables:list.1': 77,
+          'variables:sjis': 'UpdatedName',
+        },
+        { fileName: 'gen.rxdata' }
+      );
+      const [reMutGen] = loadAllRubyMarshal(mutGen, { numeric: 'wrap' });
+      assert.equal((((reMutGen as RubyObject)['@list'] as RubyInteger[])[1]).value, 77);
+      assert.equal((reMutGen as RubyObject)['@sjis'], 'UpdatedName');
     });
   });
 });

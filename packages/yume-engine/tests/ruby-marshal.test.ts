@@ -220,6 +220,25 @@ describe('Hardened Ruby Marshal 4.8 Core', () => {
       assert.equal((out[3] as RegExp).ignoreCase, true);
       assert.equal((out[3] as RegExp).multiline, true);
     });
+
+    it('round-trips T_DATA (0x64) and T_UCLASS (0x43) byte-for-byte identically', () => {
+      const tDataStream = Buffer.from([
+        0x04, 0x08,
+        0x64, ...symBytes('OpenStruct::Data'), 0x69, ...encodeMarshalLong(99),
+      ]);
+      const tDataDecoded = loadRubyMarshal(tDataStream, { numeric: 'wrap' });
+      assert.ok(tDataDecoded instanceof RubyObject);
+      assert.equal(tDataDecoded.className, Symbol.for('OpenStruct::Data'));
+      assert.deepEqual(dumpRubyMarshal(tDataDecoded), tDataStream);
+
+      const tUclassStream = Buffer.from([
+        0x04, 0x08,
+        0x43, ...symBytes('SubArray'), 0x5b, ...encodeMarshalLong(2), 0x69, ...encodeMarshalLong(1), 0x69, ...encodeMarshalLong(2),
+      ]);
+      const tUclassDecoded = loadRubyMarshal(tUclassStream, { numeric: 'wrap' });
+      assert.ok(Array.isArray(tUclassDecoded));
+      assert.deepEqual(dumpRubyMarshal(tUclassDecoded), tUclassStream);
+    });
   });
 
   describe('String encoding & :E / :encoding fidelity', () => {

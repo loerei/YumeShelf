@@ -36,6 +36,31 @@ function defaultScalarForType(t: 'number' | 'string' | 'boolean'): number | stri
   return 0;
 }
 
+function escapePathSegment(seg: string): string {
+  return seg.replace(/\\/g, '\\\\').replace(/\./g, '\\.');
+}
+
+function splitEscapedPath(key: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  for (let i = 0; i < key.length; i += 1) {
+    const ch = key[i]!;
+    if (ch === '\\' && i + 1 < key.length) {
+      current += key[i + 1]!;
+      i += 1;
+      continue;
+    }
+    if (ch === '.') {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  segments.push(current);
+  return segments;
+}
+
 function visitFallbackNode(
   node: object,
   keyPrefix: string,
@@ -92,7 +117,8 @@ function visitFallbackNode(
               ? String(kScalar)
               : undefined;
         if (!keyStr || isDangerousKey(keyStr) || RGSS_RESERVED_KEYS.has(keyStr)) continue;
-        const childKey = keyPrefix ? `${keyPrefix}.${keyStr}` : keyStr;
+        const escapedKey = escapePathSegment(keyStr);
+        const childKey = keyPrefix ? `${keyPrefix}.${escapedKey}` : escapedKey;
         const childVal = unwrapForSchema(rawV);
         if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
           const t = inferScalarTargetType(childVal, 'number');
@@ -111,7 +137,8 @@ function visitFallbackNode(
         }
         const propKey = k.replace(/^@/, '');
         if (!propKey || isDangerousKey(propKey) || RGSS_RESERVED_KEYS.has(propKey)) continue;
-        const childKey = keyPrefix ? `${keyPrefix}.${propKey}` : propKey;
+        const escapedProp = escapePathSegment(propKey);
+        const childKey = keyPrefix ? `${keyPrefix}.${escapedProp}` : escapedProp;
         const childVal = unwrapForSchema(node[k]);
         if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
           const t = inferScalarTargetType(childVal, 'number');
@@ -128,7 +155,8 @@ function visitFallbackNode(
         if (!rawName) continue;
         const propKey = rawName.replace(/^@/, '');
         if (!propKey || isDangerousKey(propKey) || RGSS_RESERVED_KEYS.has(propKey)) continue;
-        const childKey = keyPrefix ? `${keyPrefix}.${propKey}` : propKey;
+        const escapedSymProp = escapePathSegment(propKey);
+        const childKey = keyPrefix ? `${keyPrefix}.${escapedSymProp}` : escapedSymProp;
         const childVal = unwrapForSchema(node[sym]);
         if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
           const t = inferScalarTargetType(childVal, 'number');
@@ -146,7 +174,8 @@ function visitFallbackNode(
           throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
         }
         if (isDangerousKey(k) || RGSS_RESERVED_KEYS.has(k)) continue;
-        const childKey = keyPrefix ? `${keyPrefix}.${k}` : k;
+        const escapedPlainKey = escapePathSegment(k);
+        const childKey = keyPrefix ? `${keyPrefix}.${escapedPlainKey}` : escapedPlainKey;
         const childVal = unwrapForSchema(node[k]);
         if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
           const t = inferScalarTargetType(childVal, 'number');
@@ -185,6 +214,7 @@ export function extractRpgMakerRgssSchema(
     if (Array.isArray(rawData.variables)) {
       for (let i = 1; i < rawData.variables.length; i += 1) {
         const val = unwrapForSchema(rawData.variables[i]);
+        if (val === undefined) continue;
         addField('variables', String(i), val, 0, 'number');
       }
     }
@@ -273,6 +303,26 @@ function resolveDottedPath(
   return null;
 }
 
+function resolveExactSegments(
+  root: Record<string, unknown>,
+  segments: string[]
+): { target: Record<string, unknown>; key: string } | null {
+  if (segments.length === 0) return null;
+  let cursor: unknown = root;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i]!;
+    if (!cursor || typeof cursor !== 'object' || isDangerousKey(seg) || !(seg in cursor)) {
+      return null;
+    }
+    cursor = (cursor as Record<string, unknown>)[seg];
+  }
+  const leaf = segments[segments.length - 1]!;
+  if (!cursor || typeof cursor !== 'object' || isDangerousKey(leaf)) {
+    return null;
+  }
+  return { target: cursor as Record<string, unknown>, key: leaf };
+}
+
 export function applyRpgMakerRgssDelta(
   decoded: Record<string, unknown>,
   tabId: string,
@@ -280,7 +330,13 @@ export function applyRpgMakerRgssDelta(
   rawVal: unknown,
   logger?: EngineLogger
 ): void {
-  if (isDangerousKey(tabId) || isDangerousKey(key) || key.split('.').some((seg) => isDangerousKey(seg))) {
+  const escapedSegments = splitEscapedPath(key);
+  if (
+    isDangerousKey(tabId) ||
+    isDangerousKey(key) ||
+    escapedSegments.some((seg) => isDangerousKey(seg)) ||
+    key.split('.').some((seg) => isDangerousKey(seg))
+  ) {
     safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Dangerous key rejected', { tabId, key });
     return;
   }
@@ -298,16 +354,35 @@ export function applyRpgMakerRgssDelta(
       decoded.variables[idx] = normalizeScalarValue(rawVal, inferScalarTargetType(existing, 'number'));
       return;
     }
-    if (key in decoded) {
-      decoded[key] = normalizeScalarValue(rawVal, inferScalarTargetType(decoded[key], 'number'));
+
+    const exact = resolveExactSegments(decoded, escapedSegments);
+    if (exact && exact.key in exact.target) {
+      exact.target[exact.key] = normalizeScalarValue(
+        rawVal,
+        inferScalarTargetType(exact.target[exact.key], 'number')
+      );
       return;
     }
-    const segments = key.split('.');
-    const resolved = resolveDottedPath(decoded, segments, 0);
-    if (resolved) {
-      resolved.target[resolved.key] = normalizeScalarValue(
+
+    if (!key.includes('\\')) {
+      if (key in decoded) {
+        decoded[key] = normalizeScalarValue(rawVal, inferScalarTargetType(decoded[key], 'number'));
+        return;
+      }
+      const resolved = resolveDottedPath(decoded, key.split('.'), 0);
+      if (resolved) {
+        resolved.target[resolved.key] = normalizeScalarValue(
+          rawVal,
+          inferScalarTargetType(resolved.target[resolved.key], 'number')
+        );
+        return;
+      }
+    }
+
+    if (exact) {
+      exact.target[exact.key] = normalizeScalarValue(
         rawVal,
-        inferScalarTargetType(resolved.target[resolved.key], 'number')
+        inferScalarTargetType(exact.target[exact.key], 'number')
       );
     }
     return;

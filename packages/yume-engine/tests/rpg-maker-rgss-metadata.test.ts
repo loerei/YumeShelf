@@ -613,5 +613,27 @@ describe('RgssArchiveReader & RGSS Metadata Extractor (@yumeshelf/engine)', () =
       assert.equal(shortSpy.closeCount(), 1);
       assert.ok(warnings.length >= 1);
     });
+
+    it('falls back to secondary candidate archive when primary archive is corrupt or lacks Data/ entries', async () => {
+      const validSys = makeRubySystem([null, 'SecondaryVar'], [], 'Secondary Title');
+      const fallbackArchive = buildRgssV3Archive([{ name: 'Data/System.rvdata2', data: validSys }]);
+
+      const mockFs = new MockFileSystemProvider();
+      mockFs.writeFile('/game/Game.rgss3a', Buffer.from('CORRUPT'));
+      mockFs.writeFile('/game/Game.rgss2a', buildRgssV1Archive([{ name: 'Graphics/Title.png', data: Buffer.from('img') }]));
+      mockFs.writeFile('/game/Extra.rgss3a', fallbackArchive);
+      const warnings: string[] = [];
+
+      const res = await loadRpgMakerRgssMetadataWithSource(
+        { exeDir: '/game', saveFileName: 'Save01.rvdata2' },
+        mockFs,
+        { logger: { warn: (msg) => warnings.push(msg) } }
+      );
+
+      assert.equal(res.sourcePath, '/game/Extra.rgss3a');
+      assert.equal(res.metadata.gameTitle, 'Secondary Title');
+      assert.deepEqual(res.metadata.variables, ['', 'SecondaryVar']);
+      assert.ok(warnings.length >= 1);
+    });
   });
 });

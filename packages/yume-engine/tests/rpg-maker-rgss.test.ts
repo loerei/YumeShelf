@@ -13,6 +13,7 @@ import {
   dumpAllRubyMarshal,
   RubyObject,
   RubyHash,
+  RubyStruct,
   RubyInteger,
   RubyFloat,
   RubyRegexp,
@@ -321,6 +322,76 @@ describe('RpgMakerRgssSaveCodec & Schema Projection', () => {
       const schema = YumeEngine.extractSaveSchema('rpg-maker-rgss', redecoded, { fileName: 'sample.rvdata2' });
       assert.equal(schema.fields.find((f) => f.id === 'variables:value.1.party.gold')?.value, 9999);
       assert.equal(schema.fields.find((f) => f.id === 'variables:value.0.playtime_s')?.value, '01:23');
+    });
+
+    it('preserves RubyStruct types and symbol-keyed ivars on generic encode round-trip', async () => {
+      const innerStruct = new RubyStruct(Symbol.for('Struct::Stats'));
+      innerStruct.hp = new RubyInteger(120);
+
+      const symObj = new RubyObject(Symbol.for('CustomActor'));
+      Object.defineProperty(symObj, Symbol.for('@mp'), {
+        value: new RubyInteger(35),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+      symObj['@stats'] = innerStruct;
+
+      const rootStruct = new RubyStruct(Symbol.for('Struct::SaveRoot'));
+      rootStruct.hero = symObj;
+      rootStruct.score = new RubyInteger(500);
+
+      const raw = dumpAllRubyMarshal([rootStruct]);
+      const mutated = await YumeEngine.applySaveUpdates(
+        'rpg-maker-rgss',
+        raw,
+        {
+          'variables:score': 750,
+          'variables:hero.stats.hp': 999,
+          'variables:hero.mp': 88,
+        },
+        { fileName: 'struct_save.rxdata' }
+      );
+
+      const [reloadedRoot] = loadAllRubyMarshal(mutated, { hash: 'wrap', numeric: 'wrap', regexp: 'wrap' });
+      assert.ok(reloadedRoot instanceof RubyStruct);
+      assert.equal((reloadedRoot.score as RubyInteger).value, 750);
+      const reloadedHero = reloadedRoot.hero as RubyObject;
+      assert.ok(reloadedHero instanceof RubyObject);
+      assert.equal((reloadedHero['@mp'] as RubyInteger).value, 88);
+      const reloadedStats = reloadedHero['@stats'] as RubyStruct;
+      assert.ok(reloadedStats instanceof RubyStruct);
+      assert.equal((reloadedStats.hp as RubyInteger).value, 999);
+    });
+
+    it('does not misclassify generic saves with party key as standard mode and supports dotted keys', async () => {
+      const party = new RubyHash([['gold', new RubyInteger(250)]]);
+      const quests = new RubyHash([['stage', new RubyInteger(2)]]);
+      const root = new RubyHash([
+        ['party', party],
+        ['quests', quests],
+        ['map.id', new RubyInteger(7)],
+      ]);
+      const raw = dumpAllRubyMarshal([root]);
+
+      const decoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', raw, { fileName: 'custom.rvdata2' });
+      const schema = YumeEngine.extractSaveSchema('rpg-maker-rgss', decoded, { fileName: 'custom.rvdata2' });
+      assert.equal(schema.fields.find((f) => f.id === 'variables:quests.stage')?.value, 2);
+      assert.equal(schema.fields.find((f) => f.id === 'variables:map.id')?.value, 7);
+
+      const mutated = await YumeEngine.applySaveUpdates(
+        'rpg-maker-rgss',
+        raw,
+        {
+          'variables:quests.stage': 5,
+          'variables:map.id': 12,
+        },
+        { fileName: 'custom.rvdata2' }
+      );
+      const redecoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', mutated, { fileName: 'custom.rvdata2' });
+      const reSchema = YumeEngine.extractSaveSchema('rpg-maker-rgss', redecoded, { fileName: 'custom.rvdata2' });
+      assert.equal(reSchema.fields.find((f) => f.id === 'variables:quests.stage')?.value, 5);
+      assert.equal(reSchema.fields.find((f) => f.id === 'variables:map.id')?.value, 12);
     });
   });
 });

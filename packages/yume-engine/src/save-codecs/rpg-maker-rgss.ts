@@ -20,6 +20,7 @@ const MAX_FALLBACK_DEPTH = 64;
 const MAX_FALLBACK_VISITS = 50_000;
 
 export interface RpgMakerRgssWireMeta {
+  mode: 'standard' | 'generic';
   streams: unknown[];
   systemTarget?: RubyObject;
   switchesTarget?: RubyObject;
@@ -27,7 +28,7 @@ export interface RpgMakerRgssWireMeta {
   variablesTarget?: RubyObject;
   variableData?: unknown[];
   partyTarget?: RubyObject;
-  genericObjectTarget?: RubyObject | RubyHash;
+  genericObjectTarget?: RubyObject | RubyHash | RubyStruct;
   isGenericRoot?: boolean;
   playtimeKey?: '@playtime' | '@frame_count';
 }
@@ -236,8 +237,19 @@ function updateScalarSlot(existing: unknown, nextVal: unknown): { changed: boole
   return { changed: true, value: nextVal };
 }
 
+function resolveRubyObjectSlotKey(obj: RubyObject | RubyStruct, k: string): string | symbol | undefined {
+  const ivarKey = `@${k}`;
+  if (ivarKey in obj) return ivarKey;
+  if (k in obj) return k;
+  const symIvar = Symbol.for(ivarKey);
+  if (Object.prototype.hasOwnProperty.call(obj, symIvar)) return symIvar;
+  const symPlain = Symbol.for(k);
+  if (Object.prototype.hasOwnProperty.call(obj, symPlain)) return symPlain;
+  return undefined;
+}
+
 function syncRubyObjectFromRecord(
-  obj: RubyObject,
+  obj: RubyObject | RubyStruct,
   record: Record<string, unknown>,
   depth = 0,
   activeStack = new WeakSet<object>()
@@ -247,19 +259,19 @@ function syncRubyObjectFromRecord(
   try {
     for (const [k, rawVal] of Object.entries(record)) {
       if (isDangerousKey(k)) continue;
-      const ivarKey = `@${k}`;
-      const targetKey = ivarKey in obj ? ivarKey : k in obj ? k : ivarKey;
-      if (targetKey in obj) {
-        const existing = (obj as unknown as Record<string, unknown>)[targetKey];
+      const existingKey = resolveRubyObjectSlotKey(obj, k);
+      if (existingKey !== undefined) {
+        const existing = (obj as unknown as Record<string | symbol, unknown>)[existingKey];
         if (syncRubyContainer(existing, rawVal, depth + 1, activeStack)) {
           continue;
         }
         const { changed, value } = updateScalarSlot(existing, rawVal);
         if (changed) {
-          (obj as unknown as Record<string, unknown>)[targetKey] = value;
+          (obj as unknown as Record<string | symbol, unknown>)[existingKey] = value;
         }
       } else {
-        (obj as unknown as Record<string, unknown>)[targetKey] =
+        const defaultKey = obj instanceof RubyStruct ? k : `@${k}`;
+        (obj as unknown as Record<string, unknown>)[defaultKey] =
           typeof rawVal === 'number' && Number.isInteger(rawVal) && !Object.is(rawVal, -0)
             ? new RubyInteger(rawVal)
             : rawVal;
@@ -281,7 +293,7 @@ function syncRubyContainer(
     syncRubyHashFromRecord(target, nextVal, false, depth + 1, activeStack);
     return true;
   }
-  if (target instanceof RubyObject && isPlainObject(nextVal)) {
+  if ((target instanceof RubyObject || target instanceof RubyStruct) && isPlainObject(nextVal)) {
     syncRubyObjectFromRecord(target, nextVal, depth + 1, activeStack);
     return true;
   }
@@ -417,9 +429,11 @@ export class RpgMakerRgssSaveCodec {
     }
 
     const dto: Record<string, unknown> = {};
-    const meta: RpgMakerRgssWireMeta = { streams };
-
     const hasStandardRgss = Boolean(systemTarget || switchesTarget || variablesTarget || partyTarget);
+    const meta: RpgMakerRgssWireMeta = {
+      mode: hasStandardRgss ? 'standard' : 'generic',
+      streams,
+    };
 
     if (hasStandardRgss) {
       if (systemTarget) {
@@ -480,7 +494,7 @@ export class RpgMakerRgssSaveCodec {
       const state: FallbackState = { visits: 0 };
       const activeStack = new WeakSet<object>();
       const first = streams[0];
-      if (streams.length === 1 && (first instanceof RubyObject || first instanceof RubyHash)) {
+      if (streams.length === 1 && (first instanceof RubyObject || first instanceof RubyHash || first instanceof RubyStruct)) {
         meta.genericObjectTarget = first;
         const projected = projectFallbackValue(first, 0, state, activeStack, opts?.shouldCancel);
         if (isPlainObject(projected)) {
@@ -581,7 +595,7 @@ export class RpgMakerRgssSaveCodec {
 
     if (meta.genericObjectTarget instanceof RubyHash) {
       syncRubyHashFromRecord(meta.genericObjectTarget, jsonData, false);
-    } else if (meta.genericObjectTarget instanceof RubyObject) {
+    } else if (meta.genericObjectTarget instanceof RubyObject || meta.genericObjectTarget instanceof RubyStruct) {
       syncRubyObjectFromRecord(meta.genericObjectTarget, jsonData);
     } else if (meta.isGenericRoot && 'value' in jsonData) {
       if (meta.streams.length === 1) {

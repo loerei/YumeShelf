@@ -170,11 +170,16 @@ export function extractRpgMakerRgssSchema(
     return;
   }
 
+  const meta = (rawData as Record<symbol, unknown>)[RGSS_WIRE_META] as RpgMakerRgssWireMeta | undefined;
   const hasStandard =
-    Array.isArray(rawData.variables) ||
-    Array.isArray(rawData.switches) ||
-    isPlainObject(rawData.party) ||
-    isPlainObject(rawData.system);
+    meta?.mode === 'generic'
+      ? false
+      : meta?.mode === 'standard'
+        ? true
+        : Array.isArray(rawData.variables) ||
+          Array.isArray(rawData.switches) ||
+          isPlainObject(rawData.party) ||
+          isPlainObject(rawData.system);
 
   if (hasStandard) {
     if (Array.isArray(rawData.variables)) {
@@ -239,6 +244,35 @@ export function extractRpgMakerRgssSchema(
   visitFallbackNode(rawData, '', 0, state, activeStack, addField, shouldCancel);
 }
 
+function resolveDottedPath(
+  cursor: unknown,
+  segments: string[],
+  startIdx: number
+): { target: Record<string, unknown>; key: string } | null {
+  if (!cursor || typeof cursor !== 'object' || startIdx >= segments.length) {
+    return null;
+  }
+  const rec = cursor as Record<string, unknown>;
+  for (let end = segments.length; end > startIdx; end -= 1) {
+    const candidate = segments.slice(startIdx, end).join('.');
+    if (isDangerousKey(candidate)) continue;
+    if (end === segments.length) {
+      if (candidate in rec) {
+        return { target: rec, key: candidate };
+      }
+      continue;
+    }
+    if (candidate in rec && rec[candidate] && typeof rec[candidate] === 'object') {
+      const resolved = resolveDottedPath(rec[candidate], segments, end);
+      if (resolved) return resolved;
+    }
+  }
+  if (startIdx === segments.length - 1 && !isDangerousKey(segments[startIdx])) {
+    return { target: rec, key: segments[startIdx] };
+  }
+  return null;
+}
+
 export function applyRpgMakerRgssDelta(
   decoded: Record<string, unknown>,
   tabId: string,
@@ -251,8 +285,10 @@ export function applyRpgMakerRgssDelta(
     return;
   }
 
+  const meta = (decoded as Record<symbol, unknown>)[RGSS_WIRE_META] as RpgMakerRgssWireMeta | undefined;
+
   if (tabId === 'variables') {
-    if (Array.isArray(decoded.variables) && /^\d+$/.test(key)) {
+    if (meta?.mode !== 'generic' && Array.isArray(decoded.variables) && /^\d+$/.test(key)) {
       const idx = Number.parseInt(key, 10);
       if (idx < 0 || idx > MAX_SPARSE_ARRAY_INDEX) {
         safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Out-of-bounds variable index', { idx, max: MAX_SPARSE_ARRAY_INDEX });
@@ -267,15 +303,12 @@ export function applyRpgMakerRgssDelta(
       return;
     }
     const segments = key.split('.');
-    let cursor: unknown = decoded;
-    for (let i = 0; i < segments.length - 1; i += 1) {
-      if (!cursor || typeof cursor !== 'object') return;
-      cursor = (cursor as Record<string, unknown>)[segments[i]];
-    }
-    const lastSeg = segments[segments.length - 1];
-    if (cursor && typeof cursor === 'object' && lastSeg) {
-      const rec = cursor as Record<string, unknown>;
-      rec[lastSeg] = normalizeScalarValue(rawVal, inferScalarTargetType(rec[lastSeg], 'number'));
+    const resolved = resolveDottedPath(decoded, segments, 0);
+    if (resolved) {
+      resolved.target[resolved.key] = normalizeScalarValue(
+        rawVal,
+        inferScalarTargetType(resolved.target[resolved.key], 'number')
+      );
     }
     return;
   }

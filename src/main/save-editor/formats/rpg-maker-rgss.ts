@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { YumeEngine, type SaveMetadataDto } from '@yumeshelf/engine';
 import { adaptFileSystem } from '../../library-state/scanner';
-import type { LoadSaveOptions, SaveFormatStrategy } from '../engine';
+import type { LoadSaveOptions } from '../engine';
+import { EngineBackedSaveFormat } from './engine-backed-format';
 
 const MAX_RGSS_METADATA_CACHE_ENTRIES = 16;
 
@@ -28,26 +29,8 @@ function buildMetadataCacheKey(paths: any, fileName?: string): string {
   return `${paths?.exeDir ?? ''}::${paths?.dataDir ?? ''}::${paths?.saveDir ?? ''}::${ext}`;
 }
 
-class RpgMakerRgssFormat implements SaveFormatStrategy {
-  readonly strategy = 'rpg-maker-rgss';
-
-  match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
-    return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'rpg-maker-rgss';
-  }
-
-  async decode(rawData: Buffer, paths?: any, fileName?: string): Promise<any> {
-    return YumeEngine.decodeSaveFile('rpg-maker-rgss', rawData, {
-      fileName,
-      options: paths,
-    });
-  }
-
-  async encode(jsonData: any, paths?: any, fileName?: string): Promise<Buffer> {
-    return YumeEngine.encodeSaveFile('rpg-maker-rgss', jsonData, {
-      fileName,
-      options: paths,
-    });
-  }
+class RpgMakerRgssFormat extends EngineBackedSaveFormat {
+  readonly strategy = 'rpg-maker-rgss' as const;
 
   async metadata(
     _jsonData: any,

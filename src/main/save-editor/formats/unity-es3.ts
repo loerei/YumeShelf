@@ -1,26 +1,7 @@
-import { YumeEngine } from '@yumeshelf/engine';
-import type { SaveFormatStrategy } from '../engine';
+import { EngineBackedSaveFormat } from './engine-backed-format';
 
-class UnityEs3Format implements SaveFormatStrategy {
-  readonly strategy = 'unity-es3';
-
-  match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
-    return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'unity-es3';
-  }
-
-  async decode(rawData: Buffer, paths?: any, fileName?: string): Promise<any> {
-    return YumeEngine.decodeSaveFile('unity-es3', rawData, {
-      fileName,
-      options: paths,
-    });
-  }
-
-  async encode(jsonData: any, paths?: any, fileName?: string): Promise<Buffer> {
-    return YumeEngine.encodeSaveFile('unity-es3', jsonData, {
-      fileName,
-      options: paths,
-    });
-  }
+class UnityEs3Format extends EngineBackedSaveFormat {
+  readonly strategy = 'unity-es3' as const;
 
   async metadata(): Promise<any> {
     return {

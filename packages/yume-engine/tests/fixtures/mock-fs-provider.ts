@@ -5,8 +5,9 @@
 import { Buffer } from 'node:buffer';
 import type { FileSystemProvider, IFileHandle } from '../../src/types.js';
 
-function normalizeLookupKey(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase();
+function normalizeLookupKey(p: string, caseSensitive = false): string {
+  const normalized = p.replace(/\\/g, '/').replace(/\/+/g, '/');
+  return caseSensitive ? normalized : normalized.toLowerCase();
 }
 
 function cleanPath(p: string): string {
@@ -14,6 +15,7 @@ function cleanPath(p: string): string {
 }
 
 export interface MockFileSystemOptions {
+  caseSensitive?: boolean;
   appDataPath?: string;
   localAppDataPath?: string;
   userProfilePath?: string;
@@ -31,6 +33,7 @@ export interface MockFileSystemOptions {
 export class MockFileSystemProvider implements FileSystemProvider {
   private files: Map<string, { originalPath: string; buffer: Buffer }> = new Map();
   private directories: Map<string, string> = new Map();
+  private readonly caseSensitive: boolean;
 
   private appDataPath: string;
   private localAppDataPath: string;
@@ -45,6 +48,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   private macPreferencesHome: string;
 
   constructor(options: MockFileSystemOptions = {}) {
+    this.caseSensitive = options.caseSensitive === true;
     this.appDataPath = options.appDataPath ?? 'C:/Users/MockUser/AppData/Roaming';
     this.localAppDataPath = options.localAppDataPath ?? 'C:/Users/MockUser/AppData/Local';
     this.userProfilePath = options.userProfilePath ?? 'C:/Users/MockUser';
@@ -74,7 +78,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
 
   public writeFile(path: string, content: string | Buffer = ''): void {
     const cleaned = cleanPath(path);
-    const key = normalizeLookupKey(cleaned);
+    const key = normalizeLookupKey(cleaned, this.caseSensitive);
     const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
     this.files.set(key, { originalPath: cleaned, buffer: buf });
     this.ensureParentDirectories(cleaned);
@@ -85,7 +89,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   }
 
   public deleteFile(path: string): void {
-    const key = normalizeLookupKey(path);
+    const key = normalizeLookupKey(path, this.caseSensitive);
     this.files.delete(key);
   }
 
@@ -95,7 +99,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
     let current = cleaned.startsWith('/') ? '' : '';
     for (const part of parts) {
       current = current ? `${current}/${part}` : (cleaned.startsWith('/') ? `/${part}` : part);
-      this.directories.set(normalizeLookupKey(current), current);
+      this.directories.set(normalizeLookupKey(current, this.caseSensitive), current);
     }
   }
 
@@ -109,7 +113,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   // --- IFileSystem Implementation ---
 
   async open(path: string): Promise<IFileHandle> {
-    const key = normalizeLookupKey(path);
+    const key = normalizeLookupKey(path, this.caseSensitive);
     const entry = this.files.get(key);
     if (!entry) {
       throw new Error(`ENOENT: no such file or directory, open '${path}'`);
@@ -131,7 +135,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   }
 
   async readFile(path: string, encoding?: BufferEncoding): Promise<string | Buffer> {
-    const key = normalizeLookupKey(path);
+    const key = normalizeLookupKey(path, this.caseSensitive);
     const entry = this.files.get(key);
     if (!entry) {
       throw new Error(`ENOENT: no such file or directory, open '${path}'`);
@@ -143,7 +147,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   }
 
   async stat(path: string): Promise<{ size: number; isDirectory(): boolean; isFile(): boolean; mtimeMs?: number }> {
-    const key = normalizeLookupKey(path);
+    const key = normalizeLookupKey(path, this.caseSensitive);
     if (this.files.has(key)) {
       const size = this.files.get(key)!.buffer.length;
       return {
@@ -166,12 +170,12 @@ export class MockFileSystemProvider implements FileSystemProvider {
 
   async readdir(path: string): Promise<string[]> {
     const cleaned = cleanPath(path).replace(/\/+$/, '');
-    const key = normalizeLookupKey(cleaned);
+    const key = normalizeLookupKey(cleaned, this.caseSensitive);
     const prefix = key ? `${key}/` : '';
     const entries = new Map<string, string>(); // lowerName -> originalName
 
     for (const fileEntry of this.files.values()) {
-      const fileKey = normalizeLookupKey(fileEntry.originalPath);
+      const fileKey = normalizeLookupKey(fileEntry.originalPath, this.caseSensitive);
       if (fileKey.startsWith(prefix)) {
         const restKey = fileKey.slice(prefix.length);
         const restOrig = fileEntry.originalPath.slice(cleaned.length + (cleaned ? 1 : 0));
@@ -203,7 +207,7 @@ export class MockFileSystemProvider implements FileSystemProvider {
   }
 
   async exists(path: string): Promise<boolean> {
-    const key = normalizeLookupKey(path);
+    const key = normalizeLookupKey(path, this.caseSensitive);
     return this.files.has(key) || this.directories.has(key);
   }
 

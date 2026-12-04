@@ -71,6 +71,12 @@ export {
   RUBY_HASH_DEFAULT_SYMBOL,
   type RubyMarshalOptions,
 } from './ruby-marshal.js';
+export {
+  RgssArchiveReader,
+  readArchiveEntry,
+  readArchiveEntries,
+  type RgssArchiveOptions,
+} from './rgss-archive.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(

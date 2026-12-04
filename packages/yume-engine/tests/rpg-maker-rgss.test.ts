@@ -304,5 +304,23 @@ describe('RpgMakerRgssSaveCodec & Schema Projection', () => {
         (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
       );
     });
+
+    it('applies surgical updates across multi-stream generic RubyHash roots (.rvdata2)', async () => {
+      const header = new RubyHash([['playtime_s', '01:23']]);
+      const party = new RubyHash([['gold', new RubyInteger(1500)]]);
+      const data = new RubyHash([['party', party]]);
+      const raw = dumpAllRubyMarshal([header, data]);
+
+      const mutated = await YumeEngine.applySaveUpdates(
+        'rpg-maker-rgss',
+        raw,
+        { 'variables:value.1.party.gold': 9999 },
+        { fileName: 'sample.rvdata2' }
+      );
+      const redecoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', mutated, { fileName: 'sample.rvdata2' });
+      const schema = YumeEngine.extractSaveSchema('rpg-maker-rgss', redecoded, { fileName: 'sample.rvdata2' });
+      assert.equal(schema.fields.find((f) => f.id === 'variables:value.1.party.gold')?.value, 9999);
+      assert.equal(schema.fields.find((f) => f.id === 'variables:value.0.playtime_s')?.value, '01:23');
+    });
   });
 });

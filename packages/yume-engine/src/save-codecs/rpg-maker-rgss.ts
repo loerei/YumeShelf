@@ -236,39 +236,125 @@ function updateScalarSlot(existing: unknown, nextVal: unknown): { changed: boole
   return { changed: true, value: nextVal };
 }
 
-function syncRubyHashFromRecord(hash: RubyHash, record: Record<string, unknown>, integerKeys: boolean): void {
-  const keyLookup = new Map<string, unknown>();
-  for (const existingKey of hash.keys()) {
-    const scalar = unwrapRubyScalar(existingKey);
-    const keyStr =
-      typeof existingKey === 'symbol'
-        ? Symbol.keyFor(existingKey)
-        : scalar !== undefined && scalar !== null
-          ? String(scalar)
-          : undefined;
-    if (keyStr && !isDangerousKey(keyStr) && !keyLookup.has(keyStr)) {
-      keyLookup.set(keyStr, existingKey);
-    }
-  }
-
-  for (const [k, rawVal] of Object.entries(record)) {
-    if (isDangerousKey(k)) continue;
-    const existingKey = keyLookup.get(k);
-    if (existingKey !== undefined) {
-      const existingVal = hash.get(existingKey);
-      const { changed, value } = updateScalarSlot(existingVal, rawVal);
-      if (changed) {
-        hash.set(existingKey, value);
+function syncRubyObjectFromRecord(
+  obj: RubyObject,
+  record: Record<string, unknown>,
+  depth = 0,
+  activeStack = new WeakSet<object>()
+): void {
+  if (depth > MAX_FALLBACK_DEPTH || activeStack.has(obj)) return;
+  activeStack.add(obj);
+  try {
+    for (const [k, rawVal] of Object.entries(record)) {
+      if (isDangerousKey(k)) continue;
+      const ivarKey = `@${k}`;
+      const targetKey = ivarKey in obj ? ivarKey : k in obj ? k : ivarKey;
+      if (targetKey in obj) {
+        const existing = (obj as unknown as Record<string, unknown>)[targetKey];
+        if (syncRubyContainer(existing, rawVal, depth + 1, activeStack)) {
+          continue;
+        }
+        const { changed, value } = updateScalarSlot(existing, rawVal);
+        if (changed) {
+          (obj as unknown as Record<string, unknown>)[targetKey] = value;
+        }
+      } else {
+        (obj as unknown as Record<string, unknown>)[targetKey] =
+          typeof rawVal === 'number' && Number.isInteger(rawVal) && !Object.is(rawVal, -0)
+            ? new RubyInteger(rawVal)
+            : rawVal;
       }
-    } else {
-      const newKey =
-        integerKeys && /^(0|[1-9]\d*)$/.test(k) ? new RubyInteger(Number.parseInt(k, 10)) : k;
-      const newVal =
-        typeof rawVal === 'number' && Number.isInteger(rawVal) && !Object.is(rawVal, -0)
-          ? new RubyInteger(rawVal)
-          : rawVal;
-      hash.set(newKey, newVal);
     }
+  } finally {
+    activeStack.delete(obj);
+  }
+}
+
+function syncRubyContainer(
+  target: unknown,
+  nextVal: unknown,
+  depth = 0,
+  activeStack = new WeakSet<object>()
+): boolean {
+  if (depth > MAX_FALLBACK_DEPTH || !target || typeof target !== 'object') return false;
+  if (target instanceof RubyHash && isPlainObject(nextVal)) {
+    syncRubyHashFromRecord(target, nextVal, false, depth + 1, activeStack);
+    return true;
+  }
+  if (target instanceof RubyObject && isPlainObject(nextVal)) {
+    syncRubyObjectFromRecord(target, nextVal, depth + 1, activeStack);
+    return true;
+  }
+  if (Array.isArray(target) && Array.isArray(nextVal)) {
+    if (activeStack.has(target)) return true;
+    activeStack.add(target);
+    try {
+      const len = Math.min(target.length, nextVal.length);
+      for (let i = 0; i < len; i += 1) {
+        if (syncRubyContainer(target[i], nextVal[i], depth + 1, activeStack)) {
+          continue;
+        }
+        const { changed, value } = updateScalarSlot(target[i], nextVal[i]);
+        if (changed) {
+          target[i] = value;
+        }
+      }
+    } finally {
+      activeStack.delete(target);
+    }
+    return true;
+  }
+  return false;
+}
+
+function syncRubyHashFromRecord(
+  hash: RubyHash,
+  record: Record<string, unknown>,
+  integerKeys: boolean,
+  depth = 0,
+  activeStack = new WeakSet<object>()
+): void {
+  if (depth > MAX_FALLBACK_DEPTH || activeStack.has(hash)) return;
+  activeStack.add(hash);
+  try {
+    const keyLookup = new Map<string, unknown>();
+    for (const existingKey of hash.keys()) {
+      const scalar = unwrapRubyScalar(existingKey);
+      const keyStr =
+        typeof existingKey === 'symbol'
+          ? Symbol.keyFor(existingKey)
+          : scalar !== undefined && scalar !== null
+            ? String(scalar)
+            : undefined;
+      if (keyStr && !isDangerousKey(keyStr) && !keyLookup.has(keyStr)) {
+        keyLookup.set(keyStr, existingKey);
+      }
+    }
+
+    for (const [k, rawVal] of Object.entries(record)) {
+      if (isDangerousKey(k)) continue;
+      const existingKey = keyLookup.get(k);
+      if (existingKey !== undefined) {
+        const existingVal = hash.get(existingKey);
+        if (syncRubyContainer(existingVal, rawVal, depth + 1, activeStack)) {
+          continue;
+        }
+        const { changed, value } = updateScalarSlot(existingVal, rawVal);
+        if (changed) {
+          hash.set(existingKey, value);
+        }
+      } else {
+        const newKey =
+          integerKeys && /^(0|[1-9]\d*)$/.test(k) ? new RubyInteger(Number.parseInt(k, 10)) : k;
+        const newVal =
+          typeof rawVal === 'number' && Number.isInteger(rawVal) && !Object.is(rawVal, -0)
+            ? new RubyInteger(rawVal)
+            : rawVal;
+        hash.set(newKey, newVal);
+      }
+    }
+  } finally {
+    activeStack.delete(hash);
   }
 }
 
@@ -496,26 +582,25 @@ export class RpgMakerRgssSaveCodec {
     if (meta.genericObjectTarget instanceof RubyHash) {
       syncRubyHashFromRecord(meta.genericObjectTarget, jsonData, false);
     } else if (meta.genericObjectTarget instanceof RubyObject) {
-      for (const [k, rawVal] of Object.entries(jsonData)) {
-        if (isDangerousKey(k)) continue;
-        const ivarKey = `@${k}`;
-        if (ivarKey in meta.genericObjectTarget) {
-          const { changed, value } = updateScalarSlot(meta.genericObjectTarget[ivarKey], rawVal);
-          if (changed) meta.genericObjectTarget[ivarKey] = value;
-        } else if (k in meta.genericObjectTarget) {
-          const { changed, value } = updateScalarSlot(meta.genericObjectTarget[k], rawVal);
-          if (changed) meta.genericObjectTarget[k] = value;
-        } else {
-          meta.genericObjectTarget[ivarKey] =
-            typeof rawVal === 'number' && Number.isInteger(rawVal) && !Object.is(rawVal, -0)
-              ? new RubyInteger(rawVal)
-              : rawVal;
+      syncRubyObjectFromRecord(meta.genericObjectTarget, jsonData);
+    } else if (meta.isGenericRoot && 'value' in jsonData) {
+      if (meta.streams.length === 1) {
+        if (!syncRubyContainer(meta.streams[0], jsonData.value)) {
+          const { changed, value } = updateScalarSlot(meta.streams[0], jsonData.value);
+          if (changed && !Array.isArray(meta.streams[0])) {
+            meta.streams[0] = value;
+          }
         }
-      }
-    } else if (meta.isGenericRoot && 'value' in jsonData && meta.streams.length === 1) {
-      const { changed, value } = updateScalarSlot(meta.streams[0], jsonData.value);
-      if (changed && !Array.isArray(meta.streams[0])) {
-        meta.streams[0] = value;
+      } else if (meta.streams.length > 1 && Array.isArray(jsonData.value)) {
+        const count = Math.min(meta.streams.length, jsonData.value.length);
+        for (let i = 0; i < count; i += 1) {
+          if (!syncRubyContainer(meta.streams[i], jsonData.value[i])) {
+            const { changed, value } = updateScalarSlot(meta.streams[i], jsonData.value[i]);
+            if (changed && !Array.isArray(meta.streams[i])) {
+              meta.streams[i] = value;
+            }
+          }
+        }
       }
     }
 

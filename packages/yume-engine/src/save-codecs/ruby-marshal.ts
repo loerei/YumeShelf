@@ -133,10 +133,12 @@ export class RubyRegexp {
   }
 }
 
-export class RubyHash extends Map<unknown, unknown> {
+export interface RubyHash {
   [RUBY_HASH_DEFAULT_SYMBOL]?: unknown;
   [RUBY_EXTENDS_SYMBOL]?: symbol[];
 }
+
+export class RubyHash extends Map<unknown, unknown> {}
 
 export class RubyRange {
   readonly begin: unknown;
@@ -161,15 +163,17 @@ export class RubyInteger {
 export class RubyFloat {
   readonly value: number;
   readonly raw?: string;
+  readonly rawBytes?: Uint8Array;
 
-  constructor(value: number, raw?: string) {
+  constructor(value: number, raw?: string, rawBytes?: Uint8Array) {
     this.value = value;
     this.raw = raw;
+    this.rawBytes = rawBytes;
   }
 }
 
 // Module-scoped metadata WeakMaps so Object.keys() stays clean
-const rawStringEncodingMeta = new WeakMap<Uint8Array, string | false>();
+const rawStringEncodingMeta = new WeakMap<Uint8Array, string | boolean>();
 const userdefObjects = new WeakSet<object>();
 const usermarshalObjects = new WeakSet<object>();
 const dataObjects = new WeakSet<object>();
@@ -512,7 +516,7 @@ function readAny(p: ReaderState): unknown {
         const bytes = readBytes(p, 'float');
         const raw = getUtf8LenientDecoder().decode(bytes);
         const num = parseRubyFloat(raw);
-        const result = p.options.numeric === 'wrap' ? new RubyFloat(num, raw) : num;
+        const result = p.options.numeric === 'wrap' ? new RubyFloat(num, raw, bytes) : num;
         p.objects.push(result);
         return result;
       }
@@ -721,7 +725,11 @@ function readAny(p: ReaderState): unknown {
             if (k === SYM_E) {
               if (origO instanceof Uint8Array) {
                 if (v === true && p.options.string !== 'binary') {
-                  o = getUtf8LenientDecoder().decode(origO);
+                  try {
+                    o = getUtf8FatalDecoder().decode(origO);
+                  } catch {
+                    rawStringEncodingMeta.set(origO, true);
+                  }
                 } else if (v === false) {
                   rawStringEncodingMeta.set(origO, false);
                 }
@@ -1012,8 +1020,12 @@ function wSymbol(d: WriterState, sym: symbol): void {
   wByteString(d, utf8Encoder.encode(key));
 }
 
-function wFloat(d: WriterState, val: number, raw?: string): void {
+function wFloat(d: WriterState, val: number, raw?: string, rawBytes?: Uint8Array): void {
   wByte(d, T_FLOAT);
+  if (rawBytes !== undefined) {
+    wByteString(d, rawBytes);
+    return;
+  }
   let str: string;
   if (raw !== undefined) {
     str = raw;
@@ -1221,7 +1233,7 @@ function wAny(d: WriterState, val: unknown): void {
     if (val instanceof RubyFloat) {
       d.objects.set(val, d.nextObjectId);
       d.nextObjectId += 1;
-      wFloat(d, val.value, val.raw);
+      wFloat(d, val.value, val.raw, val.rawBytes);
       return;
     }
 
@@ -1264,7 +1276,7 @@ function wAny(d: WriterState, val: unknown): void {
 
     if (val instanceof Uint8Array) {
       const encMeta = rawStringEncodingMeta.get(val);
-      if (encMeta === false) {
+      if (encMeta === false || encMeta === true) {
         wByte(d, T_IVAR);
         d.objects.set(val, d.nextObjectId);
         d.nextObjectId += 1;
@@ -1272,7 +1284,7 @@ function wAny(d: WriterState, val: unknown): void {
         wByteString(d, val);
         wLong(d, 1);
         wSymbol(d, SYM_E);
-        wByte(d, T_FALSE);
+        wByte(d, encMeta ? T_TRUE : T_FALSE);
       } else if (typeof encMeta === 'string') {
         wByte(d, T_IVAR);
         d.objects.set(val, d.nextObjectId);

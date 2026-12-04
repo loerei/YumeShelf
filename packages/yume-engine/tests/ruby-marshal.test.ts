@@ -458,5 +458,31 @@ describe('Hardened Ruby Marshal 4.8 Core', () => {
         (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
       );
     });
+
+    it('preserves T_HASH (0x7b), non-UTF-8 :E=>true binary payloads, and T_FLOAT trailing mantissa bytes byte-for-byte', () => {
+      // 1. Empty T_HASH with hash: 'wrap' must stay T_HASH (0x7b), not T_HASH_DEF (0x7d)
+      const emptyHash = Buffer.from([0x04, 0x08, 0x7b, 0x00]);
+      const decodedHash = loadRubyMarshal(emptyHash, { hash: 'wrap' });
+      assert.equal(Buffer.compare(dumpRubyMarshal(decodedHash), emptyHash), 0);
+
+      // 2. Binary zlib payload tagged with :E => true must not be corrupted with U+FFFD
+      const zlibWithUtf8Tag = Buffer.from([
+        0x04, 0x08,
+        0x49, 0x22, 0x09, 0x78, 0x9c, 0x03, 0x00,
+        0x06,
+        0x3a, 0x06, 0x45, 0x54,
+      ]);
+      const decodedBinary = loadRubyMarshal(zlibWithUtf8Tag);
+      assert.ok(decodedBinary instanceof Uint8Array);
+      assert.equal(Buffer.compare(dumpRubyMarshal(decodedBinary), zlibWithUtf8Tag), 0);
+
+      // 3. T_FLOAT with binary mantissa bytes after NUL must preserve rawBytes
+      const floatWithMantissa = Buffer.from([
+        0x04, 0x08,
+        0x66, 0x0b, 0x30, 0x2e, 0x38, 0x00, 0x9a, 0x99,
+      ]);
+      const decodedFloat = loadRubyMarshal(floatWithMantissa, { numeric: 'wrap' });
+      assert.equal(Buffer.compare(dumpRubyMarshal(decodedFloat), floatWithMantissa), 0);
+    });
   });
 });

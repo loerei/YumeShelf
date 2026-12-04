@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
   RgssArchiveReader,
+  RubyFloat,
+  RubyHash,
+  RubyInteger,
+  RubyObject,
   SaveCodecError,
+  YumeEngine,
+  dumpAllRubyMarshal,
+  dumpRubyMarshal,
+  loadRpgMakerRgssMetadata,
+  loadRpgMakerRgssMetadataWithSource,
   readArchiveEntry,
   readArchiveEntries,
 } from '../dist/index.js';
@@ -386,6 +395,223 @@ describe('RgssArchiveReader & RGSS Metadata Extractor (@yumeshelf/engine)', () =
         '/game/alpha.rgss3a',
         '/game/zeta.rgssad',
       ]);
+    });
+  });
+
+  describe('loadRpgMakerRgssMetadata & loadRpgMakerRgssMetadataWithSource', () => {
+    function makeRubySystem(
+      variables: Array<string | Uint8Array | null>,
+      switches: Array<string | Uint8Array | null>,
+      gameTitle: string | Uint8Array
+    ): Buffer {
+      const sys = new RubyObject(Symbol.for('RPG::System'));
+      sys['@variables'] = variables;
+      sys['@switches'] = switches;
+      sys['@game_title'] = gameTitle;
+      return Buffer.from(dumpRubyMarshal(sys));
+    }
+
+    function makeRubyBaseItems(
+      className: string,
+      entries: Array<{ id: unknown; name: string | Uint8Array; description?: string | Uint8Array; iconIndex?: number }>
+    ): Buffer {
+      const arr: Array<RubyObject | null> = [null];
+      for (const e of entries) {
+        const obj = new RubyObject(Symbol.for(className));
+        obj['@id'] = typeof e.id === 'number' ? new RubyInteger(e.id) : e.id;
+        obj['@name'] = e.name;
+        if (e.description !== undefined) {
+          obj['@description'] = e.description;
+        }
+        if (e.iconIndex !== undefined) {
+          obj['@icon_index'] = new RubyInteger(e.iconIndex);
+        }
+        arr.push(obj);
+      }
+      return Buffer.from(dumpRubyMarshal(arr));
+    }
+
+    it('loads System, Items, Weapons, Armors from Game.rgss3a in a single fs.open pass and plugs into extractSaveSchema', async () => {
+      const systemBuf = makeRubySystem([null, 'Gold Earned', 'Boss Flag'], [null, 'Quest Started'], 'RGSS3 Test');
+      const itemsBuf = makeRubyBaseItems('RPG::Item', [
+        { id: 1, name: 'Elixir', description: 'Restores all HP', iconIndex: 64 },
+      ]);
+      const weaponsBuf = makeRubyBaseItems('RPG::Weapon', [
+        { id: 2, name: 'Iron Sword', description: 'Basic blade', iconIndex: 112 },
+      ]);
+      const armorsBuf = makeRubyBaseItems('RPG::Armor', [
+        { id: 3, name: 'Leather Shield', description: 'Light shield', iconIndex: 128 },
+      ]);
+
+      const archiveBuf = buildRgssV3Archive([
+        { name: Buffer.concat([Buffer.from('Graphics/', 'ascii'), Buffer.from([0x82, 0xa0]), Buffer.from('.png', 'ascii')]), data: Buffer.from('img') },
+        { name: 'Data/System.rvdata2', data: systemBuf },
+        { name: 'Data/Items.rvdata2', data: itemsBuf },
+        { name: 'Data/Weapons.rvdata2', data: weaponsBuf },
+        { name: 'Data/Armors.rvdata2', data: armorsBuf },
+        { name: 'Audio/BGM/Theme.ogg', data: Buffer.alloc(1024, 0xaa) },
+      ]);
+
+      const mockFs = new MockFileSystemProvider();
+      mockFs.writeFile('/game/Game.rgss3a', archiveBuf);
+      const spy = createSpyFs(mockFs);
+
+      const withSource = await YumeEngine.loadRpgMakerRgssMetadataWithSource(
+        { exeDir: '/game', saveFileName: 'Save01.rvdata2' },
+        spy.fs
+      );
+
+      assert.equal(spy.openCount(), 1);
+      assert.equal(spy.closeCount(), 1);
+      assert.equal(withSource.sourcePath, '/game/Game.rgss3a');
+      assert.equal(typeof withSource.mtimeMs, 'number');
+      assert.equal(withSource.metadata.gameTitle, 'RGSS3 Test');
+      assert.deepEqual(withSource.metadata.variables, ['', 'Gold Earned', 'Boss Flag']);
+      assert.deepEqual(withSource.metadata.switches, ['', 'Quest Started']);
+      assert.deepEqual(withSource.metadata.items?.[1], {
+        name: 'Elixir',
+        description: 'Restores all HP',
+        iconIndex: 64,
+      });
+      assert.deepEqual(withSource.metadata.weapons?.[2], {
+        name: 'Iron Sword',
+        description: 'Basic blade',
+        iconIndex: 112,
+      });
+      assert.deepEqual(withSource.metadata.armors?.[3], {
+        name: 'Leather Shield',
+        description: 'Light shield',
+        iconIndex: 128,
+      });
+
+      // Plug into extractSaveSchema('rpg-maker-rgss', ...)
+      const sysObj = new RubyObject(Symbol.for('Game_System'));
+      const swObj = new RubyObject(Symbol.for('Game_Switches'));
+      swObj['@data'] = [null, true];
+      const varObj = new RubyObject(Symbol.for('Game_Variables'));
+      varObj['@data'] = [null, new RubyInteger(42), new RubyInteger(1)];
+      const partyObj = new RubyObject(Symbol.for('Game_Party'));
+      const itemsHash = new RubyHash();
+      itemsHash.set(new RubyInteger(1), new RubyInteger(5));
+      const weaponsHash = new RubyHash();
+      weaponsHash.set(new RubyInteger(2), new RubyInteger(1));
+      const armorsHash = new RubyHash();
+      armorsHash.set(new RubyInteger(3), new RubyInteger(2));
+      partyObj['@items'] = itemsHash;
+      partyObj['@weapons'] = weaponsHash;
+      partyObj['@armors'] = armorsHash;
+
+      const rawSave = Buffer.from(dumpAllRubyMarshal([{}, sysObj, swObj, varObj, partyObj]));
+      const decoded = await YumeEngine.decodeSaveFile('rpg-maker-rgss', rawSave, { fileName: 'Save01.rvdata2' });
+      const schema = YumeEngine.extractSaveSchema('rpg-maker-rgss', decoded, {
+        metadata: withSource.metadata,
+      });
+
+      const fieldLabel = (id: string) => schema.fields.find((f) => f.id === id)?.label;
+      assert.equal(fieldLabel('variables:1'), 'Gold Earned');
+      assert.equal(fieldLabel('switches:1'), 'Quest Started');
+      assert.equal(fieldLabel('items:1'), 'Elixir');
+      assert.equal(fieldLabel('weapons:2'), 'Iron Sword');
+      assert.equal(fieldLabel('armors:3'), 'Leather Shield');
+    });
+
+    it('decodes Ruby 1.8 raw Uint8Array Shift_JIS and UTF-8 strings from .rxdata/.rvdata fixtures', async () => {
+      const sjisPotion = new Uint8Array([0x83, 0x7c, 0x81, 0x5b, 0x83, 0x56, 0x83, 0x87, 0x83, 0x93]); // ポーション
+      const sjisA = new Uint8Array([0x82, 0xa0]); // あ
+      const utf8Title = new TextEncoder().encode('夢の棚');
+
+      const systemBuf = makeRubySystem([null, sjisA], [null, 'Switch1'], utf8Title);
+      const itemsBuf = makeRubyBaseItems('RPG::Item', [{ id: 1, name: sjisPotion, iconIndex: 1 }]);
+      const archiveBuf = buildRgssV1Archive([
+        { name: 'Data/System.rxdata', data: systemBuf },
+        { name: 'Data/Items.rxdata', data: itemsBuf },
+      ]);
+
+      const mockFs = new MockFileSystemProvider();
+      mockFs.writeFile('/xp/Game.rgssad', archiveBuf);
+
+      const meta = await loadRpgMakerRgssMetadata(
+        { exeDir: '/xp', saveFileName: 'Save1.rxdata' },
+        mockFs
+      );
+
+      assert.equal(meta.gameTitle, '夢の棚');
+      assert.deepEqual(meta.variables, ['', 'あ']);
+      assert.deepEqual(meta.switches, ['', 'Switch1']);
+      assert.deepEqual(meta.items?.[1], { name: 'ポーション', iconIndex: 1 });
+    });
+
+    it('prioritizes loose Data/ and data/ directories over archive fallback on case-sensitive FS', async () => {
+      const archiveSystem = makeRubySystem([null, 'FromArchive'], [], 'ArchiveTitle');
+      const archiveBuf = buildRgssV3Archive([{ name: 'Data/System.rvdata2', data: archiveSystem }]);
+
+      // (a) /game/Data/System.rvdata2 (no /game/data)
+      const fsCapital = new MockFileSystemProvider({ caseSensitive: true });
+      fsCapital.writeFile('/game/Game.rgss3a', archiveBuf);
+      fsCapital.writeFile(
+        '/game/Data/System.rvdata2',
+        makeRubySystem([null, 'FromCapitalData'], [], 'CapitalTitle')
+      );
+      const resA = await loadRpgMakerRgssMetadataWithSource({ exeDir: '/game' }, fsCapital);
+      assert.equal(resA.sourcePath, '/game/Data/System.rvdata2');
+      assert.equal(resA.metadata.gameTitle, 'CapitalTitle');
+      assert.deepEqual(resA.metadata.variables, ['', 'FromCapitalData']);
+
+      // (b) /game/data/System.rvdata2 (no /game/Data)
+      const fsLower = new MockFileSystemProvider({ caseSensitive: true });
+      fsLower.writeFile('/game/Game.rgss3a', archiveBuf);
+      fsLower.writeFile(
+        '/game/data/System.rvdata2',
+        makeRubySystem([null, 'FromLowerData'], [], 'LowerTitle')
+      );
+      const resB = await loadRpgMakerRgssMetadataWithSource({ exeDir: '/game' }, fsLower);
+      assert.equal(resB.sourcePath, '/game/data/System.rvdata2');
+      assert.equal(resB.metadata.gameTitle, 'LowerTitle');
+      assert.deepEqual(resB.metadata.variables, ['', 'FromLowerData']);
+    });
+
+    it('skips adversarial __proto__ and constructor @id entries without polluting Object.prototype', async () => {
+      const itemsBuf = makeRubyBaseItems('RPG::Item', [
+        { id: '__proto__', name: 'PollutedProto' },
+        { id: 'constructor', name: 'PollutedCtor' },
+        { id: -5, name: 'NegativeId' },
+        { id: new RubyFloat(1.5), name: 'FloatId' },
+        { id: 1, name: 'Valid Herb', iconIndex: 32 },
+      ]);
+
+      const mockFs = new MockFileSystemProvider();
+      mockFs.writeFile('/game/Data/Items.rvdata2', itemsBuf);
+
+      const meta = await loadRpgMakerRgssMetadata({ exeDir: '/game' }, mockFs);
+      assert.equal(({} as Record<string, unknown>).name, undefined);
+      assert.equal(Object.hasOwn(meta.items ?? {}, '__proto__'), false);
+      assert.equal(Object.hasOwn(meta.items ?? {}, 'constructor'), false);
+      assert.deepEqual(meta.items?.[1], { name: 'Valid Herb', iconIndex: 32 });
+      assert.equal(Object.keys(meta.items ?? {}).length, 1);
+    });
+
+    it('degrades gracefully on short-read/corrupt archive entries without throwing', async () => {
+      const systemBuf = makeRubySystem([null, 'Var1'], [], 'SafeTitle');
+      const archiveBuf = buildRgssV1Archive([{ name: 'Data/System.rxdata', data: systemBuf }]);
+
+      const mockFs = new MockFileSystemProvider();
+      mockFs.writeFile('/game/Game.rgssad', archiveBuf);
+      const shortSpy = createSpyFs(mockFs, { truncateReadsTo: 10 });
+      const warnings: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+
+      const res = await YumeEngine.loadRpgMakerRgssMetadata(
+        { exeDir: '/game', saveFileName: 'Save1.rxdata' },
+        shortSpy.fs,
+        {
+          logger: {
+            warn: (msg, ctx) => warnings.push({ msg, ctx }),
+          },
+        }
+      );
+
+      assert.deepEqual(res, {});
+      assert.equal(shortSpy.closeCount(), 1);
+      assert.ok(warnings.length >= 1);
     });
   });
 });

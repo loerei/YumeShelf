@@ -177,9 +177,19 @@ export interface CodecProgressUpdate {
   iterations?: number;
 }
 
+export interface SaveMetadataItemDto {
+  name?: string;
+  description?: string;
+  iconIndex?: number;
+}
+
 export interface SaveMetadataDto {
   variables?: Array<string | null> | Record<string | number, string | null>;
   switches?: Array<string | null> | Record<string | number, string | null>;
+  items?: Record<string | number, SaveMetadataItemDto | string | null>;
+  weapons?: Record<string | number, SaveMetadataItemDto | string | null>;
+  armors?: Record<string | number, SaveMetadataItemDto | string | null>;
+  gameTitle?: string;
   [key: string]: unknown;
 }
 

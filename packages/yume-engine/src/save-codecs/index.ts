@@ -77,6 +77,13 @@ export {
   readArchiveEntries,
   type RgssArchiveOptions,
 } from './rgss-archive.js';
+export {
+  loadRpgMakerRgssMetadata,
+  loadRpgMakerRgssMetadataWithSource,
+  type RpgMakerRgssMetadataPaths,
+  type RpgMakerRgssMetadataOptions,
+  type RpgMakerRgssMetadataWithSource,
+} from './rpg-maker-rgss-metadata.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(

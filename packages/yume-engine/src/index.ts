@@ -64,6 +64,11 @@ import {
   normalizeSaveStrategy,
   extractUnityEs3PasswordCandidates,
   type ExtractEs3PasswordOptions,
+  loadRpgMakerRgssMetadata,
+  loadRpgMakerRgssMetadataWithSource,
+  type RpgMakerRgssMetadataPaths,
+  type RpgMakerRgssMetadataOptions,
+  type RpgMakerRgssMetadataWithSource,
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
@@ -389,6 +394,22 @@ export class YumeEngine {
     options?: ExtractEs3PasswordOptions
   ): Promise<string[]> {
     return extractUnityEs3PasswordCandidates(exePath, fs, options);
+  }
+
+  static async loadRpgMakerRgssMetadata(
+    paths: RpgMakerRgssMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerRgssMetadataOptions
+  ): Promise<SaveMetadataDto> {
+    return loadRpgMakerRgssMetadata(paths, fs, options);
+  }
+
+  static async loadRpgMakerRgssMetadataWithSource(
+    paths: RpgMakerRgssMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerRgssMetadataOptions
+  ): Promise<RpgMakerRgssMetadataWithSource> {
+    return loadRpgMakerRgssMetadataWithSource(paths, fs, options);
   }
 
   static readonly STRATEGY_CANONICAL_MAP = STRATEGY_CANONICAL_MAP;

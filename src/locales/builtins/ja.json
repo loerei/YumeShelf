@@ -440,6 +440,8 @@
     "about_credit_die_desc": "バイナリ解析ヒューリスティクス、PE 構造解析、ゲームエンジンシグネチャ。",
     "about_credit_xunity_desc": "Unity リアルタイム翻訳アーキテクチャおよびプラグインフックモデル。",
     "about_credit_bepinex_desc": "Unity および .NET Mod 開発・ランタイムインジェクションフレームワーク。",
+    "about_credit_marshal_desc": "Ruby Marshal 4.8 シリアライズおよびバイナリパーサーの参照実装。",
+    "about_credit_rpgmad_desc": "RGSSAD・RGSS2A・RGSS3A 暗号化アーカイブ形式の仕様リファレンス。",
     "about_license_text": "ユメシェルフは MIT ライセンスに基づくオープンソースソフトウェアです。",
     "settings_tab_general": "一般",
     "settings_tab_library": "ライブラリとカテゴリ",

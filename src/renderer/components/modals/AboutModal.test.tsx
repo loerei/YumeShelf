@@ -2,6 +2,10 @@ import React, { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ElectronAPI } from '../../../shared/types/ipc';
+import * as localeStringsModule from '../../i18n/locale-strings';
+import enLocale from '../../../locales/builtins/en.json';
+import jaLocale from '../../../locales/builtins/ja.json';
+import zhLocale from '../../../locales/builtins/zh.json';
 import { AboutModal } from './AboutModal';
 
 function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
@@ -20,6 +24,7 @@ describe('AboutModal', () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it('renders application metadata, version from prop or IPC, and binds canonical CSS selectors', async () => {
@@ -154,5 +159,41 @@ describe('AboutModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Fallback Target' }));
+  });
+
+  it('renders @hyrious/marshal and rpgm-archive-decrypter credit cards with external links and localized descriptions across en, ja, and zh', () => {
+    const electronAPI = createMockElectronAPI();
+    const locales = [
+      { code: 'en', data: enLocale },
+      { code: 'ja', data: jaLocale },
+      { code: 'zh', data: zhLocale },
+    ] as const;
+
+    for (const { data } of locales) {
+      vi.spyOn(localeStringsModule, 'useLocaleStrings').mockReturnValue(data.strings as any);
+      render(<AboutModal isOpen={true} onClose={vi.fn()} electronAPI={electronAPI} version="2.4.1" />);
+
+      expect(screen.getByRole('link', { name: 'Detect-It-Easy / XPEViewer' })).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'XUnity.AutoTranslator' })).toBeTruthy();
+      expect(screen.getByRole('link', { name: 'BepInEx' })).toBeTruthy();
+
+      const marshalLink = screen.getByRole('link', { name: '@hyrious/marshal' }) as HTMLAnchorElement;
+      const rpgmadLink = screen.getByRole('link', { name: 'rpgm-archive-decrypter' }) as HTMLAnchorElement;
+      expect(marshalLink.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(rpgmadLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+      expect(screen.getByText(data.strings.about_credit_marshal_desc)).toBeTruthy();
+      expect(screen.getByText(data.strings.about_credit_rpgmad_desc)).toBeTruthy();
+
+      fireEvent.click(marshalLink);
+      expect(electronAPI.openExternalUrl).toHaveBeenCalledWith('https://github.com/hyrious/marshal');
+      fireEvent.click(rpgmadLink);
+      expect(electronAPI.openExternalUrl).toHaveBeenCalledWith(
+        'https://github.com/RPG-Maker-Translation-Tools/rpgm-archive-decrypter'
+      );
+
+      cleanup();
+      vi.restoreAllMocks();
+    }
   });
 });

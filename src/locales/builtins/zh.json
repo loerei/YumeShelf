@@ -441,6 +441,8 @@
     "about_credit_die_desc": "二进制启发式分析、PE 结构检测与游戏引擎特征码。",
     "about_credit_xunity_desc": "Unity 运行时动态翻译架构与插件 Hook 模型。",
     "about_credit_bepinex_desc": "Unity 与 .NET 模组开发及运行时注入框架。",
+    "about_credit_marshal_desc": "Ruby Marshal 4.8 序列化与二进制解析参考实现。",
+    "about_credit_rpgmad_desc": "RGSSAD、RGSS2A 与 RGSS3A 加密归档格式规范参考。",
     "about_license_text": "梦之架是遵循 MIT 协议的自由及开源软件。",
     "settings_tab_general": "常规",
     "settings_tab_library": "游戏库与分类",

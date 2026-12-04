@@ -35,6 +35,18 @@ const CREDITS: CreditItem[] = [
     url: 'https://github.com/BepInEx/BepInEx',
     description: 'Unity and .NET modding and runtime injection framework.',
   },
+  {
+    title: '@hyrious/marshal',
+    author: 'by hyrious (MIT)',
+    url: 'https://github.com/hyrious/marshal',
+    description: 'Ruby Marshal 4.8 serialization and binary parser reference.',
+  },
+  {
+    title: 'rpgm-archive-decrypter',
+    author: 'by savannstm',
+    url: 'https://github.com/RPG-Maker-Translation-Tools/rpgm-archive-decrypter',
+    description: 'RGSSAD, RGSS2A, and RGSS3A encrypted archive format specification.',
+  },
 ];
 
 export const AboutContent: React.FC<AboutContentProps> = ({
@@ -55,6 +67,14 @@ export const AboutContent: React.FC<AboutContentProps> = ({
     {
       ...CREDITS[2],
       description: strings.about_credit_bepinex_desc || CREDITS[2].description,
+    },
+    {
+      ...CREDITS[3],
+      description: strings.about_credit_marshal_desc || CREDITS[3].description,
+    },
+    {
+      ...CREDITS[4],
+      description: strings.about_credit_rpgmad_desc || CREDITS[4].description,
     },
   ];
 

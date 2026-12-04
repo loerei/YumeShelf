@@ -50,6 +50,24 @@ export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
 export * from './unity-es3.js';
 export * from './es3-key-extractor.js';
+export {
+  loadRubyMarshal,
+  loadAllRubyMarshal,
+  dumpRubyMarshal,
+  dumpAllRubyMarshal,
+  RubyObject,
+  RubyStruct,
+  RubyClass,
+  RubyModule,
+  RubyRegexp,
+  RubyHash,
+  RubyRange,
+  RubyInteger,
+  RubyFloat,
+  RUBY_EXTENDS_SYMBOL,
+  RUBY_HASH_DEFAULT_SYMBOL,
+  type RubyMarshalOptions,
+} from './ruby-marshal.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(

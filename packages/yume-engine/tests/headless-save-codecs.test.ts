@@ -1864,6 +1864,9 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
       assert.equal(YumeEngine.isSupportedSaveFile('savedata.json'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('save.sol'), true);
       assert.equal(YumeEngine.isSupportedSaveFile('save.es3'), true);
+      assert.equal(YumeEngine.isSupportedSaveFile('Save01.rxdata'), true);
+      assert.equal(YumeEngine.isSupportedSaveFile('Save01.rvdata'), true);
+      assert.equal(YumeEngine.isSupportedSaveFile('Save01.rvdata2'), true);
 
       assert.equal(YumeEngine.isSupportedSaveFile('save.txt'), false);
       assert.equal(YumeEngine.isSupportedSaveFile('save.dat'), false);
@@ -1872,7 +1875,20 @@ print("SHEEP_PYTHON_UNPICKLE_OK")
 
     it('listSupportedSaveExtensions returns sorted canonical extension list', () => {
       const extensions = YumeEngine.listSupportedSaveExtensions();
-      assert.deepEqual(extensions, ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol']);
+      assert.deepEqual(extensions, [
+        '.bin',
+        '.es3',
+        '.json',
+        '.rmmzsave',
+        '.rpgsave',
+        '.rvdata',
+        '.rvdata2',
+        '.rxdata',
+        '.sav',
+        '.save',
+        '.sgs',
+        '.sol',
+      ]);
     });
 
     it('isCandidateSaveFile recognizes extensionless Unity ES3 files and rejects non-saves', () => {

@@ -17,6 +17,7 @@ import { resilientRename, sweepOrphanedSaveTmpFiles } from './fs-utils';
 // Import all format strategies
 import rpgMakerMz from './formats/rpg-maker-mz';
 import rpgMakerMv from './formats/rpg-maker-mv';
+import rpgMakerRgss from './formats/rpg-maker-rgss';
 import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
 import unityEs3 from './formats/unity-es3';
@@ -61,7 +62,7 @@ export interface SaveFormatStrategy {
   match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean;
   decode(rawData: Buffer, paths?: any, fileName?: string): Promise<any>;
   encode(jsonData: any, paths?: any, fileName?: string): Promise<Buffer>;
-  metadata?(jsonData: any, paths?: any, fileName?: string): Promise<any>;
+  metadata?(jsonData: any, paths?: any, fileName?: string, options?: LoadSaveOptions): Promise<any>;
 }
 
 export interface GamePaths {
@@ -108,6 +109,7 @@ export class SaveDataEngine {
     this.formats = customFormats || [
       rpgMakerMz,
       rpgMakerMv,
+      rpgMakerRgss,
       rpgWolfSav,
       unityMonoBin,
       unityEs3,
@@ -372,7 +374,11 @@ export class SaveDataEngine {
 
       const metadata =
         typeof format.metadata === 'function'
-          ? await format.metadata(decodedData, paths, fileName)
+          ? await format.metadata(decodedData, paths, fileName, {
+              ...decodeContext,
+              langDataDir: decodeContext.langDataDir ?? undefined,
+              fsPromises: fsImpl,
+            })
           : await this.config.loadMetadata(paths.dataDir, paths.langDataDir);
 
       const detected = YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);

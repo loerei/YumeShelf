@@ -2,10 +2,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as crypto from 'node:crypto';
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
-import { YumeEngine } from '@yumeshelf/engine';
+import {
+  RubyHash,
+  RubyInteger,
+  RubyObject,
+  YumeEngine,
+  dumpAllRubyMarshal,
+  loadRubyMarshal,
+} from '@yumeshelf/engine';
 import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
 import flashSolFormat from './formats/flash-sol';
-import { createSaveEditorService } from './index';
+import rpgMakerRgssFormat from './formats/rpg-maker-rgss';
+import { createSaveEditorService, resolveCandidateDataDir } from './index';
 
 vi.mock('electron', () => ({
   app: {
@@ -24,6 +32,7 @@ interface VirtualEntry {
   content?: Buffer;
   mode?: number;
   target?: string;
+  mtimeMs?: number;
 }
 
 function createVirtualFs(initialFiles: Record<string, Buffer | string | VirtualEntry> = {}) {
@@ -66,7 +75,7 @@ function createVirtualFs(initialFiles: Record<string, Buffer | string | VirtualE
       isDirectory: () => target.type === 'dir',
       size: target.content ? target.content.length : 0,
       mode: target.mode ?? 0o644,
-      mtimeMs: 1_700_000_000_000,
+      mtimeMs: target.mtimeMs ?? 1_700_000_000_000,
     };
   });
 
@@ -977,6 +986,406 @@ describe('SaveDataEngine', () => {
 
       const reloadedRenamed = await engine.loadSave('g1', 'GameSaveSlot_1', { password });
       expect(reloadedRenamed.data['3200030'].value).toBe(500);
+    });
+  });
+
+  describe('RPG Maker RGSS (.rxdata / .rvdata2) integration & metadata caching', () => {
+    function buildRgssV3Archive(entries: Array<{ name: string; data: Buffer }>): Buffer {
+      const advanceKey = (k: number) => (Math.imul(k, 7) + 3) >>> 0;
+      const seed = 0x12345678 >>> 0;
+      const tableKey = (Math.imul(seed, 9) + 3) >>> 0;
+
+      const header = Buffer.alloc(12);
+      Buffer.from([0x52, 0x47, 0x53, 0x53, 0x41, 0x44, 0x00, 0x03]).copy(header, 0);
+      header.writeUInt32LE(seed, 8);
+
+      const encodedNames = entries.map((e) => Buffer.from(e.name, 'utf8'));
+      let tableSize = 12 + 4;
+      for (const nameBuf of encodedNames) {
+        tableSize += 16 + nameBuf.length;
+      }
+
+      let currentDataOffset = tableSize;
+      const tableChunks: Buffer[] = [header];
+      const dataChunks: Buffer[] = [];
+
+      for (let idx = 0; idx < entries.length; idx += 1) {
+        const entry = entries[idx]!;
+        const nameBuf = encodedNames[idx]!;
+        const startKey = (0x01020304 + idx * 0x1111) >>> 0;
+
+        const meta = Buffer.alloc(16);
+        meta.writeUInt32LE((currentDataOffset ^ tableKey) >>> 0, 0);
+        meta.writeUInt32LE((entry.data.length ^ tableKey) >>> 0, 4);
+        meta.writeUInt32LE((startKey ^ tableKey) >>> 0, 8);
+        meta.writeUInt32LE((nameBuf.length ^ tableKey) >>> 0, 12);
+        tableChunks.push(meta);
+
+        const encName = Buffer.alloc(nameBuf.length);
+        for (let i = 0; i < nameBuf.length; i += 1) {
+          encName[i] = nameBuf[i]! ^ ((tableKey >>> ((i % 4) * 8)) & 0xff);
+        }
+        tableChunks.push(encName);
+
+        const encData = Buffer.alloc(entry.data.length);
+        let dataKey = startKey >>> 0;
+        for (let i = 0; i < entry.data.length; i += 1) {
+          const shift = (i & 3) * 8;
+          encData[i] = entry.data[i]! ^ ((dataKey >>> shift) & 0xff);
+          if ((i & 3) === 3) {
+            dataKey = advanceKey(dataKey);
+          }
+        }
+        dataChunks.push(encData);
+        currentDataOffset += entry.data.length;
+      }
+
+      const term = Buffer.alloc(4);
+      term.writeUInt32LE((0 ^ tableKey) >>> 0, 0);
+      tableChunks.push(term);
+
+      return Buffer.concat([...tableChunks, ...dataChunks]);
+    }
+
+    function buildRgssSystemBinary(opts: {
+      title: string;
+      var1: string;
+      sw1: string;
+    }): Buffer {
+      const sys = new RubyObject(Symbol.for('RPG::System'));
+      sys['@game_title'] = opts.title;
+      sys['@variables'] = [null, opts.var1, 'Kills'];
+      sys['@switches'] = [null, opts.sw1, 'BossDefeated'];
+      return Buffer.from(dumpAllRubyMarshal([sys]));
+    }
+
+    function buildRgssDbArray(className: string, names: Array<string | null>): Buffer {
+      const arr: Array<RubyObject | null> = names.map((name, idx) => {
+        if (name === null) return null;
+        const obj = new RubyObject(Symbol.for(className));
+        obj['@id'] = new RubyInteger(idx);
+        obj['@name'] = name;
+        return obj;
+      });
+      return Buffer.from(dumpAllRubyMarshal([arr]));
+    }
+
+    function buildRgssSaveBinary(): Buffer {
+      const sys = new RubyObject(Symbol.for('Game_System'));
+      sys['@save_count'] = new RubyInteger(3);
+
+      const switches = new RubyObject(Symbol.for('Game_Switches'));
+      switches['@data'] = [null, false, true];
+
+      const variables = new RubyObject(Symbol.for('Game_Variables'));
+      variables['@data'] = [null, new RubyInteger(10), new RubyInteger(20)];
+
+      const selfSwitches = new RubyObject(Symbol.for('Game_SelfSwitches'));
+      selfSwitches['@data'] = new RubyHash();
+
+      const party = new RubyObject(Symbol.for('Game_Party'));
+      party['@gold'] = new RubyInteger(500);
+      party['@steps'] = new RubyInteger(42);
+      const items = new RubyHash();
+      items.set(new RubyInteger(1), new RubyInteger(5));
+      party['@items'] = items;
+      party['@weapons'] = new RubyHash();
+      party['@armors'] = new RubyHash();
+
+      const actors = new RubyObject(Symbol.for('Game_Actors'));
+      // T_USERDEF ("Table") payload: 0x04 0x08 'u' ':' (5+5) "Table" (4+4) 0x01 0x02 0x03 0x04
+      const userDefBuf = Buffer.from([
+        0x04, 0x08, 0x75, 0x3a, 0x0a, 0x54, 0x61, 0x62, 0x6c, 0x65, 0x09, 0x01, 0x02, 0x03, 0x04,
+      ]);
+      actors['@table'] = loadRubyMarshal(userDefBuf);
+
+      return Buffer.from(dumpAllRubyMarshal([sys, switches, variables, selfSwitches, party, actors]));
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('lists, loads with Game.rgss3a metadata (bypassing MV/MZ JSON loader), and performs surgical + full-object writes', async () => {
+      const saveDir = path.resolve('/game/save');
+      const exeDir = path.resolve('/game');
+      const xpExeDir = path.resolve('/game-xp');
+      const xpSaveDir = path.join(xpExeDir, 'Save');
+      const archiveBuf = buildRgssV3Archive([
+        {
+          name: 'Data/System.rvdata2',
+          data: buildRgssSystemBinary({ title: 'Yume RGSS', var1: 'HeroHP', sw1: 'IntroDone' }),
+        },
+        { name: 'Data/Items.rvdata2', data: buildRgssDbArray('RPG::Item', [null, 'Potion']) },
+        { name: 'Data/Weapons.rvdata2', data: buildRgssDbArray('RPG::Weapon', [null, 'Iron Sword']) },
+        { name: 'Data/Armors.rvdata2', data: buildRgssDbArray('RPG::Armor', [null, 'Leather Cap']) },
+      ]);
+
+      const vfs = createVirtualFs({
+        [path.join(saveDir, 'Save01.rvdata2')]: buildRgssSaveBinary(),
+        [path.join(exeDir, 'Game.rgss3a')]: archiveBuf,
+        [path.join(xpSaveDir, 'Save02.rxdata')]: buildRgssSaveBinary(),
+        [path.join(xpExeDir, 'Data', 'System.rxdata')]: buildRgssSystemBinary({
+          title: 'Yume XP',
+          var1: 'XpGold',
+          sw1: 'XpStart',
+        }),
+      });
+
+      const loadMetadataSpy = vi.fn(async () => ({ variables: [], switches: [] }));
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async (key: string) =>
+            key === 'g-xp'
+              ? {
+                  exeDir: xpExeDir,
+                  saveDir: xpSaveDir,
+                  dataDir: path.join(xpExeDir, 'Data'),
+                  langDataDir: null,
+                  engine: 'rpg-maker',
+                }
+              : {
+                  exeDir,
+                  saveDir,
+                  dataDir: path.join(exeDir, 'Data'),
+                  langDataDir: null,
+                  engine: 'rpg-maker',
+                },
+          loadMetadata: loadMetadataSpy,
+        })
+      );
+
+      const files = await engine.listSaveFiles('g1');
+      expect(files).toEqual(['Save01.rvdata2']);
+
+      const loaded = await engine.loadSave('g1', 'Save01.rvdata2');
+      expect(loadMetadataSpy).not.toHaveBeenCalled();
+      expect(loaded.strategy).toBe('rpg-maker-rgss');
+      expect(loaded.metadata.gameTitle).toBe('Yume RGSS');
+      expect(loaded.metadata.variables).toContain('HeroHP');
+      expect(loaded.metadata.switches).toContain('IntroDone');
+      expect(loaded.metadata.items).toEqual({ 1: { name: 'Potion' } });
+      expect(loaded.metadata.weapons).toEqual({ 1: { name: 'Iron Sword' } });
+      expect(loaded.metadata.armors).toEqual({ 1: { name: 'Leather Cap' } });
+
+      // Surgical writeSave preserves .yumeshelf-backups and untouched Game_Actors T_USERDEF payload
+      const surgicalRes = await engine.writeSave(
+        'g1',
+        'Save01.rvdata2',
+        { 'variables:1': 99, 'switches:1': true, 'party:gold': 777 },
+        { isUpdates: true }
+      );
+      expect(surgicalRes).toEqual({ ok: true });
+      expect(vfs.entries.has(path.join(saveDir, '.yumeshelf-backups', 'Save01.rvdata2.bak'))).toBe(true);
+
+      const afterSurgical = await engine.loadSave('g1', 'Save01.rvdata2');
+      const rgssMetaSym = Symbol.for('yumeshelf.rpgMakerRgssWireMeta');
+      const wireMeta = afterSurgical.data[rgssMetaSym];
+      expect(wireMeta).toBeDefined();
+      expect(afterSurgical.data.variables['1']).toBe(99);
+      expect(afterSurgical.data.switches['1']).toBe(true);
+      expect(afterSurgical.data.party.gold).toBe(777);
+      const actorsStream = wireMeta.streams[5] as RubyObject;
+      expect(actorsStream['@table']).toBeDefined();
+      expect((actorsStream['@table'] as any).data).toEqual(new Uint8Array([1, 2, 3, 4]));
+
+      // Full-object writeSave preserves RGSS_WIRE_META across sanitizeSaveData()
+      const fullObj = afterSurgical.data;
+      fullObj.variables['1'] = 123;
+      const fullRes = await engine.writeSave('g1', 'Save01.rvdata2', fullObj, { isUpdates: false });
+      expect(fullRes).toEqual({ ok: true });
+
+      const afterFull = await engine.loadSave('g1', 'Save01.rvdata2');
+      expect(afterFull.data[rgssMetaSym]).toBeDefined();
+      expect(afterFull.data.variables['1']).toBe(123);
+
+      // .rxdata lifecycle
+      const loadedXp = await engine.loadSave('g-xp', 'Save02.rxdata');
+      expect(loadedXp.metadata.gameTitle).toBe('Yume XP');
+      expect(loadedXp.metadata.variables).toContain('XpGold');
+    });
+
+    it('enforces bounded WeakMap LRU caching, mtimeMs invalidation, and { fs } / { fsPromises } bucket sharing', async () => {
+      const vfsFiles: Record<string, Buffer | VirtualEntry> = {};
+      for (let i = 0; i <= 16; i += 1) {
+        const exeDir = path.resolve(`/cache-game-${i}`);
+        vfsFiles[path.join(exeDir, 'Data', 'System.rvdata2')] = {
+          type: 'file',
+          content: buildRgssSystemBinary({
+            title: `Game ${i}`,
+            var1: `Var_${i}`,
+            sw1: `Sw_${i}`,
+          }),
+          mtimeMs: 1_700_000_000_000 + i,
+        };
+        vfsFiles[path.join(exeDir, 'Save', 'Save01.rvdata2')] = buildRgssSaveBinary();
+      }
+      const vfs = createVirtualFs(vfsFiles);
+
+      const loadSpy = vi.spyOn(YumeEngine, 'loadRpgMakerRgssMetadataWithSource');
+
+      const game0Paths = {
+        exeDir: path.resolve('/cache-game-0'),
+        dataDir: path.resolve('/cache-game-0/Data'),
+        saveDir: path.resolve('/cache-game-0/Save'),
+        langDataDir: null,
+      };
+
+      // (a) Cache reuse across repeated calls and case-variant extensions
+      const m0a = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
+        fsPromises: vfs.customFs.promises,
+      });
+      const m0b = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.RVDATA2', {
+        fsPromises: vfs.customFs.promises,
+      });
+      expect(m0a.gameTitle).toBe('Game 0');
+      expect(m0b.gameTitle).toBe('Game 0');
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // (d) { fs: vfs.customFs } shares the same WeakMap cache bucket as { fsPromises: vfs.customFs.promises }
+      const m0c = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
+        fs: vfs.customFs,
+      });
+      expect(m0c.gameTitle).toBe('Game 0');
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      // (b) Invalidation when mtimeMs changes
+      const sys0Path = path.resolve('/cache-game-0/Data/System.rvdata2');
+      vfs.entries.set(sys0Path, {
+        type: 'file',
+        content: buildRgssSystemBinary({
+          title: 'Game 0 Updated',
+          var1: 'Var_0_Updated',
+          sw1: 'Sw_0_Updated',
+        }),
+        mtimeMs: 1_700_000_999_999,
+      });
+      const m0Updated = await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
+        fsPromises: vfs.customFs.promises,
+      });
+      expect(m0Updated.gameTitle).toBe('Game 0 Updated');
+      expect(m0Updated.variables).toContain('Var_0_Updated');
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+
+      // (c) Bounded LRU recency-refresh & eviction (capacity = 16)
+      loadSpy.mockClear();
+      for (let i = 1; i <= 15; i += 1) {
+        const p = {
+          exeDir: path.resolve(`/cache-game-${i}`),
+          dataDir: path.resolve(`/cache-game-${i}/Data`),
+          saveDir: path.resolve(`/cache-game-${i}/Save`),
+          langDataDir: null,
+        };
+        await rpgMakerRgssFormat.metadata({}, p, 'Save01.rvdata2', {
+          fsPromises: vfs.customFs.promises,
+        });
+      }
+      expect(loadSpy).toHaveBeenCalledTimes(15);
+
+      // Re-read 0 -> cache hit, refreshes 0's recency so 1 becomes oldest
+      await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
+        fsPromises: vfs.customFs.promises,
+      });
+      expect(loadSpy).toHaveBeenCalledTimes(15);
+
+      // Insert 16 -> evicts 1
+      await rpgMakerRgssFormat.metadata(
+        {},
+        {
+          exeDir: path.resolve('/cache-game-16'),
+          dataDir: path.resolve('/cache-game-16/Data'),
+          saveDir: path.resolve('/cache-game-16/Save'),
+          langDataDir: null,
+        },
+        'Save01.rvdata2',
+        { fsPromises: vfs.customFs.promises }
+      );
+      expect(loadSpy).toHaveBeenCalledTimes(16);
+
+      // 0 is still a cache hit
+      await rpgMakerRgssFormat.metadata({}, game0Paths, 'Save01.rvdata2', {
+        fsPromises: vfs.customFs.promises,
+      });
+      expect(loadSpy).toHaveBeenCalledTimes(16);
+
+      // 1 was evicted, so reading 1 triggers a reload
+      await rpgMakerRgssFormat.metadata(
+        {},
+        {
+          exeDir: path.resolve('/cache-game-1'),
+          dataDir: path.resolve('/cache-game-1/Data'),
+          saveDir: path.resolve('/cache-game-1/Save'),
+          langDataDir: null,
+        },
+        'Save01.rvdata2',
+        { fsPromises: vfs.customFs.promises }
+      );
+      expect(loadSpy).toHaveBeenCalledTimes(17);
+    });
+
+    it('resolves capital Data/ for RGSS and preserves www/data for MV/MZ via resolveCandidateDataDir & createSaveEditorService', async () => {
+      const rgssExeDir = path.resolve('/rgss-game');
+      const rgssSaveDir = path.join(rgssExeDir, 'Save');
+      const mvExeDir = path.resolve('/mv-game');
+      const mvSaveDir = path.join(mvExeDir, 'www', 'save');
+
+      const vfs = createVirtualFs({
+        [path.join(rgssExeDir, 'Data', 'System.rvdata2')]: buildRgssSystemBinary({
+          title: 'Service RGSS',
+          var1: 'QuestStep',
+          sw1: 'HasKey',
+        }),
+        [path.join(rgssExeDir, 'Data', 'Items.rvdata2')]: buildRgssDbArray('RPG::Item', [
+          null,
+          'Magic Herb',
+        ]),
+        [path.join(rgssSaveDir, 'Save01.rvdata2')]: buildRgssSaveBinary(),
+        [path.join(mvExeDir, 'www', 'data', 'System.json')]: JSON.stringify({
+          gameTitle: 'MV Game',
+          variables: [null, 'MvVar'],
+          switches: [null, 'MvSw'],
+        }),
+        [path.join(mvExeDir, 'Data', 'placeholder.txt')]: 'present',
+      });
+
+      // (a) RGSS capital Data/ resolution
+      const resolvedRgssData = await resolveCandidateDataDir(
+        rgssExeDir,
+        rgssSaveDir,
+        vfs.customFs.promises
+      );
+      expect(resolvedRgssData).toBe(path.join(rgssExeDir, 'Data'));
+
+      const service = createSaveEditorService({
+        libraryState: {
+          getGameRecord: async (key: string) =>
+            key === 'rgss'
+              ? { exePath: path.join(rgssExeDir, 'Game.exe') }
+              : { exePath: path.join(mvExeDir, 'Game.exe') },
+        },
+        saveFolderResolver: {
+          resolveSaveFolder: async (exePath: string) =>
+            exePath.includes('rgss-game')
+              ? { path: rgssSaveDir, engine: 'rpg-maker' }
+              : { path: mvSaveDir, engine: 'rpg-maker' },
+        },
+        fs: vfs.customFs as any,
+        fsPromises: vfs.customFs.promises as any,
+      });
+
+      const loaded = await service.loadSaveData('rgss', 'Save01.rvdata2');
+      expect(loaded.metadata.gameTitle).toBe('Service RGSS');
+      expect(loaded.metadata.variables).toContain('QuestStep');
+      expect(loaded.metadata.switches).toContain('HasKey');
+      expect(loaded.metadata.items).toEqual({ 1: { name: 'Magic Herb' } });
+
+      // (b) MV/MZ www/data preservation even when Data/ exists
+      const resolvedMvData = await resolveCandidateDataDir(
+        mvExeDir,
+        mvSaveDir,
+        vfs.customFs.promises
+      );
+      expect(resolvedMvData).toBe(path.join(mvExeDir, 'www', 'data'));
     });
   });
 });

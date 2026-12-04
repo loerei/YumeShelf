@@ -4,8 +4,10 @@
  * Headless Game Engine Inspector, Save Resolver & Codec Core
  *
  * Derived from Detect-It-Easy & XPEViewer specifications by horsicq,
- * XUnity.AutoTranslator by bbepis, and BepInEx runtime hooking models.
- * MIT License - Copyright (c) horsicq, bbepis, BepInEx Contributors / YumeShelf Contributors
+ * XUnity.AutoTranslator by bbepis, BepInEx runtime hooking models,
+ * @hyrious/marshal by hyrious (Ruby Marshal 4.8 reference), and
+ * rpgm-archive-decrypter by savannstm (RGSSAD/2A/3A archive spec).
+ * MIT License - Copyright (c) horsicq, bbepis, BepInEx Contributors, hyrious / YumeShelf Contributors
  */
 
 import type {
@@ -64,6 +66,11 @@ import {
   normalizeSaveStrategy,
   extractUnityEs3PasswordCandidates,
   type ExtractEs3PasswordOptions,
+  loadRpgMakerRgssMetadata,
+  loadRpgMakerRgssMetadataWithSource,
+  type RpgMakerRgssMetadataPaths,
+  type RpgMakerRgssMetadataOptions,
+  type RpgMakerRgssMetadataWithSource,
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
@@ -389,6 +396,22 @@ export class YumeEngine {
     options?: ExtractEs3PasswordOptions
   ): Promise<string[]> {
     return extractUnityEs3PasswordCandidates(exePath, fs, options);
+  }
+
+  static async loadRpgMakerRgssMetadata(
+    paths: RpgMakerRgssMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerRgssMetadataOptions
+  ): Promise<SaveMetadataDto> {
+    return loadRpgMakerRgssMetadata(paths, fs, options);
+  }
+
+  static async loadRpgMakerRgssMetadataWithSource(
+    paths: RpgMakerRgssMetadataPaths,
+    fs?: IFileSystem,
+    options?: RpgMakerRgssMetadataOptions
+  ): Promise<RpgMakerRgssMetadataWithSource> {
+    return loadRpgMakerRgssMetadataWithSource(paths, fs, options);
   }
 
   static readonly STRATEGY_CANONICAL_MAP = STRATEGY_CANONICAL_MAP;

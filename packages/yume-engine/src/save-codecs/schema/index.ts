@@ -8,6 +8,7 @@ import {
 import { safeLog } from '../safe-log.js';
 import { extractFlashSolSchema } from './flash-sol.js';
 import { extractUnityEs3Schema } from './unity-es3.js';
+import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
 import type {
   EngineLogger,
   NormalizedSaveDto,
@@ -532,6 +533,11 @@ export function extractSaveSchema(
 
     case 'unity-es3': {
       extractUnityEs3Schema(rawData, addField, options?.shouldCancel);
+      break;
+    }
+
+    case 'rpg-maker-rgss': {
+      extractRpgMakerRgssSchema(rawData, addField, options?.shouldCancel);
       break;
     }
 

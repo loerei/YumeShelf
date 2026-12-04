@@ -15,6 +15,7 @@ import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
+import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import {
   isDangerousKey,
   sanitizeDeep,
@@ -34,6 +35,7 @@ import type {
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
+import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -50,6 +52,38 @@ export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
 export * from './unity-es3.js';
 export * from './es3-key-extractor.js';
+export { RpgMakerRgssSaveCodec, RGSS_WIRE_META, type RpgMakerRgssWireMeta } from './rpg-maker-rgss.js';
+export {
+  loadRubyMarshal,
+  loadAllRubyMarshal,
+  dumpRubyMarshal,
+  dumpAllRubyMarshal,
+  RubyObject,
+  RubyStruct,
+  RubyClass,
+  RubyModule,
+  RubyRegexp,
+  RubyHash,
+  RubyRange,
+  RubyInteger,
+  RubyFloat,
+  RUBY_EXTENDS_SYMBOL,
+  RUBY_HASH_DEFAULT_SYMBOL,
+  type RubyMarshalOptions,
+} from './ruby-marshal.js';
+export {
+  RgssArchiveReader,
+  readArchiveEntry,
+  readArchiveEntries,
+  type RgssArchiveOptions,
+} from './rgss-archive.js';
+export {
+  loadRpgMakerRgssMetadata,
+  loadRpgMakerRgssMetadataWithSource,
+  type RpgMakerRgssMetadataPaths,
+  type RpgMakerRgssMetadataOptions,
+  type RpgMakerRgssMetadataWithSource,
+} from './rpg-maker-rgss-metadata.js';
 export { extractSaveSchema, safeLog, resolveMetadataLabel };
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(
@@ -77,6 +111,15 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'lz-string': 'rpg-maker-mv',
     'rpgsave': 'rpg-maker-mv',
     'rmmzsave': 'rpg-maker-mz',
+    'rpg-maker-rgss': 'rpg-maker-rgss',
+    'rgss': 'rpg-maker-rgss',
+    'rpg-maker-xp': 'rpg-maker-rgss',
+    'rpg-maker-vx': 'rpg-maker-rgss',
+    'rpg-maker-vx-ace': 'rpg-maker-rgss',
+    'rxdata': 'rpg-maker-rgss',
+    'rvdata': 'rpg-maker-rgss',
+    'rvdata2': 'rpg-maker-rgss',
+    'marshal': 'rpg-maker-rgss',
     'json': 'pure-json',
     'pure-json': 'pure-json',
     'keyed-json': 'keyed-json',
@@ -117,6 +160,9 @@ export function detectSaveStrategy(
   if (Boolean(jsonData?.[ES3_WIRE_META])) {
     return 'unity-es3';
   }
+  if (Boolean(jsonData?.[RGSS_WIRE_META])) {
+    return 'rpg-maker-rgss';
+  }
 
   // 2. Preserve dedicated non-JSON format invariants
   let baseName = '';
@@ -133,6 +179,9 @@ export function detectSaveStrategy(
     if (baseName.endsWith('.bin')) return 'unity-binary-formatter';
     if (baseName.endsWith('.sol')) return 'flash-sol';
     if (baseName.endsWith('.es3')) return 'unity-es3';
+    if (baseName.endsWith('.rxdata') || baseName.endsWith('.rvdata') || baseName.endsWith('.rvdata2')) {
+      return 'rpg-maker-rgss';
+    }
   }
 
   // 3. Conditional TINC / Flash LSO buffer sniffing check
@@ -166,7 +215,7 @@ export function isSupportedSaveFile(fileName: string): boolean {
 }
 
 export function listSupportedSaveExtensions(): string[] {
-  return ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.sav', '.save', '.sgs', '.sol'];
+  return ['.bin', '.es3', '.json', '.rmmzsave', '.rpgsave', '.rvdata', '.rvdata2', '.rxdata', '.sav', '.save', '.sgs', '.sol'];
 }
 
 export interface CandidateSaveFileOptions {
@@ -326,6 +375,17 @@ export async function decodeSaveFile(
     case 'es3':
       return UnityEs3SaveCodec.decode(rawBuffer, context);
 
+    case 'rpg-maker-rgss':
+    case 'rgss':
+    case 'rpg-maker-xp':
+    case 'rpg-maker-vx':
+    case 'rpg-maker-vx-ace':
+    case 'rxdata':
+    case 'rvdata':
+    case 'rvdata2':
+    case 'marshal':
+      return RpgMakerRgssSaveCodec.decode(rawBuffer, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
@@ -395,6 +455,17 @@ export async function encodeSaveFile(
     case 'unity-es3':
     case 'es3':
       return UnityEs3SaveCodec.encode(jsonData, context);
+
+    case 'rpg-maker-rgss':
+    case 'rgss':
+    case 'rpg-maker-xp':
+    case 'rpg-maker-vx':
+    case 'rpg-maker-vx-ace':
+    case 'rxdata':
+    case 'rvdata':
+    case 'rvdata2':
+    case 'marshal':
+      return RpgMakerRgssSaveCodec.encode(jsonData, context);
 
     default:
       throw new SaveCodecError(
@@ -807,6 +878,17 @@ export async function applySaveUpdates(
 
       case 'unity-es3': {
         applyUnityEs3Delta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
+        break;
+      }
+
+      case 'rpg-maker-rgss': {
+        applyRpgMakerRgssDelta(
           decoded as Record<string, unknown>,
           tabId,
           key,

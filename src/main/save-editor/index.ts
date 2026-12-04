@@ -340,6 +340,34 @@ async function loadMetadata(
   return metadata;
 }
 
+export async function resolveCandidateDataDir(
+  exeDir: string,
+  saveDir: string,
+  fsImpl: Pick<typeof fs.promises, 'access'>
+): Promise<string> {
+  const parentOfSave = path.dirname(saveDir);
+  const candidateDataDirs = [
+    path.join(parentOfSave, 'data'),
+    path.join(parentOfSave, 'Data'),
+    path.join(exeDir, 'www', 'data'),
+    path.join(exeDir, 'data'),
+    path.join(exeDir, 'Data'),
+    path.join(exeDir, 'bin', 'www', 'data'),
+    path.join(exeDir, 'bin', 'data'),
+  ];
+  let dataDir = path.join(exeDir, 'www', 'data');
+  for (const cand of candidateDataDirs) {
+    try {
+      await fsImpl.access(cand);
+      dataDir = cand;
+      break;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return dataDir;
+}
+
 export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEditorService {
   const { libraryState, saveFolderResolver } = config;
   const fsImpl = resolveFsPromisesImpl(config.fsPromises ?? config.fs);
@@ -401,21 +429,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
     if (!saveInfo?.path || saveInfo.overrideMissing) return null;
 
-    const parentOfSave = path.dirname(saveInfo.path);
-    const candidateDataDirs = [
-      path.join(parentOfSave, 'data'),
-      path.join(exeDir, 'www', 'data'),
-      path.join(exeDir, 'data'),
-      path.join(exeDir, 'bin', 'www', 'data'),
-      path.join(exeDir, 'bin', 'data'),
-    ];
-    let dataDir = path.join(exeDir, 'www', 'data');
-    for (const cand of candidateDataDirs) {
-      if (await exists(cand, fsImpl)) {
-        dataDir = cand;
-        break;
-      }
-    }
+    const dataDir = await resolveCandidateDataDir(exeDir, saveInfo.path, fsImpl);
 
     let langDataDir: string | null = null;
     const langConfigPath = path.join(exeDir, 'www', 'language_config.json');

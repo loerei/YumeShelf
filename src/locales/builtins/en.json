@@ -440,6 +440,8 @@
     "about_credit_die_desc": "Binary inspection heuristics, PE structure analysis, and engine signatures.",
     "about_credit_xunity_desc": "Unity runtime translation architecture and plugin hooking models.",
     "about_credit_bepinex_desc": "Unity and .NET modding and runtime injection framework.",
+    "about_credit_marshal_desc": "Ruby Marshal 4.8 serialization and binary parser reference.",
+    "about_credit_rpgmad_desc": "RGSSAD, RGSS2A, and RGSS3A encrypted archive format specification.",
     "about_license_text": "YumeShelf is free and open-source software under the MIT License.",
     "settings_tab_general": "General",
     "settings_tab_library": "Library & Categories",

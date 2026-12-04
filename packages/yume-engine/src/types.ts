@@ -177,9 +177,19 @@ export interface CodecProgressUpdate {
   iterations?: number;
 }
 
+export interface SaveMetadataItemDto {
+  name?: string;
+  description?: string;
+  iconIndex?: number;
+}
+
 export interface SaveMetadataDto {
   variables?: Array<string | null> | Record<string | number, string | null>;
   switches?: Array<string | null> | Record<string | number, string | null>;
+  items?: Record<string | number, SaveMetadataItemDto | string | null>;
+  weapons?: Record<string | number, SaveMetadataItemDto | string | null>;
+  armors?: Record<string | number, SaveMetadataItemDto | string | null>;
+  gameTitle?: string;
   [key: string]: unknown;
 }
 
@@ -254,6 +264,7 @@ export type CanonicalSaveStrategy =
   | 'unity-binary-formatter'
   | 'rpg-maker-mv'
   | 'rpg-maker-mz'
+  | 'rpg-maker-rgss'
   | 'bakin-sgs'
   | 'pure-json'
   | 'keyed-json'
@@ -276,6 +287,14 @@ export type ShorthandSaveStrategy =
   | 'rmmzsave'
   | 'rpg-maker-mv-mz'
   | 'lz-string'
+  | 'rgss'
+  | 'rpg-maker-xp'
+  | 'rpg-maker-vx'
+  | 'rpg-maker-vx-ace'
+  | 'rxdata'
+  | 'rvdata'
+  | 'rvdata2'
+  | 'marshal'
   | 'json'
   | 'pure-json'
   | 'keyed-json'

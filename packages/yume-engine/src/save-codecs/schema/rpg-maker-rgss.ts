@@ -1,0 +1,355 @@
+import type { EngineLogger } from '../../types.js';
+import { SaveCodecError } from '../errors.js';
+import { RGSS_WIRE_META, type RpgMakerRgssWireMeta, unwrapRubyScalar } from '../rpg-maker-rgss.js';
+import {
+  RubyFloat,
+  RubyHash,
+  RubyInteger,
+  RubyObject,
+  RubyRegexp,
+  RubyStruct,
+  decodeRubyStringValue,
+} from '../ruby-marshal.js';
+import { safeLog } from '../safe-log.js';
+import { inferScalarTargetType, isDangerousKey, isPlainObject, normalizeScalarValue } from '../sanitize.js';
+import type { AddSaveFieldFn } from './index.js';
+
+const MAX_RGSS_SCHEMA_DEPTH = 64;
+const MAX_RGSS_SCHEMA_VISITS = 50_000;
+const MAX_SPARSE_ARRAY_INDEX = 1_000_000;
+const RGSS_RESERVED_KEYS = new Set(['$type', '_userMappings']);
+
+interface TraversalState {
+  visits: number;
+}
+
+function unwrapForSchema(val: unknown): unknown {
+  if (val instanceof RubyInteger || val instanceof RubyFloat || val instanceof Uint8Array) {
+    return unwrapRubyScalar(val);
+  }
+  return val;
+}
+
+function defaultScalarForType(t: 'number' | 'string' | 'boolean'): number | string | boolean {
+  if (t === 'boolean') return false;
+  if (t === 'string') return '';
+  return 0;
+}
+
+function visitFallbackNode(
+  node: object,
+  keyPrefix: string,
+  depth: number,
+  state: TraversalState,
+  activeStack: WeakSet<object>,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  if (shouldCancel?.()) {
+    throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+  }
+  if (depth > MAX_RGSS_SCHEMA_DEPTH || activeStack.has(node)) {
+    return;
+  }
+  if (node instanceof RubyRegexp || node instanceof RegExp || node instanceof Uint8Array) {
+    return;
+  }
+
+  state.visits += 1;
+  if (state.visits > MAX_RGSS_SCHEMA_VISITS) {
+    throw new SaveCodecError('RGSS schema traversal exceeded maximum node visit limit', 'PARSE_FAILED');
+  }
+
+  activeStack.add(node);
+  try {
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const childKey = keyPrefix ? `${keyPrefix}.${i}` : String(i);
+        const childVal = unwrapForSchema(node[i]);
+        if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
+          const t = inferScalarTargetType(childVal, 'number');
+          addField('variables', childKey, childVal, defaultScalarForType(t), t, childKey);
+        } else if (childVal && typeof childVal === 'object') {
+          visitFallbackNode(childVal, childKey, depth + 1, state, activeStack, addField, shouldCancel);
+        }
+      }
+      return;
+    }
+
+    if (node instanceof RubyHash || node instanceof Map) {
+      for (const [rawK, rawV] of node.entries()) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const kScalar = unwrapRubyScalar(rawK);
+        const keyStr =
+          typeof rawK === 'symbol'
+            ? Symbol.keyFor(rawK)
+            : kScalar !== undefined && kScalar !== null
+              ? String(kScalar)
+              : undefined;
+        if (!keyStr || isDangerousKey(keyStr) || RGSS_RESERVED_KEYS.has(keyStr)) continue;
+        const childKey = keyPrefix ? `${keyPrefix}.${keyStr}` : keyStr;
+        const childVal = unwrapForSchema(rawV);
+        if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
+          const t = inferScalarTargetType(childVal, 'number');
+          addField('variables', childKey, childVal, defaultScalarForType(t), t, childKey);
+        } else if (childVal && typeof childVal === 'object') {
+          visitFallbackNode(childVal, childKey, depth + 1, state, activeStack, addField, shouldCancel);
+        }
+      }
+      return;
+    }
+
+    if (node instanceof RubyObject || node instanceof RubyStruct) {
+      for (const k of Object.keys(node)) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const propKey = k.replace(/^@/, '');
+        if (!propKey || isDangerousKey(propKey) || RGSS_RESERVED_KEYS.has(propKey)) continue;
+        const childKey = keyPrefix ? `${keyPrefix}.${propKey}` : propKey;
+        const childVal = unwrapForSchema(node[k]);
+        if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
+          const t = inferScalarTargetType(childVal, 'number');
+          addField('variables', childKey, childVal, defaultScalarForType(t), t, childKey);
+        } else if (childVal && typeof childVal === 'object') {
+          visitFallbackNode(childVal, childKey, depth + 1, state, activeStack, addField, shouldCancel);
+        }
+      }
+      for (const sym of Object.getOwnPropertySymbols(node)) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const rawName = Symbol.keyFor(sym);
+        if (!rawName) continue;
+        const propKey = rawName.replace(/^@/, '');
+        if (!propKey || isDangerousKey(propKey) || RGSS_RESERVED_KEYS.has(propKey)) continue;
+        const childKey = keyPrefix ? `${keyPrefix}.${propKey}` : propKey;
+        const childVal = unwrapForSchema(node[sym]);
+        if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
+          const t = inferScalarTargetType(childVal, 'number');
+          addField('variables', childKey, childVal, defaultScalarForType(t), t, childKey);
+        } else if (childVal && typeof childVal === 'object') {
+          visitFallbackNode(childVal, childKey, depth + 1, state, activeStack, addField, shouldCancel);
+        }
+      }
+      return;
+    }
+
+    if (isPlainObject(node)) {
+      for (const k of Object.keys(node)) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        if (isDangerousKey(k) || RGSS_RESERVED_KEYS.has(k)) continue;
+        const childKey = keyPrefix ? `${keyPrefix}.${k}` : k;
+        const childVal = unwrapForSchema(node[k]);
+        if (typeof childVal === 'number' || typeof childVal === 'string' || typeof childVal === 'boolean') {
+          const t = inferScalarTargetType(childVal, 'number');
+          addField('variables', childKey, childVal, defaultScalarForType(t), t, childKey);
+        } else if (childVal && typeof childVal === 'object') {
+          visitFallbackNode(childVal, childKey, depth + 1, state, activeStack, addField, shouldCancel);
+        }
+      }
+    }
+  } finally {
+    activeStack.delete(node);
+  }
+}
+
+export function extractRpgMakerRgssSchema(
+  rawData: Record<string, unknown>,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  if (!rawData || typeof rawData !== 'object') {
+    return;
+  }
+
+  const hasStandard =
+    Array.isArray(rawData.variables) ||
+    Array.isArray(rawData.switches) ||
+    isPlainObject(rawData.party) ||
+    isPlainObject(rawData.system);
+
+  if (hasStandard) {
+    if (Array.isArray(rawData.variables)) {
+      for (let i = 1; i < rawData.variables.length; i += 1) {
+        const val = unwrapForSchema(rawData.variables[i]);
+        addField('variables', String(i), val, 0, 'number');
+      }
+    }
+
+    if (Array.isArray(rawData.switches)) {
+      for (let i = 1; i < rawData.switches.length; i += 1) {
+        const val = unwrapForSchema(rawData.switches[i]);
+        addField('switches', String(i), Boolean(val), false, 'boolean');
+      }
+    }
+
+    if (isPlainObject(rawData.party)) {
+      const party = rawData.party;
+      if ('gold' in party) {
+        addField('party', 'gold', unwrapForSchema(party.gold), 0, 'number', 'Gold');
+      }
+      if ('steps' in party) {
+        addField('party', 'steps', unwrapForSchema(party.steps), 0, 'number', 'Steps');
+      }
+      for (const invTab of ['items', 'weapons', 'armors'] as const) {
+        const container = party[invTab];
+        if (container instanceof RubyHash || container instanceof Map) {
+          for (const [rawK, rawV] of container.entries()) {
+            const kScalar = unwrapRubyScalar(rawK);
+            const keyStr =
+              typeof rawK === 'symbol'
+                ? Symbol.keyFor(rawK)
+                : kScalar !== undefined && kScalar !== null
+                  ? String(kScalar)
+                  : undefined;
+            if (!keyStr || isDangerousKey(keyStr)) continue;
+            addField(invTab, keyStr, unwrapForSchema(rawV), 0, 'number');
+          }
+        } else if (isPlainObject(container)) {
+          for (const k of Object.keys(container)) {
+            if (isDangerousKey(k)) continue;
+            addField(invTab, k, unwrapForSchema(container[k]), 0, 'number');
+          }
+        }
+      }
+    }
+
+    if (isPlainObject(rawData.system)) {
+      const sys = rawData.system;
+      if ('saveCount' in sys) {
+        addField('system', 'saveCount', unwrapForSchema(sys.saveCount), 0, 'number', 'Save Count');
+      }
+      if ('playtime' in sys) {
+        addField('system', 'playtime', unwrapForSchema(sys.playtime), 0, 'number', 'Playtime');
+      }
+    }
+    return;
+  }
+
+  const state: TraversalState = { visits: 0 };
+  const activeStack = new WeakSet<object>();
+  visitFallbackNode(rawData, '', 0, state, activeStack, addField, shouldCancel);
+}
+
+export function applyRpgMakerRgssDelta(
+  decoded: Record<string, unknown>,
+  tabId: string,
+  key: string,
+  rawVal: unknown,
+  logger?: EngineLogger
+): void {
+  if (isDangerousKey(tabId) || isDangerousKey(key) || key.split('.').some((seg) => isDangerousKey(seg))) {
+    safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Dangerous key rejected', { tabId, key });
+    return;
+  }
+
+  if (tabId === 'variables') {
+    if (Array.isArray(decoded.variables) && /^\d+$/.test(key)) {
+      const idx = Number.parseInt(key, 10);
+      if (idx < 0 || idx > MAX_SPARSE_ARRAY_INDEX) {
+        safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Out-of-bounds variable index', { idx, max: MAX_SPARSE_ARRAY_INDEX });
+        return;
+      }
+      const existing = decoded.variables[idx];
+      decoded.variables[idx] = normalizeScalarValue(rawVal, inferScalarTargetType(existing, 'number'));
+      return;
+    }
+    if (key in decoded) {
+      decoded[key] = normalizeScalarValue(rawVal, inferScalarTargetType(decoded[key], 'number'));
+      return;
+    }
+    const segments = key.split('.');
+    let cursor: unknown = decoded;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      if (!cursor || typeof cursor !== 'object') return;
+      cursor = (cursor as Record<string, unknown>)[segments[i]];
+    }
+    const lastSeg = segments[segments.length - 1];
+    if (cursor && typeof cursor === 'object' && lastSeg) {
+      const rec = cursor as Record<string, unknown>;
+      rec[lastSeg] = normalizeScalarValue(rawVal, inferScalarTargetType(rec[lastSeg], 'number'));
+    }
+    return;
+  }
+
+  if (tabId === 'switches') {
+    if (Array.isArray(decoded.switches) && /^\d+$/.test(key)) {
+      const idx = Number.parseInt(key, 10);
+      if (idx < 0 || idx > MAX_SPARSE_ARRAY_INDEX) {
+        safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Out-of-bounds switch index', { idx, max: MAX_SPARSE_ARRAY_INDEX });
+        return;
+      }
+      decoded.switches[idx] = normalizeScalarValue(rawVal, 'boolean');
+    }
+    return;
+  }
+
+  if (tabId === 'party') {
+    if (!isPlainObject(decoded.party)) {
+      decoded.party = {};
+    }
+    const party = decoded.party as Record<string, unknown>;
+    if (key === 'gold' || key === 'steps') {
+      party[key] = normalizeScalarValue(rawVal, 'number');
+    } else {
+      party[key] = normalizeScalarValue(rawVal, inferScalarTargetType(party[key], 'number'));
+    }
+    return;
+  }
+
+  if (tabId === 'items' || tabId === 'weapons' || tabId === 'armors') {
+    if (/^\d+$/.test(key)) {
+      const idx = Number.parseInt(key, 10);
+      if (idx < 0 || idx > MAX_SPARSE_ARRAY_INDEX) {
+        safeLog(logger, 'warn', '[applyRpgMakerRgssDelta] Out-of-bounds inventory ID', { tabId, idx, max: MAX_SPARSE_ARRAY_INDEX });
+        return;
+      }
+    }
+    if (!isPlainObject(decoded.party)) {
+      decoded.party = {};
+    }
+    const party = decoded.party as Record<string, unknown>;
+    if (!isPlainObject(party[tabId])) {
+      party[tabId] = {};
+    }
+    const numVal = normalizeScalarValue(rawVal, 'number') as number;
+    (party[tabId] as Record<string, unknown>)[key] = numVal;
+
+    const meta = (decoded as Record<symbol, unknown>)[RGSS_WIRE_META] as RpgMakerRgssWireMeta | undefined;
+    const hash = meta?.partyTarget?.[`@${tabId}`];
+    if (hash instanceof RubyHash && /^\d+$/.test(key)) {
+      const idNum = Number.parseInt(key, 10);
+      let matchedKey: unknown;
+      for (const k of hash.keys()) {
+        if (unwrapRubyScalar(k) === idNum) {
+          matchedKey = k;
+          break;
+        }
+      }
+      if (matchedKey !== undefined) {
+        hash.set(matchedKey, new RubyInteger(numVal));
+      } else {
+        hash.set(new RubyInteger(idNum), new RubyInteger(numVal));
+      }
+    }
+    return;
+  }
+
+  if (tabId === 'system') {
+    if (!isPlainObject(decoded.system)) {
+      decoded.system = {};
+    }
+    const sys = decoded.system as Record<string, unknown>;
+    sys[key] = normalizeScalarValue(rawVal, inferScalarTargetType(sys[key], 'number'));
+  }
+}
+
+export { decodeRubyStringValue };

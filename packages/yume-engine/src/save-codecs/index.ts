@@ -15,6 +15,7 @@ import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
+import { isNonEs3BinaryMagic } from './binary-magic.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import {
   isDangerousKey,
@@ -251,6 +252,21 @@ function startsWithJsonObjectBrace(buf: Buffer): boolean {
   return false;
 }
 
+export function isUnitySniffableSaveName(fileName: string): boolean {
+  if (typeof fileName !== 'string') {
+    return false;
+  }
+  const clean = fileName.trim().replace(/\\/g, '/');
+  const baseName = clean.substring(clean.lastIndexOf('/') + 1);
+  if (!baseName || baseName.startsWith('.')) {
+    return false;
+  }
+  if (!baseName.includes('.')) {
+    return true;
+  }
+  return baseName.toLowerCase().endsWith('.dat');
+}
+
 export function isCandidateSaveFile(
   fileName: string,
   headerBytes?: Buffer,
@@ -265,13 +281,15 @@ export function isCandidateSaveFile(
     return false;
   }
 
-  const clean = (fileName || '').trim().replace(/\\/g, '/');
-  const baseName = clean.substring(clean.lastIndexOf('/') + 1);
-  if (!baseName || baseName.startsWith('.') || baseName.includes('.')) {
+  if (!isUnitySniffableSaveName(fileName)) {
     return false;
   }
 
   if (!headerBytes || headerBytes.length === 0) {
+    return false;
+  }
+
+  if (isNonEs3BinaryMagic(headerBytes)) {
     return false;
   }
 

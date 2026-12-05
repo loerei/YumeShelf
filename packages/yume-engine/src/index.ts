@@ -59,6 +59,7 @@ import {
   detectSaveStrategy,
   isCandidateSaveFile,
   isSupportedSaveFile,
+  isUnitySniffableSaveName,
   listSupportedSaveExtensions,
   type CandidateSaveFileOptions,
   extractSaveSchema,
@@ -337,6 +338,10 @@ export class YumeEngine {
 
   static isSupportedSaveFile(fileName: string): boolean {
     return isSupportedSaveFile(fileName);
+  }
+
+  static isUnitySniffableSaveName(fileName: string): boolean {
+    return isUnitySniffableSaveName(fileName);
   }
 
   static isCandidateSaveFile(

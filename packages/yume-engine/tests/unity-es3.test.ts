@@ -627,6 +627,41 @@ describe('UnityEs3SaveCodec & Schema', () => {
       assert.equal(Object.is(parsed.arr[6], 0), true);
     });
 
+    it('preserves unquoted numeric dictionary keys (int, negative, decimal, scientific) across decode, edit, and encode', async () => {
+      const payload = '{"dict":{1:{"hp":10},-2:{"hp":20},3.5:{"hp":30},1e2:{"hp":40}},"label":"ok"}';
+      const rawBuf = Buffer.from(payload, 'utf8');
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', rawBuf);
+      assert.equal(decoded.dict['1'].hp, 10);
+      assert.equal(decoded.dict['-2'].hp, 20);
+      assert.equal(decoded.dict['3.5'].hp, 30);
+      assert.equal(decoded.dict['1e2'].hp, 40);
+
+      const updatedBuf = await applySaveUpdates('unity-es3', rawBuf, {
+        'dict:1.hp': 99,
+        'dict:-2.hp': 22,
+      });
+      const wire = updatedBuf.toString('utf8');
+      assert.equal(wire.includes('1:{"hp":99}'), true);
+      assert.equal(wire.includes('-2:{"hp":22}'), true);
+      assert.equal(wire.includes('3.5:{"hp":30}'), true);
+      assert.equal(wire.includes('1e2:{"hp":40}'), true);
+      assert.equal(wire.includes('"1":'), false);
+      assert.equal(wire.includes('"-2":'), false);
+    });
+
+    it('handles deeply nested ES3 payloads in restoreRawKeysInTree without overflowing the call stack', async () => {
+      const depth = 1500;
+      const deepPayload = '['.repeat(depth) + '{true:{"hp":1}}' + ']'.repeat(depth);
+      const wrapped = `{"deep":${deepPayload}}`;
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', Buffer.from(wrapped, 'utf8'));
+      let cursor: unknown = decoded.deep;
+      for (let i = 0; i < depth; i += 1) {
+        assert.ok(Array.isArray(cursor));
+        cursor = cursor[0];
+      }
+      assert.deepEqual(cursor, { true: { hp: 1 } });
+    });
+
     it('does not alter or misclassify standard plain JSON with nested objects, arrays, booleans, null, or key-like strings', () => {
       const plainJson =
         '{"note":"{{\\"x\\":0}:1}","arr":[{"x":0},true,false,null,123],"nested":{"ok":true,"empty":null}}';
@@ -704,8 +739,11 @@ describe('UnityEs3SaveCodec & Schema', () => {
         { label: 'UnityRaw', buf: makeAligned32(Buffer.from('UnityRaw\x00', 'ascii')) },
         { label: 'ZIP (PK\\x03\\x04)', buf: makeAligned32([0x50, 0x4b, 0x03, 0x04]) },
         { label: 'RGSSAD\\0', buf: makeAligned32(Buffer.from('RGSSAD\x00', 'ascii')) },
-        { label: 'Ruby Marshal (04 08)', buf: makeAligned32([0x04, 0x08]) },
-        { label: 'Flash LSO (00 bf)', buf: makeAligned32([0x00, 0xbf]) },
+        { label: 'Ruby Marshal (04 08 + type tag)', buf: makeAligned32([0x04, 0x08, 0x7b]) },
+        {
+          label: 'Flash LSO (00 bf + TCSO)',
+          buf: makeAligned32([0x00, 0xbf, 0x00, 0x00, 0x00, 0x16, 0x54, 0x43, 0x53, 0x4f]),
+        },
         { label: 'Unreal GVAS', buf: makeAligned32(Buffer.from('GVAS', 'ascii')) },
       ];
 
@@ -720,7 +758,7 @@ describe('UnityEs3SaveCodec & Schema', () => {
           false,
           `${label}: UnityEs3SaveCodec.sniff should be false`
         );
-        if (label === 'Ruby Marshal (04 08)' || label === 'Flash LSO (00 bf)') {
+        if (label === 'Ruby Marshal (04 08 + type tag)' || label === 'Flash LSO (00 bf + TCSO)') {
           assert.notEqual(
             detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
             'unity-es3',
@@ -734,6 +772,17 @@ describe('UnityEs3SaveCodec & Schema', () => {
           );
         }
       }
+
+      // Encrypted ES3 saves whose random 16-byte IV starts with `00 bf` (without TCSO) or `04 08` + non-tag byte are NOT excluded
+      const ivCollidingLsoPrefix = Buffer.from('00bf0102030405060708090a0b0c0d0e', 'hex');
+      const encLsoLikeIv = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', ivCollidingLsoPrefix, false);
+      assert.equal(isCandidateSaveFile('Save01.dat', encLsoLikeIv, { engine: 'unity', byteLength: encLsoLikeIv.length }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(encLsoLikeIv, { engine: 'unity' }), true);
+
+      const ivCollidingMarshalPrefix = Buffer.from('04080002030405060708090a0b0c0d0e', 'hex');
+      const encMarshalLikeIv = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', ivCollidingMarshalPrefix, false);
+      assert.equal(isCandidateSaveFile('Save02.dat', encMarshalLikeIv, { engine: 'unity', byteLength: encMarshalLikeIv.length }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(encMarshalLikeIv, { engine: 'unity' }), true);
 
       // Boundary checks for isUnitySniffableSaveName & isCandidateSaveFile
       const nameCases: Array<[string, boolean]> = [

@@ -767,6 +767,24 @@ describe('extractUnityEs3PasswordCandidates (Stage 2b IL2CPP global-metadata.dat
     assert.equal(JSON.stringify(warnLogs).includes('HiddenPass!'), false);
   });
 
+  it('continues to Managed/Metadata/global-metadata.dat when il2cpp_data/Metadata/global-metadata.dat yields zero candidates', async () => {
+    const fsFallback = new MockFileSystemProvider();
+    fsFallback.writeFile(
+      '/games/EmptyPrimary/EmptyPrimary_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['a', 'http://localhost', 'UnityEngine.Object', 'Assets/Prefabs/Hero.prefab'])
+    );
+    fsFallback.writeFile(
+      '/games/EmptyPrimary/EmptyPrimary_Data/Managed/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['FallbackSecret!9'])
+    );
+
+    const res = await YumeEngine.extractEs3PasswordCandidates(
+      '/games/EmptyPrimary/EmptyPrimary.exe',
+      fsFallback
+    );
+    assert.equal(res[0], 'FallbackSecret!9');
+  });
+
   it('guards truncated/corrupt/oversized IL2CPP tables, 1-entry auto-detection, and pre/mid-scan/mid-read AbortSignal cancellation', async () => {
     // (a) Minimal 1-entry synthetic global-metadata.dat for both layouts
     for (const layout of ['length-first', 'index-first'] as const) {
@@ -856,13 +874,33 @@ describe('extractUnityEs3PasswordCandidates (Stage 2b IL2CPP global-metadata.dat
     );
     assert.equal(midReadClosed, true);
 
-    // (d) Mid-scan abort (>1,024 entries)
+    // (d) Mid-scan abort inside scanIl2CppMetadataBuffer (>1,024 entries periodic check)
     const manyEntries = Array.from({ length: 1500 }, (_, i) => `ScanKey_${i}!`);
     abortFs.writeFile(
       '/games/AbortScan/AbortScan_Data/il2cpp_data/Metadata/global-metadata.dat',
       buildSyntheticIl2CppMetadata(manyEntries)
     );
     const midScanController = new AbortController();
+    let readResolved = false;
+    let postReadCheckCount = 0;
+    const scanSignal = new Proxy(midScanController.signal, {
+      get(target, prop) {
+        if (prop === 'throwIfAborted') {
+          return () => {
+            if (readResolved) {
+              postReadCheckCount += 1;
+              // Call 1 = readBoundedFile post-read, Call 2 = scanIl2CppMetadataBuffer entry, Call 3 = loop iteration 1024
+              if (postReadCheckCount >= 3) {
+                midScanController.abort();
+              }
+            }
+            AbortSignal.prototype.throwIfAborted.call(target);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
     const scanAbortFs: IFileSystem = {
       stat: (p) => abortFs.stat(p),
       readdir: (p) => abortFs.readdir(p),
@@ -873,7 +911,7 @@ describe('extractUnityEs3PasswordCandidates (Stage 2b IL2CPP global-metadata.dat
         return {
           read: async (off, len) => {
             const data = await inner.read(off, len);
-            queueMicrotask(() => midScanController.abort());
+            readResolved = true;
             return data;
           },
           close: () => inner.close(),
@@ -883,10 +921,11 @@ describe('extractUnityEs3PasswordCandidates (Stage 2b IL2CPP global-metadata.dat
     await assert.rejects(
       () =>
         extractUnityEs3PasswordCandidates('/games/AbortScan/AbortScan.exe', scanAbortFs, {
-          signal: midScanController.signal,
+          signal: scanSignal,
         }),
       (err: unknown) => err instanceof Error && err.name === 'AbortError'
     );
+    assert.equal(postReadCheckCount, 3);
   });
 
   it('short-circuits Stage 2b without opening global-metadata.dat when Stage 1 or Stage 2 saturates maxCandidates', async () => {

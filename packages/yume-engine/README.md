@@ -1,15 +1,47 @@
 # @yumeshelf/engine (YumeEngine)
 
-Headless Game Engine Binary Inspector, Icon Extractor, Save Resolver, and Codec Core for YumeShelf.
+Game engine detector, icon extractor, save locator, and save codec library for YumeShelf.
 
 ## Features
 
-- **Cross-Platform Binary & Bundle Inspection**: Byte-level PE header, section table, import thunk, and `VS_VERSIONINFO` resource parsing (`PEInspector`), macOS Mach-O / FAT binary parsing (`MachOInspector`), and `.app` bundle inspection (`AppBundleInspector`).
-- **Headless Icon Pipeline**: Extracts and normalizes executable icons from Windows PE resources (`.exe`/`.ico`), macOS `.icns` / `.app` bundles, and engine asset markers (`extractGameIcon`).
-- **Declarative Engine Rule Registry**: Classification rules for Unity (Mono / IL2CPP), RPG Maker (2000/2003, XP, VX, VX Ace, MV, MZ, Bakin), Ren'Py, Wolf RPG, Godot, Unreal Engine, Flash/AIR, Java, HTML5/Electron/NW.js, QSP, RAGS, ADRIFT, TADS, and classic Visual Novel engines.
-- **Cross-Platform Save Directory Resolvers**: Deterministic and heuristic save resolution across game directories, Windows `%AppData%` / `%LocalAppData%` / `Saved Games`, macOS `Application Support`, Linux XDG / Wine / Proton prefixes, and virtual filesystems.
-- **Headless Save Codecs & Schema Projection**: Bounded decompression/decryption, surgical delta updates (`applySaveUpdates`), and tab/field DTO projection (`extractSaveSchema`) for supported formats.
-- **Zero-Electron Architecture**: Injectable `FileSystemProvider` (`IFileSystem` / `MockFileSystemProvider`) and `IProcessRunner` abstractions for desktop apps, CLI tools, and Node.js test suites.
+- **Binary & Bundle Detection**: Reads Windows PE binaries/resources, macOS Mach-O executables, and `.app` bundles against rules for Unity (Mono / IL2CPP), RPG Maker (2000/2003, XP, VX, VX Ace, MV, MZ, Bakin), Ren'Py, Wolf RPG, Godot, Unreal Engine, Flash/AIR, Java, HTML5/Electron/NW.js, QSP, RAGS, ADRIFT, TADS, and classic Visual Novel engines.
+- **Icon Extraction**: Extracts and normalizes icons from Windows PE resources (`.exe`/`.ico`), macOS `.icns`/`.app` bundles, and engine asset markers.
+- **Cross-Platform Save Resolution**: Locates save directories across game folders, Windows `%AppData%`/`%LocalAppData%`/`Saved Games`, macOS `Application Support`, and Linux XDG/Wine/Proton prefixes.
+- **Save Codecs & Schema DTOs**: Decodes, patches by field ID, and re-encodes supported saves into a normalized tab/field structure (`extractSaveSchema`, `applySaveUpdates`).
+- **Testable Without Electron**: Accepts injectable `IFileSystem` and `IProcessRunner` providers (`MockFileSystemProvider` for in-memory tests).
+
+## Usage
+
+Internal workspace package (`@yumeshelf/engine`). Basic inspection and save loading flow:
+
+```ts
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { YumeEngine } from '@yumeshelf/engine';
+
+const exePath = '/path/to/Game.exe';
+const profile = await YumeEngine.inspectGame(exePath);
+const saveDir = await YumeEngine.resolveSaveDirectory(profile, exePath);
+
+if (saveDir?.path && saveDir.files?.length) {
+  const fileName = saveDir.files[0];
+  const raw = await fs.readFile(path.join(saveDir.path, fileName));
+  const strategy = YumeEngine.detectSaveStrategy(fileName, raw, undefined, {
+    engine: profile.family,
+  });
+  if (strategy) {
+    const decoded = await YumeEngine.decodeSaveFile(strategy, raw);
+    const schema = YumeEngine.extractSaveSchema(strategy, decoded);
+  }
+}
+```
+
+Build and test from the repository root:
+
+```bash
+npm run test:engine
+pnpm --filter @yumeshelf/engine typecheck
+```
 
 ## Save Format & Codec Coverage
 
@@ -19,8 +51,8 @@ Headless Game Engine Binary Inspector, Icon Extractor, Save Resolver, and Codec 
 | `.rmmzsave` (RPG Maker MZ) | Supported | Read / Write (`RpgMakerMzSaveCodec`: zlib deflate + JSON) |
 | `.save` (Ren'Py) | Supported | Read / Write (`RenpyPickleSaveCodec`: ZIP + Pickle AST) |
 | `.sav` (Wolf RPG Editor) | Supported | Read / Write (`WolfSavSaveCodec`: 3-seed LCG cipher) |
-| `.sgs` (RPG Developer Bakin) | Supported (`data/savedata`, `savedata`) | Unsupported (proprietary `.sgs` binary; `BakinSgsSaveCodec` throws `UNSUPPORTED_FORMAT`) |
-| `.dat`, `.save`, `.es3`, `.*` (Unity3D / .NET, `LocalLow`, `HKCU` Registry) | Folder resolver supported (`LocalLow`, `SaveData`, `Saves`, `.app`, extensionless ES3 content sniffing); no `HKCU` Registry reader | Read / Write: `.es3` & extensionless ES3 (`UnityEs3SaveCodec`), `.json` (`pure-json`, `keyed-json`, `tinc-double-aes-json`), `.bin` (`UnityBinaryFormatterSaveCodec`). Unsupported: `.dat`, `HKCU` PlayerPrefs |
+| `.sgs` (RPG Developer Bakin) | Supported (`data/savedata`, `savedata`) | Blocked (proprietary `.sgs` binary) |
+| `.dat`, `.es3`, `.*` (Unity3D / .NET, `LocalLow`, `HKCU` Registry) | Folder resolver (`LocalLow`, `SaveData`, `Saves`, `.app`) and ES3 sniffing (`.es3`, scoped `.dat`, extensionless); no `HKCU` Registry reader | Read / Write: `.es3`, scoped `.dat`, and extensionless ES3 (`UnityEs3SaveCodec`: `ES3Defaults`/Mono/IL2CPP key extraction, non-string dict keys), `.json` (`pure-json`, `keyed-json`, `tinc-double-aes-json`), `.bin` (`UnityBinaryFormatterSaveCodec`). Unsupported: `HKCU` PlayerPrefs |
 | `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Unsupported (no GVAS codec; `.sav` currently assumes Wolf RPG) |
 | `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Read / Write (`FlashSolSaveCodec`: Adobe LSO AMF0 & AMF3) |
 | `.lsd` (RPG Maker 2000/2003) | Rule + resolver pattern | Unsupported (no LCF binary codec) |

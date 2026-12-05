@@ -316,10 +316,31 @@ function scanAndNormalizeEs3Json(src: string, collectRawKeys: boolean): Normaliz
         i += 1;
       }
       if (i > digitStart) {
+        if (i < len && src[i] === '.' && i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9') {
+          i += 1;
+          while (i < len && src[i] >= '0' && src[i] <= '9') {
+            i += 1;
+          }
+        }
+        if (i < len && (src[i] === 'e' || src[i] === 'E')) {
+          let expIdx = i + 1;
+          if (expIdx < len && (src[expIdx] === '+' || src[expIdx] === '-')) {
+            expIdx += 1;
+          }
+          const expDigitsStart = expIdx;
+          while (expIdx < len && src[expIdx] >= '0' && src[expIdx] <= '9') {
+            expIdx += 1;
+          }
+          if (expIdx > expDigitsStart) {
+            i = expIdx;
+          }
+        }
         const numEnd = i;
         const lookahead = skipWhitespace(numEnd);
         if (lookahead < len && src[lookahead] === ':') {
-          recordReplacement(numStart, numEnd, `"${src.slice(numStart, numEnd)}"`, lookahead + 1);
+          const rawKey = src.slice(numStart, numEnd);
+          const replacement = collectRawKeys ? allocateSentinel(rawKey) : `"${rawKey}"`;
+          recordReplacement(numStart, numEnd, replacement, lookahead + 1);
           continue;
         }
       }
@@ -407,7 +428,12 @@ function computeCompactDtoKey(rawKey: string, depth = 0): string {
   if (depth > MAX_ES3_SERIALIZE_DEPTH) {
     throw new SaveCodecError('ES3 non-string key exceeded maximum nesting depth', 'PARSE_FAILED');
   }
-  if (rawKey === 'true' || rawKey === 'false' || rawKey === 'null') {
+  if (
+    rawKey === 'true' ||
+    rawKey === 'false' ||
+    rawKey === 'null' ||
+    /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(rawKey)
+  ) {
     return rawKey;
   }
   const normalized = normalizeEs3Json(rawKey);
@@ -427,99 +453,98 @@ function restoreRawKeysInTree(
 ): { rawKeysByObject: WeakMap<object, Map<string, string>>; rootRawKeys: Map<string, string> | undefined } {
   const rawKeysByObject = new WeakMap<object, Map<string, string>>();
   let rootRawKeys: Map<string, string> | undefined;
-  const activeStack = new WeakSet<object>();
+  const visited = new WeakSet<object>();
+  const workStack: Array<{ node: unknown; isRoot: boolean }> = [{ node: root, isRoot: true }];
 
-  const visit = (node: unknown, isRoot: boolean): void => {
-    if (!node || typeof node !== 'object') return;
-    if (activeStack.has(node)) return;
-    activeStack.add(node);
-    try {
-      if (Array.isArray(node)) {
-        for (let i = 0; i < node.length; i += 1) {
-          visit(node[i], false);
-        }
-        return;
+  while (workStack.length > 0) {
+    const current = workStack.pop()!;
+    const node = current.node;
+    if (!node || typeof node !== 'object') continue;
+    if (visited.has(node)) continue;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        workStack.push({ node: node[i], isRoot: false });
       }
-
-      if (!isPlainObject(node)) {
-        return;
-      }
-
-      const keys = Object.keys(node);
-      let hasSentinel = false;
-      for (const k of keys) {
-        if (rawKeyBySentinel.has(k)) {
-          hasSentinel = true;
-          break;
-        }
-      }
-
-      if (!hasSentinel) {
-        for (const k of keys) {
-          visit(node[k], false);
-        }
-        return;
-      }
-
-      const usedKeys = new Set<string>();
-      for (const k of keys) {
-        if (!rawKeyBySentinel.has(k)) {
-          usedKeys.add(k);
-        }
-      }
-
-      const objRawKeys = new Map<string, string>();
-      const rebuiltEntries: Array<[string, unknown]> = [];
-
-      for (const k of keys) {
-        const val = node[k];
-        visit(val, false);
-
-        const rawKey = rawKeyBySentinel.get(k);
-        if (rawKey === undefined) {
-          rebuiltEntries.push([k, val]);
-          continue;
-        }
-
-        const compactKey = computeCompactDtoKey(rawKey);
-        let dtoKey = compactKey;
-        if (usedKeys.has(dtoKey) || isDangerousKey(dtoKey)) {
-          let suffix = 1;
-          while (
-            usedKeys.has(`${compactKey} (es3#${suffix})`) ||
-            isDangerousKey(`${compactKey} (es3#${suffix})`)
-          ) {
-            suffix += 1;
-          }
-          dtoKey = `${compactKey} (es3#${suffix})`;
-        }
-        usedKeys.add(dtoKey);
-        objRawKeys.set(dtoKey, rawKey);
-        rebuiltEntries.push([dtoKey, val]);
-      }
-
-      for (const k of keys) {
-        delete node[k];
-      }
-      for (const [targetKey, val] of rebuiltEntries) {
-        Object.defineProperty(node, targetKey, {
-          value: val,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      }
-
-      rawKeysByObject.set(node, objRawKeys);
-      if (isRoot) {
-        rootRawKeys = objRawKeys;
-      }
-    } finally {
-      activeStack.delete(node);
+      continue;
     }
-  };
 
-  visit(root, true);
+    if (!isPlainObject(node)) {
+      continue;
+    }
+
+    const keys = Object.keys(node);
+    let hasSentinel = false;
+    for (const k of keys) {
+      if (rawKeyBySentinel.has(k)) {
+        hasSentinel = true;
+        break;
+      }
+    }
+
+    if (!hasSentinel) {
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        workStack.push({ node: node[keys[i]], isRoot: false });
+      }
+      continue;
+    }
+
+    const usedKeys = new Set<string>();
+    for (const k of keys) {
+      if (!rawKeyBySentinel.has(k)) {
+        usedKeys.add(k);
+      }
+    }
+
+    const objRawKeys = new Map<string, string>();
+    const rebuiltEntries: Array<[string, unknown]> = [];
+
+    for (const k of keys) {
+      const val = node[k];
+      workStack.push({ node: val, isRoot: false });
+
+      const rawKey = rawKeyBySentinel.get(k);
+      if (rawKey === undefined) {
+        rebuiltEntries.push([k, val]);
+        continue;
+      }
+
+      const compactKey = computeCompactDtoKey(rawKey);
+      let dtoKey = compactKey;
+      if (usedKeys.has(dtoKey) || isDangerousKey(dtoKey)) {
+        let suffix = 1;
+        while (
+          usedKeys.has(`${compactKey} (es3#${suffix})`) ||
+          isDangerousKey(`${compactKey} (es3#${suffix})`)
+        ) {
+          suffix += 1;
+        }
+        dtoKey = `${compactKey} (es3#${suffix})`;
+      }
+      usedKeys.add(dtoKey);
+      objRawKeys.set(dtoKey, rawKey);
+      rebuiltEntries.push([dtoKey, val]);
+    }
+
+    for (const k of keys) {
+      delete node[k];
+    }
+    for (const [targetKey, val] of rebuiltEntries) {
+      Object.defineProperty(node, targetKey, {
+        value: val,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    rawKeysByObject.set(node, objRawKeys);
+    if (current.isRoot) {
+      rootRawKeys = objRawKeys;
+    }
+  }
+
   return { rawKeysByObject, rootRawKeys };
 }
 

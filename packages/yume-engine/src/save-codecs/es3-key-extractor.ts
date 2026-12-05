@@ -720,6 +720,7 @@ export async function extractUnityEs3PasswordCandidates(
         'il2cpp-metadata',
         options
       );
+      const countBefore = candidates.length;
       if (
         buf &&
         scanIl2CppMetadataBuffer(
@@ -728,7 +729,8 @@ export async function extractUnityEs3PasswordCandidates(
           maxCandidates,
           () => candidates.length,
           options
-        )
+        ) &&
+        candidates.length > countBefore
       ) {
         break;
       }

@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.6.0] - working
+## [2.6.0] - 2026-12-05 — released
 
 ### What Changed
 - Added Unity Easy Save 3 (ES3) `.dat` save file discovery, renaming, and editing alongside `.es3` and extensionless Unity saves while filtering out non-ES3 binary `.dat` files.

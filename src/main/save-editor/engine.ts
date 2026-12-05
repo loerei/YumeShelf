@@ -97,6 +97,10 @@ function resolveMaxBufferSizeBytes(raw?: unknown, allowLargeSaves?: boolean): nu
     : DEFAULT_MAX_DECOMPRESSED_BYTES;
 }
 
+function isUnityEngine(engine?: string | null): boolean {
+  return typeof engine === 'string' && engine.trim().toLowerCase() === 'unity';
+}
+
 export class SaveDataEngine {
   private readonly formats: SaveFormatStrategy[];
   private readonly config: SaveDataEngineConfig;
@@ -207,7 +211,7 @@ export class SaveDataEngine {
         continue;
       }
 
-      if (paths.engine === 'unity' && path.extname(name) === '' && !name.startsWith('.')) {
+      if (isUnityEngine(paths.engine) && YumeEngine.isUnitySniffableSaveName(name)) {
         const fullPath = path.join(paths.saveDir, name);
         try {
           const stat = await fsImpl.stat(fullPath);
@@ -233,7 +237,7 @@ export class SaveDataEngine {
           const code = (err as NodeJS.ErrnoException)?.code;
           const isEnoent = code === 'ENOENT' || (err instanceof Error && /^ENOENT[:\s]/.test(err.message));
           if (!isEnoent) {
-            console.warn('[SaveDataEngine] Failed to sniff extensionless Unity save candidate:', {
+            console.warn('[SaveDataEngine] Failed to sniff Unity save candidate:', {
               fileName: sanitizeUserPaths(name),
               code: code ?? 'UNKNOWN',
               error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
@@ -640,7 +644,7 @@ export class SaveDataEngine {
     const paths = await this.config.getGamePaths(gameKey);
     if (!paths) throw new Error('Could not resolve game paths');
 
-    if (!(path.extname(trimmedNewName) === '' && paths.engine === 'unity')) {
+    if (!(isUnityEngine(paths.engine) && YumeEngine.isUnitySniffableSaveName(trimmedNewName))) {
       this.findFormat(trimmedNewName);
     }
 
@@ -687,7 +691,7 @@ export class SaveDataEngine {
         if (!(await this.exists(oldPath, fsImpl))) {
           throw new Error(`Original save file does not exist: ${oldFileName}`);
         }
-        await this.assertExtensionlessUnityCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
+        await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
         await resilientRename(oldPath, newPath, 5, 50, { promises: fsImpl } as unknown as typeof fs);
         await migrateBackup();
         return { ok: true, renamed: true, fileName: trimmedNewName };
@@ -704,7 +708,7 @@ export class SaveDataEngine {
         if (!(await this.exists(oldPath, fsImpl))) {
           throw new Error(`Original save file does not exist: ${oldFileName}`);
         }
-        await this.assertExtensionlessUnityCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
+        await this.assertUnitySniffedCandidate(oldPath, trimmedNewName, paths.engine, fsImpl);
         const targetExists = await this.exists(newPath, fsImpl);
         if (targetExists && !overwrite) {
           return {
@@ -772,13 +776,13 @@ export class SaveDataEngine {
     return clean;
   }
 
-  private async assertExtensionlessUnityCandidate(
+  private async assertUnitySniffedCandidate(
     filePath: string,
     targetName: string,
     engine: string | undefined,
     fsImpl: typeof fs.promises
   ): Promise<void> {
-    if (path.extname(targetName) !== '' || engine !== 'unity') {
+    if (!isUnityEngine(engine) || !YumeEngine.isUnitySniffableSaveName(targetName)) {
       return;
     }
     const stat = await fsImpl.stat(filePath);

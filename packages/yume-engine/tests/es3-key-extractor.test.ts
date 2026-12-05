@@ -1,17 +1,29 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import {
   YumeEngine,
   UnityEs3SaveCodec,
   extractUnityEs3PasswordCandidates,
+  DEFAULT_MAX_METADATA_BYTES,
   MAX_ES3_CANDIDATES,
   MAX_ES3_CANDIDATE_BYTES,
   type EngineLogger,
+  type ExtractEs3PasswordOptions,
   type IFileHandle,
   type IFileSystem,
 } from '../dist/index.js';
 import { MockFileSystemProvider } from './fixtures/mock-fs-provider.ts';
+
+const require = createRequire(import.meta.url);
+
+// Compile-time type contract assertions for ExtractEs3PasswordOptions
+const _validMetadataOpt: ExtractEs3PasswordOptions = { maxMetadataBytes: 1024 };
+// @ts-expect-error maxMetadataBytes must be a number
+const _invalidMetadataOpt: ExtractEs3PasswordOptions = { maxMetadataBytes: '32mb' };
+void _validMetadataOpt;
+void _invalidMetadataOpt;
 
 function encodeUnityString(str: string): Buffer {
   const strBuf = Buffer.from(str, 'utf8');
@@ -126,6 +138,59 @@ function buildEncryptedEs3(plainBytes: Buffer, password: string, iv: Buffer): Bu
   const key = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), iv, 100, 16, 'sha1');
   const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
   return Buffer.concat([iv, cipher.update(plainBytes), cipher.final()]);
+}
+
+type Il2CppPairLayout = 'length-first' | 'index-first';
+
+function buildSyntheticIl2CppMetadata(
+  entries: Array<string | Buffer>,
+  options: {
+    magic?: number;
+    version?: number;
+    layout?: Il2CppPairLayout;
+    headerPaddingBytes?: number;
+  } = {}
+): Buffer {
+  const magic = options.magic ?? 0xfab11baf;
+  const version = options.version ?? 29;
+  const layout = options.layout ?? 'length-first';
+  const headerSize = 24 + (options.headerPaddingBytes ?? 0);
+
+  const dataChunks: Buffer[] = [];
+  const tableBuf = Buffer.alloc(entries.length * 8);
+  let cursor = 0;
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const raw =
+      typeof entries[i] === 'string'
+        ? Buffer.from(entries[i] as string, 'utf8')
+        : (entries[i] as Buffer);
+    if (layout === 'length-first') {
+      tableBuf.writeUInt32LE(raw.length, i * 8);
+      tableBuf.writeUInt32LE(cursor, i * 8 + 4);
+    } else {
+      tableBuf.writeUInt32LE(cursor, i * 8);
+      tableBuf.writeUInt32LE(raw.length, i * 8 + 4);
+    }
+    dataChunks.push(raw);
+    cursor += raw.length;
+  }
+
+  const dataBuf = Buffer.concat(dataChunks);
+  const stringLiteralOffset = headerSize;
+  const stringLiteralSize = tableBuf.length;
+  const stringLiteralDataOffset = headerSize + stringLiteralSize;
+  const stringLiteralDataSize = dataBuf.length;
+
+  const header = Buffer.alloc(headerSize);
+  header.writeUInt32LE(magic >>> 0, 0x00);
+  header.writeUInt32LE(version >>> 0, 0x04);
+  header.writeUInt32LE(stringLiteralOffset, 0x08);
+  header.writeUInt32LE(stringLiteralSize, 0x0c);
+  header.writeUInt32LE(stringLiteralDataOffset, 0x10);
+  header.writeUInt32LE(stringLiteralDataSize, 0x14);
+
+  return Buffer.concat([header, tableBuf, dataBuf]);
 }
 
 function createLoggerSpy(): {
@@ -403,5 +468,516 @@ describe('extractUnityEs3PasswordCandidates (Stage 1-3)', () => {
       code: 'EPERM',
     });
     assert.equal(JSON.stringify(warnLogs[0]).includes('/secret/dir'), false);
+  });
+});
+
+describe('extractUnityEs3PasswordCandidates (Stage 2b IL2CPP global-metadata.dat)', () => {
+  it('extracts and ranks mixed-character password literals among >1,000 noise/framework literals across both pair layouts and decrypts ES3 saves', async () => {
+    const noisePool: string[] = [];
+    for (let i = 0; i < 1200; i += 1) {
+      switch (i % 12) {
+        case 0:
+          noisePool.push(`https://example.com/api/v1/item_${i}`);
+          break;
+        case 1:
+          noisePool.push(`Assets/Prefabs/Characters/Hero_${i}.prefab`);
+          break;
+        case 2:
+          noisePool.push(`Value {0:N2} of item_${i}`);
+          break;
+        case 3:
+          noisePool.push(`<color=#ffffff>Label_${i}</color>`);
+          break;
+        case 4:
+          noisePool.push(`UnityEngine.UI.Element_${i}`);
+          break;
+        case 5:
+          noisePool.push(`System.Collections.Generic.List_${i}`);
+          break;
+        case 6:
+          noisePool.push(`Microsoft.Win32.SafeHandle_${i}`);
+          break;
+        case 7:
+          noisePool.push(`Mono.Security.Protocol_${i}`);
+          break;
+        case 8:
+          noisePool.push(`Sirenix.OdinInspector.Attr_${i}`);
+          break;
+        case 9:
+          noisePool.push(`TMPro.TextMeshProUGUI_${i}`);
+          break;
+        case 10:
+          noisePool.push(`ES3Internal.ES3Reader_${i}`);
+          break;
+        default:
+          noisePool.push(`playerStatValue${i}`);
+          break;
+      }
+    }
+    // Insert real mixed-character password past position 900 (well beyond MAX_ES3_CANDIDATES=512)
+    noisePool.splice(950, 0, '12@3hga%^59');
+
+    for (const layout of ['length-first', 'index-first'] as const) {
+      const fs = new MockFileSystemProvider();
+      fs.writeFile(
+        `C:/Games/Il2Cpp_${layout}/Il2Cpp_${layout}_Data/il2cpp_data/Metadata/global-metadata.dat`,
+        buildSyntheticIl2CppMetadata(noisePool, { layout, version: 29 })
+      );
+
+      const candidates = await YumeEngine.extractEs3PasswordCandidates(
+        `C:\\Games\\Il2Cpp_${layout}\\Il2Cpp_${layout}.exe`,
+        fs
+      );
+
+      assert.ok(candidates.length <= MAX_ES3_CANDIDATES + 3);
+      assert.equal(candidates[0], '12@3hga%^59');
+      assert.equal(candidates.some((c) => c.startsWith('https://')), false);
+      assert.equal(candidates.some((c) => c.startsWith('UnityEngine.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('System.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('Microsoft.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('Mono.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('Sirenix.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('TMPro.')), false);
+      assert.equal(candidates.some((c) => c.startsWith('ES3Internal.')), false);
+      assert.equal(candidates.some((c) => c.includes('<color=')), false);
+      assert.equal(candidates.some((c) => c.includes('{0:N2}')), false);
+      assert.equal(candidates.some((c) => c.endsWith('.prefab')), false);
+
+      const iv = Buffer.from('100f0e0d0c0b0a090807060504030201', 'hex');
+      const enc = buildEncryptedEs3(Buffer.from('{"hp":{"__type":"int","value":777}}'), '12@3hga%^59', iv);
+      const decoded = UnityEs3SaveCodec.decode(enc, { options: { password: candidates[0] } });
+      assert.equal((decoded.hp as { value: number }).value, 777);
+    }
+  });
+
+  it('enforces IL2CPP header version boundaries (accepts 24 and 35, skips 23 and 36)', async () => {
+    for (const [version, expected] of [
+      [23, false],
+      [24, true],
+      [35, true],
+      [36, false],
+    ] as const) {
+      const fs = new MockFileSystemProvider();
+      fs.writeFile(
+        '/games/VerTest/VerTest_Data/il2cpp_data/Metadata/global-metadata.dat',
+        buildSyntheticIl2CppMetadata(['VersionBoundaryKey!9'], { version })
+      );
+      const { logger, logs } = createLoggerSpy();
+      const candidates = await YumeEngine.extractEs3PasswordCandidates(
+        '/games/VerTest/VerTest.exe',
+        fs,
+        { logger }
+      );
+      assert.equal(candidates.includes('VersionBoundaryKey!9'), expected, `version=${version}`);
+      const skipLogs = logs.filter(
+        (l) =>
+          l.level === 'debug' &&
+          l.context?.stage === 'il2cpp-metadata' &&
+          l.context?.reason === 'unsupported-version'
+      );
+      assert.equal(skipLogs.length, expected ? 0 : 1);
+      if (!expected) {
+        assert.deepEqual(skipLogs[0].context, {
+          stage: 'il2cpp-metadata',
+          fileName: 'global-metadata.dat',
+          reason: 'unsupported-version',
+          version,
+        });
+      }
+    }
+  });
+
+  it('handles Managed/Metadata fallback, corrupt-stub fallback, path priority, Stage 1/2/2b/3 dedup, and macOS .app parity', async () => {
+    // (a) Managed/Metadata fallback when il2cpp_data is absent
+    const managedOnlyFs = new MockFileSystemProvider();
+    managedOnlyFs.writeFile(
+      '/games/ManagedOnly/ManagedOnly_Data/Managed/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['ManagedOnlyKey!2'])
+    );
+    const managedRes = await YumeEngine.extractEs3PasswordCandidates(
+      '/games/ManagedOnly/ManagedOnly.exe',
+      managedOnlyFs
+    );
+    assert.equal(managedRes[0], 'ManagedOnlyKey!2');
+
+    // (b) Corrupt stub at il2cpp_data falls back to Managed/Metadata with debug log
+    for (const stub of [
+      Buffer.from([0x01, 0x02, 0x03]), // < 24-byte truncated header
+      buildSyntheticIl2CppMetadata(['IgnoredKey'], { magic: 0x12345678 }), // invalid magic
+    ]) {
+      const stubFs = new MockFileSystemProvider();
+      stubFs.writeFile(
+        '/games/StubFallback/StubFallback_Data/il2cpp_data/Metadata/global-metadata.dat',
+        stub
+      );
+      stubFs.writeFile(
+        '/games/StubFallback/StubFallback_Data/Managed/Metadata/global-metadata.dat',
+        buildSyntheticIl2CppMetadata(['FallbackIl2CppKey!'])
+      );
+      const { logger, logs } = createLoggerSpy();
+      const res = await YumeEngine.extractEs3PasswordCandidates(
+        '/games/StubFallback/StubFallback.exe',
+        stubFs,
+        { logger }
+      );
+      assert.ok(res.includes('FallbackIl2CppKey!'));
+      const debugSkip = logs.find(
+        (l) => l.level === 'debug' && l.context?.stage === 'il2cpp-metadata'
+      );
+      assert.ok(debugSkip);
+      assert.equal(debugSkip.context?.fileName, 'global-metadata.dat');
+      assert.ok(typeof debugSkip.context?.reason === 'string');
+      assert.ok('version' in (debugSkip.context ?? {}));
+      assert.equal(JSON.stringify(debugSkip).includes('/games/StubFallback'), false);
+      assert.equal(JSON.stringify(debugSkip).includes('FallbackIl2CppKey!'), false);
+    }
+
+    // (c) Priority order when both il2cpp_data and Managed/Metadata exist
+    const bothFs = new MockFileSystemProvider();
+    bothFs.writeFile(
+      '/games/Both/Both_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['PrimaryIl2CppKey!1'])
+    );
+    bothFs.writeFile(
+      '/games/Both/Both_Data/Managed/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['SecondaryManagedKey!2'])
+    );
+    const bothRes = await YumeEngine.extractEs3PasswordCandidates('/games/Both/Both.exe', bothFs);
+    assert.ok(bothRes.includes('PrimaryIl2CppKey!1'));
+    assert.equal(bothRes.includes('SecondaryManagedKey!2'), false);
+
+    // (d) Stage 1/2/2b/3 deduplication and priority order
+    const dedupFs = new MockFileSystemProvider();
+    dedupFs.writeFile(
+      '/games/Dedup/Dedup_Data/resources.assets',
+      buildSyntheticEs3Assets(['Stage1Key!', 'SharedKey!'])
+    );
+    dedupFs.writeFile(
+      '/games/Dedup/Dedup_Data/Managed/Assembly-CSharp.dll',
+      buildSyntheticDotNetDll(['Stage2Key!', 'SharedKey!'])
+    );
+    dedupFs.writeFile(
+      '/games/Dedup/Dedup_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['SharedKey!', 'Stage2Key!', 'Il2CppUnique!9', 'password', '123456'])
+    );
+    const dedupRes = await YumeEngine.extractEs3PasswordCandidates('/games/Dedup/Dedup.exe', dedupFs);
+    assert.equal(new Set(dedupRes).size, dedupRes.length);
+    const idxS1 = dedupRes.indexOf('Stage1Key!');
+    const idxShared = dedupRes.indexOf('SharedKey!');
+    const idxS2 = dedupRes.indexOf('Stage2Key!');
+    const idx2b = dedupRes.indexOf('Il2CppUnique!9');
+    const idxEmptyDefault = dedupRes.indexOf('');
+    assert.ok(idxS1 >= 0 && idxShared > idxS1);
+    assert.ok(idxS2 > idxShared);
+    assert.ok(idx2b > idxS2);
+    assert.ok(idxEmptyDefault > idx2b);
+
+    // (e) macOS .app bundle Stage 2b parity
+    const macFs = new MockFileSystemProvider();
+    macFs.writeFile(
+      '/Games/MacGame.app/Contents/Resources/Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['MacIl2CppSecret!8'])
+    );
+    const macOuter = await YumeEngine.extractEs3PasswordCandidates('/Games/MacGame.app', macFs);
+    const macInner = await YumeEngine.extractEs3PasswordCandidates(
+      '/Games/MacGame.app/Contents/MacOS/MacGame',
+      macFs
+    );
+    assert.equal(macOuter[0], 'MacIl2CppSecret!8');
+    assert.equal(macInner[0], 'MacIl2CppSecret!8');
+  });
+
+  it('enforces maxMetadataBytes bounds, non-positive fallback, EPERM warn logs, and debug telemetry without path/secret leaks', async () => {
+    const baseFs = new MockFileSystemProvider();
+    const metaBuf = buildSyntheticIl2CppMetadata(['BoundedMetaKey!1'], {
+      headerPaddingBytes: 256,
+    });
+    baseFs.writeFile(
+      '/secret/dir/MetaBounds/MetaBounds_Data/il2cpp_data/Metadata/global-metadata.dat',
+      metaBuf
+    );
+
+    // Tight maxMetadataBytes truncates table below dataOffset -> skipped safely as out-of-bounds
+    const { logger: tightLogger, logs: tightLogs } = createLoggerSpy();
+    const tightRes = await YumeEngine.extractEs3PasswordCandidates(
+      '/secret/dir/MetaBounds/MetaBounds.exe',
+      baseFs,
+      { maxMetadataBytes: 64, logger: tightLogger }
+    );
+    assert.equal(tightRes.includes('BoundedMetaKey!1'), false);
+    const oobLog = tightLogs.find(
+      (l) => l.level === 'debug' && l.context?.reason === 'out-of-bounds'
+    );
+    assert.ok(oobLog);
+    assert.deepEqual(oobLog.context, {
+      stage: 'il2cpp-metadata',
+      fileName: 'global-metadata.dat',
+      reason: 'out-of-bounds',
+      version: 29,
+    });
+    assert.equal(JSON.stringify(oobLog).includes('/secret/dir'), false);
+
+    // Non-positive maxMetadataBytes (0 / -1) falls back to DEFAULT_MAX_METADATA_BYTES
+    for (const badLimit of [0, -1]) {
+      const okRes = await YumeEngine.extractEs3PasswordCandidates(
+        '/secret/dir/MetaBounds/MetaBounds.exe',
+        baseFs,
+        { maxMetadataBytes: badLimit }
+      );
+      assert.equal(okRes[0], 'BoundedMetaKey!1');
+    }
+
+    // EPERM error logs { stage: 'il2cpp-metadata', fileName: 'global-metadata.dat', code: 'EPERM' }
+    const epermTarget = '/secret/dir/MetaBounds/MetaBounds_Data/il2cpp_data/Metadata/global-metadata.dat';
+    const { logger: epermLogger, logs: epermLogs } = createLoggerSpy();
+    const epermFs: IFileSystem = {
+      stat: async (p) => {
+        if (p === epermTarget) {
+          return { size: 128, isDirectory: () => false, isFile: () => true };
+        }
+        return baseFs.stat(p);
+      },
+      readdir: (p) => baseFs.readdir(p),
+      exists: (p) => baseFs.exists(p),
+      readFile: (p, enc) => baseFs.readFile(p, enc),
+      open: async (p) => {
+        if (p === epermTarget) {
+          throw Object.assign(
+            new Error(`EPERM: operation not permitted, open '${p}' (secret=HiddenPass!)`),
+            { code: 'EPERM' }
+          );
+        }
+        return baseFs.open(p);
+      },
+    };
+    const epermRes = await YumeEngine.extractEs3PasswordCandidates(
+      '/secret/dir/MetaBounds/MetaBounds.exe',
+      epermFs,
+      { logger: epermLogger }
+    );
+    assert.deepEqual(epermRes, ['password', '', '123456']);
+    const warnLogs = epermLogs.filter((l) => l.level === 'warn');
+    assert.equal(warnLogs.length, 1);
+    assert.deepEqual(warnLogs[0].context, {
+      stage: 'il2cpp-metadata',
+      fileName: 'global-metadata.dat',
+      code: 'EPERM',
+    });
+    assert.equal(JSON.stringify(warnLogs).includes('/secret/dir'), false);
+    assert.equal(JSON.stringify(warnLogs).includes('HiddenPass!'), false);
+  });
+
+  it('continues to Managed/Metadata/global-metadata.dat when il2cpp_data/Metadata/global-metadata.dat yields zero candidates', async () => {
+    const fsFallback = new MockFileSystemProvider();
+    fsFallback.writeFile(
+      '/games/EmptyPrimary/EmptyPrimary_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['a', 'http://localhost', 'UnityEngine.Object', 'Assets/Prefabs/Hero.prefab'])
+    );
+    fsFallback.writeFile(
+      '/games/EmptyPrimary/EmptyPrimary_Data/Managed/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['FallbackSecret!9'])
+    );
+
+    const res = await YumeEngine.extractEs3PasswordCandidates(
+      '/games/EmptyPrimary/EmptyPrimary.exe',
+      fsFallback
+    );
+    assert.equal(res[0], 'FallbackSecret!9');
+  });
+
+  it('guards truncated/corrupt/oversized IL2CPP tables, 1-entry auto-detection, and pre/mid-scan/mid-read AbortSignal cancellation', async () => {
+    // (a) Minimal 1-entry synthetic global-metadata.dat for both layouts
+    for (const layout of ['length-first', 'index-first'] as const) {
+      const oneFs = new MockFileSystemProvider();
+      oneFs.writeFile(
+        '/games/OneEntry/OneEntry_Data/il2cpp_data/Metadata/global-metadata.dat',
+        buildSyntheticIl2CppMetadata(['SoloIl2Cpp!7'], { layout })
+      );
+      const oneRes = await YumeEngine.extractEs3PasswordCandidates('/games/OneEntry/OneEntry.exe', oneFs);
+      assert.equal(oneRes[0], 'SoloIl2Cpp!7');
+    }
+
+    // (b) Truncated (<24B), wrong magic, oversized offsets, 257-byte entry, invalid UTF-8 / control bytes
+    const corruptFs = new MockFileSystemProvider();
+    corruptFs.writeFile(
+      '/games/Trunc/Trunc_Data/il2cpp_data/Metadata/global-metadata.dat',
+      Buffer.alloc(12, 0xaa)
+    );
+    const truncRes = await YumeEngine.extractEs3PasswordCandidates('/games/Trunc/Trunc.exe', corruptFs);
+    assert.deepEqual(truncRes, ['password', '', '123456']);
+
+    const oversizedBuf = Buffer.alloc(64);
+    oversizedBuf.writeUInt32LE(0xfab11baf, 0);
+    oversizedBuf.writeUInt32LE(29, 4);
+    oversizedBuf.writeUInt32LE(24, 8);
+    oversizedBuf.writeUInt32LE(8, 12);
+    oversizedBuf.writeUInt32LE(32, 16);
+    oversizedBuf.writeUInt32LE(99999, 20);
+    corruptFs.writeFile(
+      '/games/OversizeOff/OversizeOff_Data/il2cpp_data/Metadata/global-metadata.dat',
+      oversizedBuf
+    );
+    const oversizeRes = await YumeEngine.extractEs3PasswordCandidates(
+      '/games/OversizeOff/OversizeOff.exe',
+      corruptFs
+    );
+    assert.deepEqual(oversizeRes, ['password', '', '123456']);
+
+    const edgeFs = new MockFileSystemProvider();
+    edgeFs.writeFile(
+      '/games/Edge/Edge_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata([
+        'A'.repeat(MAX_ES3_CANDIDATE_BYTES + 1), // 257 bytes -> skipped O(1)
+        Buffer.from([0xff, 0xfe, 0x41, 0x42]), // invalid UTF-8 -> \uFFFD -> filtered
+        'bad\x00nul', // control byte -> filtered
+        'ValidAfterEdge!5',
+      ])
+    );
+    const edgeRes = await YumeEngine.extractEs3PasswordCandidates('/games/Edge/Edge.exe', edgeFs);
+    assert.equal(edgeRes[0], 'ValidAfterEdge!5');
+    assert.equal(edgeRes.some((c) => c.length > MAX_ES3_CANDIDATE_BYTES), false);
+    assert.equal(edgeRes.some((c) => c.includes('\uFFFD') || /[\x00-\x1f\x7f]/.test(c)), false);
+
+    // (c) Dedicated mid-read abort on a small (<1,024-entry) global-metadata.dat fixture
+    const abortFs = new MockFileSystemProvider();
+    abortFs.writeFile(
+      '/games/AbortMeta/AbortMeta_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['SmallMetaKey!1'])
+    );
+    const midReadController = new AbortController();
+    let midReadClosed = false;
+    const spyAbortFs: IFileSystem = {
+      stat: (p) => abortFs.stat(p),
+      readdir: (p) => abortFs.readdir(p),
+      exists: (p) => abortFs.exists(p),
+      readFile: (p, enc) => abortFs.readFile(p, enc),
+      async open(p): Promise<IFileHandle> {
+        const inner = await abortFs.open(p);
+        return {
+          read: async (off, len) => {
+            midReadController.abort();
+            return inner.read(off, len);
+          },
+          close: async () => {
+            midReadClosed = true;
+            return inner.close();
+          },
+        };
+      },
+    };
+    await assert.rejects(
+      () =>
+        extractUnityEs3PasswordCandidates('/games/AbortMeta/AbortMeta.exe', spyAbortFs, {
+          signal: midReadController.signal,
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+    );
+    assert.equal(midReadClosed, true);
+
+    // (d) Mid-scan abort inside scanIl2CppMetadataBuffer (>1,024 entries periodic check)
+    const manyEntries = Array.from({ length: 1500 }, (_, i) => `ScanKey_${i}!`);
+    abortFs.writeFile(
+      '/games/AbortScan/AbortScan_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(manyEntries)
+    );
+    const midScanController = new AbortController();
+    let readResolved = false;
+    let postReadCheckCount = 0;
+    const scanSignal = new Proxy(midScanController.signal, {
+      get(target, prop) {
+        if (prop === 'throwIfAborted') {
+          return () => {
+            if (readResolved) {
+              postReadCheckCount += 1;
+              // Call 1 = readBoundedFile post-read, Call 2 = scanIl2CppMetadataBuffer entry, Call 3 = loop iteration 1024
+              if (postReadCheckCount >= 3) {
+                midScanController.abort();
+              }
+            }
+            AbortSignal.prototype.throwIfAborted.call(target);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const scanAbortFs: IFileSystem = {
+      stat: (p) => abortFs.stat(p),
+      readdir: (p) => abortFs.readdir(p),
+      exists: (p) => abortFs.exists(p),
+      readFile: (p, enc) => abortFs.readFile(p, enc),
+      async open(p): Promise<IFileHandle> {
+        const inner = await abortFs.open(p);
+        return {
+          read: async (off, len) => {
+            const data = await inner.read(off, len);
+            readResolved = true;
+            return data;
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+    await assert.rejects(
+      () =>
+        extractUnityEs3PasswordCandidates('/games/AbortScan/AbortScan.exe', scanAbortFs, {
+          signal: scanSignal,
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError'
+    );
+    assert.equal(postReadCheckCount, 3);
+  });
+
+  it('short-circuits Stage 2b without opening global-metadata.dat when Stage 1 or Stage 2 saturates maxCandidates', async () => {
+    const baseFs = new MockFileSystemProvider();
+    baseFs.writeFile(
+      '/games/Sat1/Sat1_Data/resources.assets',
+      buildSyntheticEs3Assets(['S1_A', 'S1_B', 'S1_C'])
+    );
+    baseFs.writeFile(
+      '/games/Sat1/Sat1_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['ShouldNotRead1'])
+    );
+
+    baseFs.writeFile(
+      '/games/Sat2/Sat2_Data/Managed/Assembly-CSharp.dll',
+      buildSyntheticDotNetDll(['S2_A', 'S2_B'])
+    );
+    baseFs.writeFile(
+      '/games/Sat2/Sat2_Data/il2cpp_data/Metadata/global-metadata.dat',
+      buildSyntheticIl2CppMetadata(['ShouldNotRead2'])
+    );
+
+    const openedPaths: string[] = [];
+    const spyFs: IFileSystem = {
+      stat: (p) => baseFs.stat(p),
+      readdir: (p) => baseFs.readdir(p),
+      exists: (p) => baseFs.exists(p),
+      readFile: (p, enc) => baseFs.readFile(p, enc),
+      async open(p) {
+        openedPaths.push(p);
+        return baseFs.open(p);
+      },
+    };
+
+    const res1 = await YumeEngine.extractEs3PasswordCandidates('/games/Sat1/Sat1.exe', spyFs, {
+      maxCandidates: 2,
+    });
+    assert.deepEqual(res1.slice(0, 2), ['S1_A', 'S1_B']);
+    assert.equal(openedPaths.some((p) => p.includes('global-metadata.dat')), false);
+
+    openedPaths.length = 0;
+    const res2 = await YumeEngine.extractEs3PasswordCandidates('/games/Sat2/Sat2.exe', spyFs, {
+      maxCandidates: 2,
+    });
+    assert.deepEqual(res2.slice(0, 2), ['S2_A', 'S2_B']);
+    assert.equal(openedPaths.some((p) => p.includes('global-metadata.dat')), false);
+  });
+
+  it('exports DEFAULT_MAX_METADATA_BYTES identically across ESM and CJS entrypoints', () => {
+    const cjs = require('../dist/index.cjs');
+    assert.equal(DEFAULT_MAX_METADATA_BYTES, 32 * 1024 * 1024);
+    assert.equal(cjs.DEFAULT_MAX_METADATA_BYTES, DEFAULT_MAX_METADATA_BYTES);
+    assert.equal('scoreIl2CppPasswordLiteral' in cjs, false);
   });
 });

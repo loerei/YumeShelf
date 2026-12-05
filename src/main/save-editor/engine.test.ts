@@ -989,6 +989,174 @@ describe('SaveDataEngine', () => {
     });
   });
 
+  describe('Unity ES3 (.dat) & IL2CPP Auto-Key Integration, Listing & Rename Parity', () => {
+    function buildSyntheticIl2CppMetadata(entries: string[]): Buffer {
+      const headerSize = 24;
+      const dataChunks: Buffer[] = [];
+      const tableBuf = Buffer.alloc(entries.length * 8);
+      let cursor = 0;
+
+      for (let i = 0; i < entries.length; i += 1) {
+        const raw = Buffer.from(entries[i]!, 'utf8');
+        tableBuf.writeUInt32LE(raw.length, i * 8);
+        tableBuf.writeUInt32LE(cursor, i * 8 + 4);
+        dataChunks.push(raw);
+        cursor += raw.length;
+      }
+
+      const dataBuf = Buffer.concat(dataChunks);
+      const stringLiteralOffset = headerSize;
+      const stringLiteralSize = tableBuf.length;
+      const stringLiteralDataOffset = headerSize + stringLiteralSize;
+      const stringLiteralDataSize = dataBuf.length;
+
+      const header = Buffer.alloc(headerSize);
+      header.writeUInt32LE(0xfab11baf >>> 0, 0x00);
+      header.writeUInt32LE(29, 0x04);
+      header.writeUInt32LE(stringLiteralOffset, 0x08);
+      header.writeUInt32LE(stringLiteralSize, 0x0c);
+      header.writeUInt32LE(stringLiteralDataOffset, 0x10);
+      header.writeUInt32LE(stringLiteralDataSize, 0x14);
+
+      return Buffer.concat([header, tableBuf, dataBuf]);
+    }
+
+    function encryptEs3Payload(plainText: string, password: string): Buffer {
+      const iv = crypto.randomBytes(16);
+      const key = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), iv, 100, 16, 'sha1');
+      const cipher = crypto.createCipheriv('aes-128-cbc', key, iv);
+      return Buffer.concat([iv, cipher.update(Buffer.from(plainText, 'utf8')), cipher.final()]);
+    }
+
+    function decryptEs3Payload(encryptedBuf: Buffer, password: string): string {
+      const iv = encryptedBuf.subarray(0, 16);
+      const ciphertext = encryptedBuf.subarray(16);
+      const key = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), iv, 100, 16, 'sha1');
+      const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    }
+
+    it('supports listSaveFiles, IL2CPP global-metadata.dat auto-key loadSave, surgical writeSave, and renameSave on .dat saves via createSaveEditorService', async () => {
+      const exePath = path.resolve('/game/Il2CppGame.exe');
+      const saveDir = path.resolve('/game/save');
+      const metadataPath = path.resolve('/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat');
+      const password = '12@3hga%^59';
+      const plainWire =
+        '{3200030:{"__type":"System.Int32","value":42},{"x":0,"y":0}:{"__type":"CellData","value":{"hp":100}}}';
+      const encryptedDat = encryptEs3Payload(plainWire, password);
+      const binaryFormatterDat = Buffer.alloc(32);
+      Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]).copy(binaryFormatterDat, 0);
+
+      const metadataBuf = buildSyntheticIl2CppMetadata([
+        'UnityEngine.CoreModule',
+        'https://example.com/status',
+        password,
+        'System.Collections.Generic.Dictionary',
+      ]);
+
+      const vfs = createVirtualFs({
+        [exePath]: Buffer.from('MZ'),
+        [metadataPath]: metadataBuf,
+        [path.join(saveDir, 'ConfigData.dat')]: encryptedDat,
+        [path.join(saveDir, 'GameRunData.dat.bak')]: encryptedDat,
+        [path.join(saveDir, 'BinaryFormatterProbe.dat')]: binaryFormatterDat,
+      });
+
+      const extractSpy = vi.spyOn(YumeEngine, 'extractEs3PasswordCandidates');
+      const service = createSaveEditorService({
+        libraryState: {
+          getGameRecord: vi.fn(async () => ({ exePath, engine: 'Unity' })),
+          setGameEs3Password: vi.fn(),
+        },
+        saveFolderResolver: {
+          resolveSaveFolder: vi.fn(async () => ({ path: saveDir, engine: ' Unity ' })),
+        },
+        translationsDir: path.resolve('/mock-translations'),
+        fs: vfs.customFs,
+        fsPromises: vfs.customFs.promises,
+      });
+
+      const listed = await service.listSaveFiles('g1');
+      expect(listed).toEqual(['ConfigData.dat']);
+
+      const loaded = await service.loadSaveData('g1', 'ConfigData.dat');
+      expect(extractSpy).toHaveBeenCalledTimes(1);
+      expect(loaded.strategy).toBe('unity-es3');
+      expect(loaded.data['3200030'].value).toBe(42);
+      expect(loaded.data['{"x":0,"y":0}'].value).toEqual({ hp: 100 });
+
+      const writeRes = await service.writeSaveData({
+        gameKey: 'g1',
+        fileName: 'ConfigData.dat',
+        updates: { 'variables:3200030': 99 },
+        options: { isUpdates: true },
+      });
+      expect(writeRes).toEqual({ ok: true });
+
+      const rewrittenRaw = vfs.entries.get(path.join(saveDir, 'ConfigData.dat'))?.content;
+      expect(rewrittenRaw).toBeDefined();
+      const decryptedWire = decryptEs3Payload(rewrittenRaw!, password);
+      expect(decryptedWire).toContain('{"x":0,"y":0}:{');
+      expect(decryptedWire).not.toContain('"{\\"x\\":0,\\"y\\":0}"');
+
+      const reloaded = await service.loadSaveData('g1', 'ConfigData.dat');
+      expect(reloaded.data['3200030'].value).toBe(99);
+      expect(reloaded.data['{"x":0,"y":0}'].value).toEqual({ hp: 100 });
+
+      const renameRes = await service.renameSaveFile('g1', 'ConfigData.dat', 'ConfigDataRenamed.dat');
+      expect(renameRes).toEqual({ ok: true, renamed: true, fileName: 'ConfigDataRenamed.dat' });
+
+      const afterRename = await service.loadSaveData('g1', 'ConfigDataRenamed.dat');
+      expect(afterRename.data['3200030'].value).toBe(99);
+
+      await expect(
+        service.renameSaveFile('g1', 'BinaryFormatterProbe.dat', 'Rejected.dat')
+      ).rejects.toThrow('Unsupported save file format');
+    });
+
+    it('handles mixed-case/whitespace Unity engine names in SaveDataEngine listSaveFiles and renameSave and rejects BinaryFormatter .dat renames', async () => {
+      const saveDir = path.resolve('/game/save');
+      const password = 'unity-dat-whitespace-key';
+      const encryptedDat = encryptEs3Payload(
+        '{3200030:{"__type":"System.Int32","value":7}}',
+        password
+      );
+      const binaryFormatterDat = Buffer.alloc(32);
+      Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]).copy(binaryFormatterDat, 0);
+
+      const vfs = createVirtualFs({
+        [path.join(saveDir, 'Slot1.dat')]: encryptedDat,
+        [path.join(saveDir, 'Slot1.dat.bak')]: encryptedDat,
+        [path.join(saveDir, 'BinaryFormatter.dat')]: binaryFormatterDat,
+      });
+
+      let currentEngine = ' Unity ';
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: currentEngine,
+          }),
+        })
+      );
+
+      expect(await engine.listSaveFiles('g1')).toEqual(['Slot1.dat']);
+      expect(await engine.renameSave('g1', 'Slot1.dat', 'Slot2.dat')).toEqual({
+        ok: true,
+        renamed: true,
+        fileName: 'Slot2.dat',
+      });
+
+      currentEngine = 'Unity';
+      await expect(
+        engine.renameSave('g1', 'BinaryFormatter.dat', 'RenamedBinary.dat')
+      ).rejects.toThrow('Unsupported save file format');
+    });
+  });
+
   describe('RPG Maker RGSS (.rxdata / .rvdata2) integration & metadata caching', () => {
     function buildRgssV3Archive(entries: Array<{ name: string; data: Buffer }>): Buffer {
       const advanceKey = (k: number) => (Math.imul(k, 7) + 3) >>> 0;

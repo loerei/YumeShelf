@@ -6,6 +6,21 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.6.0] - working
+
+### What Changed
+- Added Unity Easy Save 3 (ES3) `.dat` save file discovery, renaming, and editing alongside `.es3` and extensionless Unity saves while filtering out non-ES3 binary `.dat` files.
+- Added automatic ES3 password extraction from IL2CPP `global-metadata.dat` (`il2cpp_data/Metadata/` and `Managed/Metadata/`) when `ES3Defaults` or Mono assemblies are absent.
+- Added read/write support for ES3 saves containing non-string dictionary keys (such as `Dictionary<Vector2Int, T>` object keys, array keys, and boolean/null keys), preserving unquoted key wire syntax on save.
+
+### For the Nerds
+- [engine] Added Stage 2b (`il2cpp-metadata`) ES3 password literal extraction in `packages/yume-engine/src/save-codecs/es3-key-extractor.ts` with `DEFAULT_MAX_METADATA_BYTES` (32 MiB), `ExtractEs3PasswordOptions.maxMetadataBytes`, deterministic `(length, dataIndex)` / `(dataIndex, length)` table layout auto-detection, guarded `debug` telemetry, and `AbortSignal` cancellation.
+- [engine] Upgraded `UnityEs3SaveCodec` (`packages/yume-engine/src/save-codecs/unity-es3.ts`) with a linear-time `O(N)` stack-based non-string key normalizer (`normalizeEs3Json`), `ES3_WIRE_META` raw-key tracking (`serializeEs3Json` with cycle/depth guards and `JSON.stringify` edge-case parity), and case-insensitive `options.engine` sniffing.
+- [engine] Added `isNonEs3BinaryMagic` (`packages/yume-engine/src/save-codecs/binary-magic.ts`) and `isUnitySniffableSaveName` (`packages/yume-engine/src/save-codecs/index.ts`, exposed on `YumeEngine`) to scope `.dat` candidate detection strictly to Unity (`GZip`, `{...}` JSON, or 16-byte-aligned encrypted payloads) while excluding `.NET BinaryFormatter`, `SQLite`, `UnityFS`/`UnityWeb`/`UnityRaw`, `ZIP`, `RGSSAD`, Ruby Marshal, Flash `LSO`, and `GVAS`.
+- [save-editor] Updated `SaveDataEngine` (`src/main/save-editor/engine.ts`) with `isUnityEngine()` and `YumeEngine.isUnitySniffableSaveName()` across `listSaveFiles()`, `renameSave()`, and `assertUnitySniffedCandidate()` for symmetric `.dat` listing and rename parity.
+
+---
+
 ## [2.5.0] - 2026-12-04 — released
 
 ### What Changed

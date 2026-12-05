@@ -13,6 +13,9 @@ import {
   extractSaveSchema,
   applySaveUpdates,
   normalizeSaveStrategy,
+  normalizeEs3Json,
+  isCandidateSaveFile,
+  isUnitySniffableSaveName,
   type CanonicalSaveStrategy,
   type ShorthandSaveStrategy,
   type SaveCodecErrorCode,
@@ -351,6 +354,463 @@ describe('UnityEs3SaveCodec & Schema', () => {
     });
   });
 
+  describe('non-string ES3 dictionary keys, edge cases & serialization parity', () => {
+    it('round-trips ES3 Dictionary<Vector2Int, T> object keys unquoted through schema & updates', async () => {
+      const rawText = '{"grid":{{"x":0,"y":0}:{"hp":100,"visited":false},{"x":1,"y":-2}:{"hp":50,"visited":true}}}';
+      const rawBuf = Buffer.from(rawText, 'utf8');
+
+      assert.equal(detectSaveStrategy('GameRunData.dat', rawBuf, undefined, { engine: 'unity' }), 'unity-es3');
+
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', rawBuf);
+      assert.equal(decoded.grid['{"x":0,"y":0}'].hp, 100);
+      assert.equal(decoded.grid['{"x":1,"y":-2}'].visited, true);
+
+      const schema = extractSaveSchema('unity-es3', decoded);
+      const byId = new Map(schema.fields.map((f) => [f.id, f]));
+      assert.equal(byId.get('grid:{"x":0,"y":0}.hp')?.value, 100);
+      assert.equal(byId.get('grid:{"x":1,"y":-2}.visited')?.value, true);
+
+      const updatedBuf = await applySaveUpdates('unity-es3', rawBuf, {
+        'grid:{"x":0,"y":0}.hp': 777,
+        'grid:{"x":1,"y":-2}.visited': false,
+      });
+
+      const wireText = updatedBuf.toString('utf8');
+      assert.equal(wireText.includes('{"x":0,"y":0}:'), true);
+      assert.equal(wireText.includes('{"x":1,"y":-2}:'), true);
+      assert.equal(wireText.includes('"{\\"x\\":0,\\"y\\":0}":'), false);
+
+      const redecoded = await YumeEngine.decodeSaveFile('unity-es3', updatedBuf);
+      assert.equal(redecoded.grid['{"x":0,"y":0}'].hp, 777);
+      assert.equal(redecoded.grid['{"x":1,"y":-2}'].visited, false);
+    });
+
+    it('round-trips ES3 array, boolean, and null keys unquoted through schema & updates', async () => {
+      const rawText = '{"dict":{[1,2]:{"hp":10},true:{"mp":20},false:{"mp":30},null:{"sp":40}}}';
+      const rawBuf = Buffer.from(rawText, 'utf8');
+
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', rawBuf);
+      assert.equal(decoded.dict['[1,2]'].hp, 10);
+      assert.equal(decoded.dict['true'].mp, 20);
+      assert.equal(decoded.dict['false'].mp, 30);
+      assert.equal(decoded.dict['null'].sp, 40);
+
+      const schema = extractSaveSchema('unity-es3', decoded);
+      const byId = new Map(schema.fields.map((f) => [f.id, f]));
+      assert.equal(byId.get('dict:[1,2].hp')?.value, 10);
+      assert.equal(byId.get('dict:true.mp')?.value, 20);
+      assert.equal(byId.get('dict:false.mp')?.value, 30);
+      assert.equal(byId.get('dict:null.sp')?.value, 40);
+
+      const updatedBuf = await applySaveUpdates('unity-es3', rawBuf, {
+        'dict:[1,2].hp': 11,
+        'dict:true.mp': 22,
+        'dict:false.mp': 33,
+        'dict:null.sp': 44,
+      });
+
+      const wireText = updatedBuf.toString('utf8');
+      assert.equal(wireText.includes('[1,2]:'), true);
+      assert.equal(wireText.includes('true:'), true);
+      assert.equal(wireText.includes('false:'), true);
+      assert.equal(wireText.includes('null:'), true);
+      assert.equal(wireText.includes('"[1,2]":'), false);
+      assert.equal(wireText.includes('"true":'), false);
+      assert.equal(wireText.includes('"false":'), false);
+      assert.equal(wireText.includes('"null":'), false);
+
+      const redecoded = await YumeEngine.decodeSaveFile('unity-es3', updatedBuf);
+      assert.equal(redecoded.dict['[1,2]'].hp, 11);
+      assert.equal(redecoded.dict['true'].mp, 22);
+      assert.equal(redecoded.dict['false'].mp, 33);
+      assert.equal(redecoded.dict['null'].sp, 44);
+    });
+
+    it('preserves colliding quoted and unquoted keys on the same object without overwriting across decode and round-trip', async () => {
+      const payloads = [
+        '{"dict":{"{\\"x\\":0,\\"y\\":0}":{"label":"quoted","hp":10},{"x":0,"y":0}:{"label":"unquoted","hp":20}}}',
+        '{"dict":{{"x":0,"y":0}:{"label":"unquoted","hp":20},"{\\"x\\":0,\\"y\\":0}":{"label":"quoted","hp":10}}}',
+      ];
+
+      for (const rawText of payloads) {
+        const decoded = await YumeEngine.decodeSaveFile('unity-es3', Buffer.from(rawText, 'utf8'));
+        assert.deepEqual(decoded.dict['{"x":0,"y":0}'], { label: 'quoted', hp: 10 });
+        const entries = Object.entries(decoded.dict as Record<string, { label: string; hp: number }>);
+        assert.equal(entries.length, 2);
+        const unquotedEntry = entries.find(([k]) => k !== '{"x":0,"y":0}');
+        assert.ok(unquotedEntry);
+        assert.deepEqual(unquotedEntry[1], { label: 'unquoted', hp: 20 });
+
+        const reencoded = await YumeEngine.encodeSaveFile('unity-es3', decoded);
+        const wire = reencoded.toString('utf8');
+        assert.equal(wire.includes('"{\\"x\\":0,\\"y\\":0}":'), true);
+        assert.equal(wire.includes(',{"x":0,"y":0}:') || wire.includes('{{"x":0,"y":0}:'), true);
+
+        const redecoded = await YumeEngine.decodeSaveFile('unity-es3', reencoded);
+        assert.deepEqual(redecoded.dict['{"x":0,"y":0}'], { label: 'quoted', hp: 10 });
+        const redecodedUnquoted = Object.entries(
+          redecoded.dict as Record<string, { label: string; hp: number }>
+        ).find(([k]) => k !== '{"x":0,"y":0}');
+        assert.ok(redecodedUnquoted);
+        assert.deepEqual(redecodedUnquoted[1], { label: 'unquoted', hp: 20 });
+      }
+    });
+
+    it('normalizes nested unquoted keys inside rawKey for DTO projection and re-encodes outer key unquoted', async () => {
+      const rawKey = '{"pos":{1:2}}';
+      assert.equal(normalizeEs3Json(rawKey), '{"pos":{"1":2}}');
+
+      const rawText = `{"grid":{${rawKey}:{"hp":100}}}`;
+      const rawBuf = Buffer.from(rawText, 'utf8');
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', rawBuf);
+      assert.equal(decoded.grid['{"pos":{"1":2}}'].hp, 100);
+
+      const schema = extractSaveSchema('unity-es3', decoded);
+      assert.equal(schema.fields.find((f) => f.id === 'grid:{"pos":{"1":2}}.hp')?.value, 100);
+
+      const updatedBuf = await applySaveUpdates('unity-es3', rawBuf, {
+        'grid:{"pos":{"1":2}}.hp': 250,
+      });
+      const wire = updatedBuf.toString('utf8');
+      assert.equal(wire.includes('{"pos":{1:2}}:{"hp":250}'), true);
+
+      const redecoded = await YumeEngine.decodeSaveFile('unity-es3', updatedBuf);
+      assert.equal(redecoded.grid['{"pos":{"1":2}}'].hp, 250);
+    });
+
+    it('round-trips Mode 4 (AES+GZip) with non-string keys, preserving unquoted wire keys and redacting ES3_WIRE_META', async () => {
+      const rawText = '{"grid":{{"x":0,"y":0}:{"hp":50},[1,2]:{"mp":10},true:{"active":true}}}';
+      const iv = Buffer.from('0f1e2d3c4b5a69788796a5b4c3d2e1f0', 'hex');
+      const password = 'Mode4NonStringKeyPw!';
+      const enc4 = buildEncryptedEs3(Buffer.from(rawText, 'utf8'), password, iv, true);
+
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', enc4, {
+        options: { password },
+      });
+      const meta = decoded[ES3_WIRE_META];
+      assert.deepEqual(meta.toJSON(), {
+        encrypted: true,
+        compressed: true,
+        usedPassword: '[REDACTED]',
+      });
+      assert.deepEqual(Object.keys(meta), ['encrypted', 'compressed', 'toJSON']);
+      assert.equal(JSON.stringify(meta).includes('rawKeys'), false);
+      assert.equal(JSON.stringify(meta).includes(password), false);
+      assert.equal(inspect(decoded).includes(password), false);
+
+      const schema = extractSaveSchema('unity-es3', decoded);
+      assert.equal(schema.fields.find((f) => f.id === 'grid:{"x":0,"y":0}.hp')?.value, 50);
+
+      const updatedEnc = await applySaveUpdates(
+        'unity-es3',
+        enc4,
+        {
+          'grid:{"x":0,"y":0}.hp': 999,
+          'grid:[1,2].mp': 88,
+          'grid:true.active': false,
+        },
+        { password }
+      );
+
+      // Verify decrypted Mode 4 wire payload retains unquoted keys
+      const outIv = updatedEnc.subarray(0, 16);
+      const outKey = crypto.pbkdf2Sync(Buffer.from(password, 'utf8'), outIv, 100, 16, 'sha1');
+      const decipher = crypto.createDecipheriv('aes-128-cbc', outKey, outIv);
+      const decryptedGz = Buffer.concat([decipher.update(updatedEnc.subarray(16)), decipher.final()]);
+      const decryptedWire = zlib.gunzipSync(decryptedGz).toString('utf8');
+      assert.equal(decryptedWire.includes('{"x":0,"y":0}:{"hp":999}'), true);
+      assert.equal(decryptedWire.includes('[1,2]:{"mp":88}'), true);
+      assert.equal(decryptedWire.includes('true:{"active":false}'), true);
+
+      const redecoded = await YumeEngine.decodeSaveFile('unity-es3', updatedEnc, {
+        options: { password },
+      });
+      assert.equal(redecoded.grid['{"x":0,"y":0}'].hp, 999);
+      assert.equal(redecoded.grid['[1,2]'].mp, 88);
+      assert.equal(redecoded.grid['true'].active, false);
+    });
+
+    it('supports shallow-cloned root raw-key lookup and strips __proto__, _userMappings, and $type in serializeEs3Json', async () => {
+      const rawText = '{{"x":0,"y":0}:{"hp":100},"gold":50}';
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', Buffer.from(rawText, 'utf8'));
+
+      const cloned: Record<string, unknown> = {
+        ...decoded,
+        _userMappings: [{ offset: 1 }],
+        $type: 'UnityEs3Save',
+        [ES3_WIRE_META]: decoded[ES3_WIRE_META],
+      };
+      Object.defineProperty(cloned, '__proto__', {
+        value: { polluted: true },
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+
+      const encoded = UnityEs3SaveCodec.encode(cloned);
+      const wire = encoded.toString('utf8');
+      assert.equal(wire.includes('{"x":0,"y":0}:{"hp":100}'), true);
+      assert.equal(wire.includes('__proto__'), false);
+      assert.equal(wire.includes('_userMappings'), false);
+      assert.equal(wire.includes('$type'), false);
+      assert.equal((Object.prototype as Record<string, unknown>).polluted, undefined);
+    });
+
+    it('fails fast with SaveCodecError(PARSE_FAILED) on cycles and depth > 64 in serializeEs3Json', async () => {
+      const decoded = await YumeEngine.decodeSaveFile(
+        'unity-es3',
+        Buffer.from('{{"x":0,"y":0}:{"hp":100}}', 'utf8')
+      );
+
+      // Cycle
+      const cyclic: Record<string, unknown> = { ...decoded, [ES3_WIRE_META]: decoded[ES3_WIRE_META] };
+      cyclic.self = cyclic;
+      assert.throws(
+        () => UnityEs3SaveCodec.encode(cyclic),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      // Depth 64 succeeds
+      let ok64: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 63; i += 1) {
+        ok64 = { nested: ok64 };
+      }
+      const atBoundary: Record<string, unknown> = {
+        ...decoded,
+        deep: ok64,
+        [ES3_WIRE_META]: decoded[ES3_WIRE_META],
+      };
+      assert.doesNotThrow(() => UnityEs3SaveCodec.encode(atBoundary));
+
+      // Depth > 64 throws PARSE_FAILED
+      const overBoundary: Record<string, unknown> = {
+        ...decoded,
+        deep: { nested: ok64 },
+        [ES3_WIRE_META]: decoded[ES3_WIRE_META],
+      };
+      assert.throws(
+        () => UnityEs3SaveCodec.encode(overBoundary),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+    });
+
+    it('matches JSON.stringify semantics for undefined, function, symbol, non-finite numbers, and -0 in serializeEs3Json', async () => {
+      const decoded = await YumeEngine.decodeSaveFile(
+        'unity-es3',
+        Buffer.from('{{"x":0,"y":0}:{"hp":100}}', 'utf8')
+      );
+      decoded.undefProp = undefined;
+      decoded.fnProp = () => 42;
+      decoded.symProp = Symbol('ignored');
+      decoded.nanProp = Number.NaN;
+      decoded.infProp = Number.POSITIVE_INFINITY;
+      decoded.negInfProp = Number.NEGATIVE_INFINITY;
+      decoded.negZeroProp = -0;
+      decoded.arr = [1, undefined, () => 2, Symbol('el'), Number.NaN, Number.POSITIVE_INFINITY, -0, 'ok'];
+
+      const encoded = UnityEs3SaveCodec.encode(decoded);
+      const wire = encoded.toString('utf8');
+      assert.equal(wire.includes('{"x":0,"y":0}:{"hp":100}'), true);
+      assert.equal(wire.includes('undefProp'), false);
+      assert.equal(wire.includes('fnProp'), false);
+      assert.equal(wire.includes('symProp'), false);
+
+      const parsed = JSON.parse(normalizeEs3Json(wire));
+      assert.equal(Object.hasOwn(parsed, 'undefProp'), false);
+      assert.equal(Object.hasOwn(parsed, 'fnProp'), false);
+      assert.equal(Object.hasOwn(parsed, 'symProp'), false);
+      assert.equal(parsed.nanProp, null);
+      assert.equal(parsed.infProp, null);
+      assert.equal(parsed.negInfProp, null);
+      assert.equal(Object.is(parsed.negZeroProp, 0), true);
+      assert.deepEqual(parsed.arr, [1, null, null, null, null, null, 0, 'ok']);
+      assert.equal(Object.is(parsed.arr[6], 0), true);
+    });
+
+    it('preserves unquoted numeric dictionary keys (int, negative, decimal, scientific) across decode, edit, and encode', async () => {
+      const payload = '{"dict":{1:{"hp":10},-2:{"hp":20},3.5:{"hp":30},1e2:{"hp":40}},"label":"ok"}';
+      const rawBuf = Buffer.from(payload, 'utf8');
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', rawBuf);
+      assert.equal(decoded.dict['1'].hp, 10);
+      assert.equal(decoded.dict['-2'].hp, 20);
+      assert.equal(decoded.dict['3.5'].hp, 30);
+      assert.equal(decoded.dict['1e2'].hp, 40);
+
+      const updatedBuf = await applySaveUpdates('unity-es3', rawBuf, {
+        'dict:1.hp': 99,
+        'dict:-2.hp': 22,
+      });
+      const wire = updatedBuf.toString('utf8');
+      assert.equal(wire.includes('1:{"hp":99}'), true);
+      assert.equal(wire.includes('-2:{"hp":22}'), true);
+      assert.equal(wire.includes('3.5:{"hp":30}'), true);
+      assert.equal(wire.includes('1e2:{"hp":40}'), true);
+      assert.equal(wire.includes('"1":'), false);
+      assert.equal(wire.includes('"-2":'), false);
+    });
+
+    it('handles deeply nested ES3 payloads in restoreRawKeysInTree without overflowing the call stack', async () => {
+      const depth = 1500;
+      const deepPayload = '['.repeat(depth) + '{true:{"hp":1}}' + ']'.repeat(depth);
+      const wrapped = `{"deep":${deepPayload}}`;
+      const decoded = await YumeEngine.decodeSaveFile('unity-es3', Buffer.from(wrapped, 'utf8'));
+      let cursor: unknown = decoded.deep;
+      for (let i = 0; i < depth; i += 1) {
+        assert.ok(Array.isArray(cursor));
+        cursor = cursor[0];
+      }
+      assert.deepEqual(cursor, { true: { hp: 1 } });
+    });
+
+    it('does not alter or misclassify standard plain JSON with nested objects, arrays, booleans, null, or key-like strings', () => {
+      const plainJson =
+        '{"note":"{{\\"x\\":0}:1}","arr":[{"x":0},true,false,null,123],"nested":{"ok":true,"empty":null}}';
+      assert.equal(normalizeEs3Json(plainJson), plainJson);
+
+      const rem = Buffer.byteLength(plainJson, 'utf8') % 16;
+      const alignedPlainJson =
+        rem === 0 ? plainJson : plainJson.slice(0, -1) + ' '.repeat(16 - rem) + '}';
+      const alignedBuf = Buffer.from(alignedPlainJson, 'utf8');
+      assert.equal(alignedBuf.length % 16, 0);
+      assert.equal(normalizeEs3Json(alignedPlainJson), alignedPlainJson);
+      assert.equal(detectSaveStrategy('save.json', alignedBuf, undefined, { engine: 'unity' }), 'pure-json');
+      assert.equal(UnityEs3SaveCodec.sniff(alignedBuf, { engine: 'unity' }), false);
+    });
+
+    it('completes normalizeEs3Json and sniff in bounded O(N) linear time on unclosed and non-key bracket floods', () => {
+      const unclosed = '{'.repeat(16_384);
+      const nonKeyBraces = '{ ' + '{1} '.repeat(2_048) + '}';
+      const t0 = performance.now();
+      assert.equal(normalizeEs3Json(unclosed), unclosed);
+      assert.equal(UnityEs3SaveCodec.sniff(Buffer.alloc(16_384, 0x7b), { engine: 'unity' }), false);
+      assert.equal(normalizeEs3Json(nonKeyBraces), nonKeyBraces);
+      const elapsedMs = performance.now() - t0;
+      assert.ok(elapsedMs < 500, `Expected O(N) normalization < 500ms, took ${elapsedMs}ms`);
+    });
+  });
+
+  describe('scoped Unity .dat detection, engine normalization & binary magic exclusion', () => {
+    it('normalizes options.engine case-insensitively and trims whitespace across sniff, detectSaveStrategy, and isCandidateSaveFile', () => {
+      const iv = Buffer.from('0102030405060708090a0b0c0d0e0f10', 'hex');
+      const encryptedBuf = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', iv, false);
+      const gzipBuf = zlib.gzipSync(Buffer.from('{"hp":100}', 'utf8'));
+
+      assert.equal(UnityEs3SaveCodec.sniff(encryptedBuf, { engine: '  Unity  ' }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(gzipBuf, { engine: '  Unity  ' }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(gzipBuf, { engine: 'rpg-maker' }), false);
+      assert.equal(
+        detectSaveStrategy('ConfigData.dat', encryptedBuf, undefined, { engine: '  Unity  ' }),
+        'unity-es3'
+      );
+      assert.equal(
+        isCandidateSaveFile('ConfigData.dat', encryptedBuf, { engine: '  Unity  ', byteLength: 384 }),
+        true
+      );
+      assert.equal(
+        isCandidateSaveFile('ConfigData.dat', encryptedBuf, { engine: 'Unity', byteLength: 384 }),
+        true
+      );
+    });
+
+    it('accepts Unity .dat candidates while rejecting non-Unity .dat and all 8 non-ES3 binary magic families', () => {
+      const iv = Buffer.from('0102030405060708090a0b0c0d0e0f10', 'hex');
+      const encryptedBuf = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', iv, false);
+
+      assert.equal(
+        isCandidateSaveFile('ConfigData.dat', encryptedBuf, { engine: 'unity', byteLength: 384 }),
+        true
+      );
+      assert.equal(
+        isCandidateSaveFile('ConfigData.dat', encryptedBuf, { engine: 'rpg-maker', byteLength: 384 }),
+        false
+      );
+
+      const makeAligned32 = (header: Buffer | number[]): Buffer => {
+        const buf = Buffer.alloc(32, 0x00);
+        Buffer.from(header).copy(buf, 0);
+        return buf;
+      };
+
+      const nonEs3Samples: Array<{ label: string; buf: Buffer }> = [
+        { label: '.NET BinaryFormatter', buf: makeAligned32([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]) },
+        { label: 'SQLite format 3', buf: makeAligned32(Buffer.from('SQLite format 3\x00', 'ascii')) },
+        { label: 'UnityFS', buf: makeAligned32(Buffer.from('UnityFS\x00', 'ascii')) },
+        { label: 'UnityWeb', buf: makeAligned32(Buffer.from('UnityWeb\x00', 'ascii')) },
+        { label: 'UnityRaw', buf: makeAligned32(Buffer.from('UnityRaw\x00', 'ascii')) },
+        { label: 'ZIP (PK\\x03\\x04)', buf: makeAligned32([0x50, 0x4b, 0x03, 0x04]) },
+        { label: 'RGSSAD\\0', buf: makeAligned32(Buffer.from('RGSSAD\x00', 'ascii')) },
+        { label: 'Ruby Marshal (04 08 + type tag)', buf: makeAligned32([0x04, 0x08, 0x7b]) },
+        {
+          label: 'Flash LSO (00 bf + TCSO)',
+          buf: makeAligned32([0x00, 0xbf, 0x00, 0x00, 0x00, 0x16, 0x54, 0x43, 0x53, 0x4f]),
+        },
+        { label: 'Unreal GVAS', buf: makeAligned32(Buffer.from('GVAS', 'ascii')) },
+      ];
+
+      for (const { label, buf } of nonEs3Samples) {
+        assert.equal(
+          isCandidateSaveFile('Probe.dat', buf, { engine: 'unity', byteLength: 32 }),
+          false,
+          `${label}: isCandidateSaveFile should be false`
+        );
+        assert.equal(
+          UnityEs3SaveCodec.sniff(buf, { engine: 'unity' }),
+          false,
+          `${label}: UnityEs3SaveCodec.sniff should be false`
+        );
+        if (label === 'Ruby Marshal (04 08 + type tag)' || label === 'Flash LSO (00 bf + TCSO)') {
+          assert.notEqual(
+            detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
+            'unity-es3',
+            `${label}: detectSaveStrategy should not return unity-es3`
+          );
+        } else {
+          assert.equal(
+            detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
+            null,
+            `${label}: detectSaveStrategy should return null`
+          );
+        }
+      }
+
+      // Encrypted ES3 saves whose random 16-byte IV starts with `00 bf` (without TCSO) or `04 08` + non-tag byte are NOT excluded
+      const ivCollidingLsoPrefix = Buffer.from('00bf0102030405060708090a0b0c0d0e', 'hex');
+      const encLsoLikeIv = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', ivCollidingLsoPrefix, false);
+      assert.equal(isCandidateSaveFile('Save01.dat', encLsoLikeIv, { engine: 'unity', byteLength: encLsoLikeIv.length }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(encLsoLikeIv, { engine: 'unity' }), true);
+
+      const ivCollidingMarshalPrefix = Buffer.from('04080002030405060708090a0b0c0d0e', 'hex');
+      const encMarshalLikeIv = buildEncryptedEs3(Buffer.from('{"hp":100}', 'utf8'), 'pw', ivCollidingMarshalPrefix, false);
+      assert.equal(isCandidateSaveFile('Save02.dat', encMarshalLikeIv, { engine: 'unity', byteLength: encMarshalLikeIv.length }), true);
+      assert.equal(UnityEs3SaveCodec.sniff(encMarshalLikeIv, { engine: 'unity' }), true);
+
+      // Boundary checks for isUnitySniffableSaveName & isCandidateSaveFile
+      const nameCases: Array<[string, boolean]> = [
+        ['ConfigData.DAT', true],
+        ['  Save.dat  ', true],
+        ['dir/subdir\\Slot.dat', true],
+        ['GameSaveSlot_0', true],
+        ['.dat', false],
+        ['a.dat.bak', false],
+        ['a.dat.tmp.123', false],
+        ['', false],
+      ];
+      for (const [name, expected] of nameCases) {
+        assert.equal(isUnitySniffableSaveName(name), expected, `isUnitySniffableSaveName(${JSON.stringify(name)})`);
+        assert.equal(
+          YumeEngine.isUnitySniffableSaveName(name),
+          expected,
+          `YumeEngine.isUnitySniffableSaveName(${JSON.stringify(name)})`
+        );
+        assert.equal(
+          isCandidateSaveFile(name, encryptedBuf, { engine: 'unity', byteLength: 384 }),
+          expected,
+          `isCandidateSaveFile(${JSON.stringify(name)})`
+        );
+      }
+    });
+  });
+
   describe('extractSaveSchema() & applySaveUpdates()', () => {
     it('unwraps __type/value, routes tabs safely, preserves metadata, and round-trips dotted/array/variables keys', async () => {
       const fixture = {
@@ -521,6 +981,16 @@ describe('UnityEs3SaveCodec & Schema', () => {
       }
       assert.ok(thrown instanceof cjs.SaveCodecError);
       assert.equal((thrown as { code: string }).code, 'PARSE_FAILED');
+
+      assert.equal(typeof cjs.isUnitySniffableSaveName, 'function');
+      assert.equal(typeof cjs.YumeEngine.isUnitySniffableSaveName, 'function');
+      for (const sample of ['ConfigData.dat', 'ConfigData.DAT', 'Slot0', '.dat', 'a.dat.bak', '']) {
+        assert.equal(cjs.isUnitySniffableSaveName(sample), isUnitySniffableSaveName(sample));
+        assert.equal(
+          cjs.YumeEngine.isUnitySniffableSaveName(sample),
+          YumeEngine.isUnitySniffableSaveName(sample)
+        );
+      }
     });
   });
 });

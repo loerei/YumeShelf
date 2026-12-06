@@ -413,6 +413,16 @@ function resolveSessionTargetInBucket(
         }
     }
 
+    if (normGameKey) {
+        for (const [k, record] of safeEntries) {
+            const rawFolder = typeof record.folderPath === 'string' ? record.folderPath.trim() : '';
+            const normFolder = rawFolder ? normalizePathForPlatform(rawFolder, targetPlatform) : '';
+            if (normFolder && normFolder === normGameKey) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
     const logicalMatches = safeEntries.filter(
         ([k, record]) => buildLogicalGameId({ ...record, gameKey: k }) === gameKey
     );

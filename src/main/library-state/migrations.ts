@@ -866,9 +866,13 @@ export const migrationM2to3: StorageMigrationFunction = async (db: any) => {
   const dedupedSessions: string[] = [];
   const seenSessions = new Set<string>();
   for (const id of rawSessions) {
-    if (typeof id === 'string' && id.trim().length > 0 && !seenSessions.has(id)) {
-      seenSessions.add(id);
-      dedupedSessions.push(id);
+    if (typeof id !== 'string') {
+      continue;
+    }
+    const trimmed = id.trim();
+    if (trimmed.length > 0 && !seenSessions.has(trimmed)) {
+      seenSessions.add(trimmed);
+      dedupedSessions.push(trimmed);
     }
   }
   db.committedSessionIds = dedupedSessions.slice(-MAX_COMMITTED_SESSION_IDS);

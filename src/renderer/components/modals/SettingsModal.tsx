@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ElectronAPI } from '../../../shared/types/ipc';
+import type {
+  ElectronAPI,
+  SaveEditorTranslationConfigStatus,
+  TestSaveEditorTranslationPayload,
+  TestSaveEditorTranslationResult,
+  TranslationCacheStats,
+  UpdateSaveEditorTranslationConfigPayload,
+} from '../../../shared/types/ipc';
 import type { PlatformInput } from '../../../shared/path-subsumption';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { CategoryNode } from '../../domain/category-tree';
@@ -34,6 +41,7 @@ import { Modal } from './Modal';
 import { SettingsGeneralTab } from './SettingsGeneralTab';
 import { SettingsLibraryTab } from './SettingsLibraryTab';
 import { SettingsMascotTab } from './SettingsMascotTab';
+import { SettingsSaveEditorTab } from './SettingsSaveEditorTab';
 import { SettingsSystemTab, type MascotPreferences } from './SettingsSystemTab';
 import { SettingsUpdatesTab } from './SettingsUpdatesTab';
 
@@ -60,12 +68,13 @@ export interface SettingsModalProps {
   onOpenAbout?: () => void;
 }
 
-type SettingsTabId = 'general' | 'library' | 'system' | 'mascot' | 'updates' | 'about';
+type SettingsTabId = 'general' | 'library' | 'save-editor' | 'system' | 'mascot' | 'updates' | 'about';
 type AsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
 
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'library', label: 'Library & Categories' },
+  { id: 'save-editor', label: 'Save Editor' },
   { id: 'system', label: 'System' },
   { id: 'mascot', label: 'Yume-chan' },
   { id: 'updates', label: 'Updates' },
@@ -105,6 +114,9 @@ export function SettingsModal({
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [appVersion, setAppVersion] = useState<string>('');
+  const [translationConfigStatus, setTranslationConfigStatus] =
+    useState<SaveEditorTranslationConfigStatus | null>(null);
+  const [cacheStats, setCacheStats] = useState<TranslationCacheStats | null>(null);
 
   // General / Interface preferences
   const [theme, setTheme] = useState<string>(() => resolvedStorage?.getItem('yumeshelf_theme') || 'system');
@@ -172,6 +184,7 @@ export function SettingsModal({
   const sectionRefs = useRef<Record<SettingsTabId, HTMLElement | null>>({
     general: null,
     library: null,
+    'save-editor': null,
     updates: null,
     system: null,
     mascot: null,
@@ -241,6 +254,30 @@ export function SettingsModal({
     };
 
     loadLanguages();
+
+    if (api?.getTranslationConfig) {
+      Promise.resolve(api.getTranslationConfig())
+        .then((status) => {
+          if (active && isMountedRef.current && status) {
+            setTranslationConfigStatus(status);
+          }
+        })
+        .catch(() => {
+          // Non-critical translation config hydration
+        });
+    }
+
+    if (api?.getTranslationCacheStats) {
+      Promise.resolve(api.getTranslationCacheStats())
+        .then((stats) => {
+          if (active && isMountedRef.current && stats) {
+            setCacheStats(stats);
+          }
+        })
+        .catch(() => {
+          // Non-critical cache stats hydration
+        });
+    }
 
     const handleLangChanged = (e: Event) => {
       const code = (e as CustomEvent<{ code?: string }>).detail?.code;
@@ -910,6 +947,52 @@ export function SettingsModal({
     });
   };
 
+  // --- Handlers: Save Editor Translation & Cache ---
+
+  const handleSaveTranslationConfig = async (
+    payload: UpdateSaveEditorTranslationConfigPayload
+  ): Promise<SaveEditorTranslationConfigStatus> => {
+    if (!api?.updateTranslationConfig) {
+      throw new Error('Translation configuration API is unavailable.');
+    }
+    const nextStatus = await api.updateTranslationConfig(payload);
+    if (isMountedRef.current && nextStatus) {
+      setTranslationConfigStatus(nextStatus);
+    }
+    return nextStatus;
+  };
+
+  const handleTestTranslationProvider = async (
+    payload: TestSaveEditorTranslationPayload
+  ): Promise<TestSaveEditorTranslationResult> => {
+    if (!api?.testTranslationProvider) {
+      throw new Error('Translation test API is unavailable.');
+    }
+    return api.testTranslationProvider(payload);
+  };
+
+  const handleClearTranslationCache = async (): Promise<{
+    ok: boolean;
+    clearedEntries?: number;
+    error?: string;
+  }> => {
+    if (!api?.clearTranslationCache) {
+      return { ok: false, error: 'Translation cache API is unavailable.' };
+    }
+    const result = await api.clearTranslationCache();
+    if (result?.ok && api.getTranslationCacheStats) {
+      try {
+        const nextStats = await api.getTranslationCacheStats();
+        if (isMountedRef.current && nextStats) {
+          setCacheStats(nextStats);
+        }
+      } catch {
+        // Non-critical stats refresh
+      }
+    }
+    return result;
+  };
+
   return (
     <Modal
       isOpen={isOpen}
@@ -938,13 +1021,15 @@ export function SettingsModal({
                   ? exposeBetaOptions
                     ? strings.settings_tab_library || tab.label
                     : strings.settings_tab_library_only || 'Library'
-                  : tab.id === 'updates'
-                    ? strings.settings_tab_updates || tab.label
-                    : tab.id === 'system'
-                      ? strings.settings_tab_system_only || 'System'
-                      : tab.id === 'mascot'
-                        ? strings.settings_tab_mascot || 'Yume-chan'
-                        : strings.settings_tab_about || 'About';
+                  : tab.id === 'save-editor'
+                    ? strings.settings_tab_save_editor || tab.label
+                    : tab.id === 'updates'
+                      ? strings.settings_tab_updates || tab.label
+                      : tab.id === 'system'
+                        ? strings.settings_tab_system_only || 'System'
+                        : tab.id === 'mascot'
+                          ? strings.settings_tab_mascot || 'Yume-chan'
+                          : strings.settings_tab_about || 'About';
             return (
               <button
                 key={tab.id}
@@ -1091,6 +1176,34 @@ export function SettingsModal({
 
             <section
               ref={(el) => {
+                sectionRefs.current['save-editor'] = el;
+              }}
+              className="settings-section-block"
+            >
+              <h3 className="settings-section-heading">
+                {strings.settings_tab_save_editor || 'Save Editor'}
+              </h3>
+              <SettingsSaveEditorTab
+                strings={strings}
+                isOpen={isOpen}
+                autoAllowLargeSaves={autoAllowLargeSaves}
+                isUpdatingConfig={isUpdatingConfig}
+                translationConfigStatus={translationConfigStatus}
+                cacheStats={cacheStats}
+                onUpdateDisplayConfig={(updates) => void handleUpdateDisplayConfig(updates)}
+                onSaveTranslationConfig={handleSaveTranslationConfig}
+                onTestTranslationProvider={handleTestTranslationProvider}
+                onClearTranslationCache={handleClearTranslationCache}
+                onShowToast={showToast}
+              />
+            </section>
+
+            <div className="favorites-separator-container settings-section-separator" aria-hidden="true">
+              <div className="favorites-separator" />
+            </div>
+
+            <section
+              ref={(el) => {
                 sectionRefs.current.system = el;
               }}
               className="settings-section-block"
@@ -1103,12 +1216,9 @@ export function SettingsModal({
                 strings={strings}
                 autoLaunchValue={autoLaunchValue}
                 minimizeToTray={minimizeToTray}
-                autoAllowLargeSaves={autoAllowLargeSaves}
-                isUpdatingConfig={isUpdatingConfig}
                 exposeBetaOptions={exposeBetaOptions}
                 onAutoLaunchChange={(value) => void handleAutoLaunchChange(value)}
                 onMinimizeToTrayChange={(enabled) => void handleMinimizeToTrayChange(enabled)}
-                onUpdateDisplayConfig={(updates) => void handleUpdateDisplayConfig(updates)}
                 onExposeBetaChange={(enabled) => void handleExposeBetaChange(enabled)}
               />
             </section>

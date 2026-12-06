@@ -14,16 +14,9 @@ export interface SettingsSystemTabProps {
   strings: LocaleStrings;
   autoLaunchValue: string;
   minimizeToTray: boolean;
-  autoAllowLargeSaves: boolean;
-  isUpdatingConfig: boolean;
   exposeBetaOptions: boolean;
   onAutoLaunchChange: (value: string) => void;
   onMinimizeToTrayChange: (enabled: boolean) => void;
-  onUpdateDisplayConfig: (updates: {
-    titleDisplayMode?: 'metadata' | 'legacy_folder';
-    displayProductCodes?: boolean;
-    autoAllowLargeSaves?: boolean;
-  }) => void;
   onExposeBetaChange: (enabled: boolean) => void;
 }
 
@@ -32,12 +25,9 @@ export function SettingsSystemTab({
   strings,
   autoLaunchValue,
   minimizeToTray,
-  autoAllowLargeSaves,
-  isUpdatingConfig,
   exposeBetaOptions,
   onAutoLaunchChange,
   onMinimizeToTrayChange,
-  onUpdateDisplayConfig,
   onExposeBetaChange,
 }: SettingsSystemTabProps): React.JSX.Element {
   return (
@@ -81,37 +71,6 @@ export function SettingsSystemTab({
             id="minimize-tray-select"
             value={minimizeToTray ? 'on' : 'off'}
             onChange={(e) => onMinimizeToTrayChange(e.target.value === 'on')}
-          >
-            <option value="off">{strings.option_off || 'Off'}</option>
-            <option value="on">{strings.option_on || 'On'}</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="setting-item">
-        <div className="setting-label-with-info">
-          <label htmlFor="auto-allow-large-saves-select">
-            {strings.setting_auto_allow_large_saves_label ||
-              'Always Allow Large Saves (>64 MB)'}
-          </label>
-          <SettingInfoTooltip
-            text={
-              strings.setting_auto_allow_large_saves_info ||
-              'Very large save files can take longer to open and use more memory while editing.'
-            }
-          />
-        </div>
-        <div className="setting-control-zone">
-          <select
-            id="auto-allow-large-saves-select"
-            value={autoAllowLargeSaves ? 'on' : 'off'}
-            aria-disabled={isUpdatingConfig}
-            style={isUpdatingConfig ? { pointerEvents: 'none', opacity: 0.6 } : undefined}
-            onChange={(e) =>
-              onUpdateDisplayConfig({
-                autoAllowLargeSaves: e.target.value === 'on',
-              })
-            }
           >
             <option value="off">{strings.option_off || 'Off'}</option>
             <option value="on">{strings.option_on || 'On'}</option>

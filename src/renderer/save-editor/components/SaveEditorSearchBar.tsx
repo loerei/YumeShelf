@@ -13,10 +13,7 @@ import {
 } from '../store/save-editor-store';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { ElectronAPI } from '../../../shared/types/ipc';
-import {
-  sanitizeLoneSurrogates,
-  sanitizeUserPaths,
-} from '../../../shared/path-sanitizer';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { isCancellationError } from '../../utils/errors';
 import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -28,9 +25,8 @@ const EMPTY_PRISTINE_MAP: ReadonlyMap<string, SaveFieldDto> = new Map();
 const EMPTY_MODIFIED_FIELDS: Readonly<SaveUpdatesPayload> = Object.freeze({});
 
 export interface SaveEditorSearchBarProps {
-  batchSize?: number;
   watchdogTimeoutMs?: number;
-  interBatchDelayMs?: number;
+  jobTimeoutMs?: number;
   targetLang?: string;
   storage?: UiStorageAdapter;
   electronAPI?: ElectronAPI;
@@ -68,37 +64,9 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
   });
 }
 
-function delayWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  const createAbortError = () =>
-    typeof DOMException !== 'undefined'
-      ? new DOMException('Aborted', 'AbortError')
-      : new Error('Aborted');
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ?? createAbortError());
-  }
-  return new Promise<void>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const onAbort = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      signal.removeEventListener('abort', onAbort);
-      reject(signal.reason ?? createAbortError());
-    };
-    timer = setTimeout(() => {
-      timer = null;
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
-  batchSize = 15,
   watchdogTimeoutMs = 30000,
-  interBatchDelayMs = 600,
+  jobTimeoutMs,
   targetLang,
   storage,
   electronAPI,
@@ -137,6 +105,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     current: number;
     total: number;
   } | null>(null);
+  const [isRateLimited, setIsRateLimited] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -286,6 +255,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
       isWatchdogTimeoutRef.current = false;
       cancelActiveTranslationJob();
       translateAbortRef.current?.abort();
+      setIsRateLimited(false);
       setTranslationProgress(null);
     };
   }, [activeFileName]);
@@ -362,6 +332,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     cancelActiveTranslationJob();
     translateAbortRef.current?.abort();
     dispatch.setTranslating(false);
+    setIsRateLimited(false);
     setTranslationProgress(null);
   };
 
@@ -373,7 +344,10 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
     translateAbortRef.current = controller;
     let localTimedOut = false;
     let localWatchdogId: ReturnType<typeof setTimeout> | null = null;
-    activeJobIdRef.current = `${initialStatus.dto.fileName}_${Date.now()}_${++jobCounterRef.current}`;
+    let unsubscribeProgress: (() => void) | undefined;
+    const truncatedFileName = initialStatus.dto.fileName.slice(0, 80);
+    const jobId = `${truncatedFileName}_${Date.now()}_${++jobCounterRef.current}`;
+    activeJobIdRef.current = jobId;
     dispatch.setTranslating(true);
     setTranslationError(null);
     setStatusNotice(null);
@@ -406,66 +380,12 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
             )
         )
       );
-      const MAX_BATCH_COUNT = Math.min(Math.max(1, batchSize ?? 15), 100);
-      const MAX_STRING_LENGTH = 300;
-      const MAX_ENCODED_BYTES = 1500;
-      const MAX_BATCH_CHARS = 2000;
 
-      const batches: string[][] = [];
-      let currentBatch: string[] = [];
-      let currentEncodedLength = 0;
-      let currentCharLength = 0;
+      const translatableLabels = uniqueLabels
+        .filter((label) => typeof label === 'string' && label.length > 0 && label.length <= 500)
+        .slice(0, 10_000);
 
-      for (const label of uniqueLabels) {
-        if (typeof label !== 'string' || label.length === 0) continue;
-        const sanitizedLabel = sanitizeLoneSurrogates(label);
-        const labelEncodedLen = encodeURIComponent(sanitizedLabel).length;
-        if (
-          label.length > MAX_STRING_LENGTH ||
-          labelEncodedLen > MAX_ENCODED_BYTES
-        ) {
-          console.warn(
-            '[SaveEditorSearchBar] Skipping oversized field label from translation batch:',
-            {
-              labelPreview: label.slice(0, 30) + '...',
-              charLength: label.length,
-              encodedByteLength: labelEncodedLen,
-            }
-          );
-          continue;
-        }
-
-        const prospective = (currentBatch.length > 0 ? '\n' : '') + label;
-        const prospectiveEncodedLen = encodeURIComponent(
-          sanitizeLoneSurrogates(prospective)
-        ).length;
-
-        if (
-          currentBatch.length >= MAX_BATCH_COUNT ||
-          currentCharLength + prospective.length > MAX_BATCH_CHARS ||
-          currentEncodedLength + prospectiveEncodedLen > MAX_ENCODED_BYTES
-        ) {
-          if (currentBatch.length > 0) {
-            batches.push(currentBatch);
-          }
-          currentBatch = [];
-          currentEncodedLength = 0;
-          currentCharLength = 0;
-        }
-
-        const addedSegment = (currentBatch.length > 0 ? '\n' : '') + label;
-        currentBatch.push(label);
-        currentCharLength += addedSegment.length;
-        currentEncodedLength += encodeURIComponent(
-          sanitizeLoneSurrogates(addedSegment)
-        ).length;
-      }
-
-      if (currentBatch.length > 0) {
-        batches.push(currentBatch);
-      }
-
-      if (batches.length === 0) {
+      if (translatableLabels.length === 0) {
         restoreFocusToTranslateTriggerIfOwned();
         const notice =
           uniqueLabels.length > 0
@@ -475,108 +395,85 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         return;
       }
 
-      // Immediately initialize progress on batch 1 to guarantee zero cumulative layout shift (CLS = 0)
-      setTranslationProgress({ current: 1, total: batches.length });
+      const currentApi =
+        electronAPI ??
+        contextElectronAPI ??
+        (typeof window !== 'undefined' ? window.electronAPI : undefined);
+      if (!currentApi?.translateBatch) {
+        throw new Error('translateBatch API unavailable');
+      }
 
+      setIsRateLimited(false);
+      setTranslationProgress({ current: 0, total: translatableLabels.length });
       isWatchdogTimeoutRef.current = false;
-      for (let i = 0; i < batches.length; i++) {
-        const batch = batches[i];
-        const liveStatusPre = store.getSnapshot().fileStatus;
-        if (
-          controller.signal.aborted ||
-          liveStatusPre.state !== 'loaded' ||
-          liveStatusPre.dto.fileName !== targetFileName
-        ) {
-          break;
-        }
 
-        // Inter-batch delay to respect upstream rate limits
-        if (i > 0 && (interBatchDelayMs ?? 600) > 0) {
-          await delayWithSignal(
-            interBatchDelayMs ?? 600,
-            controller.signal
-          ).catch((err) => {
-            if (controller.signal.aborted) throw err;
-          });
-          if (controller.signal.aborted) break;
-        }
-
-        // Progressive staleness watchdog reset on batch progress deltas
+      const armWatchdog = (timeoutWindowMs: number) => {
         if (localWatchdogId) {
           clearTimeout(localWatchdogId);
         }
         localWatchdogId = setTimeout(() => {
           localTimedOut = true;
           isWatchdogTimeoutRef.current = true;
-          console.warn(
-            '[SaveEditorSearchBar] Translation watchdog triggered: batch timed out',
-            {
-              jobId: sanitizeUserPaths(activeJobIdRef.current ?? ''),
-              targetLang: liveLang,
-              elapsedMs: watchdogTimeoutMs ?? 30000,
-            }
-          );
+          cancelActiveTranslationJob();
           controller.abort(
-            new Error(
-              'Translation watchdog timeout: inactivity threshold exceeded'
-            )
+            new Error('Translation watchdog timeout: inactivity threshold exceeded')
           );
-        }, watchdogTimeoutMs ?? 30000);
+        }, timeoutWindowMs);
         watchdogTimerRef.current = localWatchdogId;
+      };
 
-        setTranslationProgress({ current: i + 1, total: batches.length });
-        const currentApi =
-          electronAPI ??
-          contextElectronAPI ??
-          (typeof window !== 'undefined' ? window.electronAPI : undefined);
-        if (!currentApi?.translateBatch) {
-          throw new Error('translateBatch API unavailable');
-        }
+      const baseWatchdogMs = watchdogTimeoutMs ?? 30000;
+      armWatchdog(baseWatchdogMs);
 
-        const rawPromise = currentApi.translateBatch(batch, liveLang, {
-          timeoutMs: watchdogTimeoutMs ?? 30000,
-          jobId: activeJobIdRef.current ?? undefined,
+      if (typeof currentApi.onTranslateProgress === 'function') {
+        unsubscribeProgress = currentApi.onTranslateProgress((payload) => {
+          if (payload.jobId !== activeJobIdRef.current || controller.signal.aborted) {
+            return;
+          }
+          const liveStatusProgress = store.getSnapshot().fileStatus;
+          if (
+            liveStatusProgress.state !== 'loaded' ||
+            liveStatusProgress.dto.fileName !== targetFileName
+          ) {
+            return;
+          }
+          if (payload.partialTranslations && Object.keys(payload.partialTranslations).length > 0) {
+            dispatch.setTranslations(payload.partialTranslations);
+          }
+          setTranslationProgress({ current: payload.completed, total: payload.total });
+          setIsRateLimited(payload.status === 'rate-limited');
+
+          const clampedRetryAfterMs =
+            payload.status === 'rate-limited' && Number.isFinite(payload.retryAfterMs)
+              ? Math.min(60_000, Math.max(0, payload.retryAfterMs!))
+              : 0;
+          armWatchdog(baseWatchdogMs + clampedRetryAfterMs);
         });
-        const batchResults = await raceWithSignal(
-          rawPromise,
-          controller.signal
-        );
-
-        const liveStatusPost = store.getSnapshot().fileStatus;
-        if (
-          controller.signal.aborted ||
-          liveStatusPost.state !== 'loaded' ||
-          liveStatusPost.dto.fileName !== targetFileName
-        ) {
-          break;
-        }
-        dispatch.setTranslations(batchResults);
-        if (currentApi.saveTranslations) {
-          await currentApi
-            .saveTranslations(liveLang, batchResults)
-            .catch((err) =>
-              console.error(
-                '[SaveEditorSearchBar] Failed to persist translations:',
-                {
-                  gameKey: sanitizeUserPaths(gameKey),
-                  targetFileName: sanitizeUserPaths(targetFileName),
-                  targetLang: liveLang,
-                  error: sanitizeUserPaths(
-                    err instanceof Error ? err.message : String(err)
-                  ),
-                  stack:
-                    err instanceof Error && err.stack
-                      ? sanitizeUserPaths(err.stack)
-                      : undefined,
-                }
-              )
-            );
-        }
       }
 
-      if (!controller.signal.aborted) {
-        restoreFocusToTranslateTriggerIfOwned();
-        showStatusNotice(strings.save_editor_all_translated || 'All labels translated');
+      const rawPromise = currentApi.translateBatch(translatableLabels, liveLang, {
+        jobId,
+        ...(jobTimeoutMs !== undefined ? { timeoutMs: jobTimeoutMs } : {}),
+      });
+      const batchResults = await raceWithSignal(rawPromise, controller.signal);
+
+      const liveStatusPost = store.getSnapshot().fileStatus;
+      if (
+        !controller.signal.aborted &&
+        liveStatusPost.state === 'loaded' &&
+        liveStatusPost.dto.fileName === targetFileName
+      ) {
+        const resultKeys = batchResults ? Object.keys(batchResults) : [];
+        if (resultKeys.length > 0) {
+          dispatch.setTranslations(batchResults);
+          restoreFocusToTranslateTriggerIfOwned();
+          showStatusNotice(strings.save_editor_all_translated || 'All labels translated');
+        } else if (uniqueLabels.length > 0) {
+          restoreFocusToTranslateTriggerIfOwned();
+          showStatusNotice(
+            strings.save_editor_no_translatable || 'No translatable labels (oversized fields skipped)'
+          );
+        }
       }
     } catch (err) {
       if (translateAbortRef.current === controller) {
@@ -610,6 +507,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         }
       }
     } finally {
+      unsubscribeProgress?.();
       if (localWatchdogId) {
         clearTimeout(localWatchdogId);
       }
@@ -620,6 +518,7 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
         isWatchdogTimeoutRef.current = false;
         restoreFocusToTranslateTriggerIfOwned();
         dispatch.setTranslating(false);
+        setIsRateLimited(false);
         setTranslationProgress(null);
         translateAbortRef.current = null;
         activeJobIdRef.current = null;
@@ -921,15 +820,17 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
           {isTranslating && translationProgress && (
             <>
               <span className="translation-progress-text">
-                {(strings.save_editor_batch_progress || 'Batch {current} of {total}')
-                  .replace('{current}', String(translationProgress.current))
-                  .replace('{total}', String(translationProgress.total))}
+                {isRateLimited
+                  ? strings.save_editor_rate_limited || 'Rate limited, retrying...'
+                  : (strings.save_editor_translate_progress || '{current} / {total}')
+                      .replace('{current}', String(translationProgress.current))
+                      .replace('{total}', String(translationProgress.total))}
               </span>
               <button
                 ref={cancelBtnRef}
                 type="button"
                 className="translate-cancel-btn"
-                aria-label={strings.save_editor_cancel_translate_aria || 'Cancel batch translation'}
+                aria-label={strings.save_editor_cancel_translate_aria || 'Cancel translation'}
                 onClick={handleCancel}
               >
                 {strings.save_editor_cancel || 'Cancel'}

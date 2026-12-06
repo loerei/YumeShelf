@@ -404,6 +404,8 @@
     "save_editor_translate_aria": "セーブ項目を翻訳",
     "save_editor_cancel_translate_aria": "一括翻訳をキャンセル",
     "save_editor_batch_progress": "バッチ {current} / {total}",
+    "save_editor_translate_progress": "{current} / {total}",
+    "save_editor_rate_limited": "レート制限中、再試行しています...",
     "save_editor_all_translated": "すべてのラベルを翻訳しました",
     "save_editor_no_translatable": "翻訳可能なラベルがありません（長すぎる項目はスキップ）",
     "save_editor_loading_file": "{file} を読み込み中",

@@ -405,6 +405,8 @@
     "save_editor_translate_aria": "翻译存档字段",
     "save_editor_cancel_translate_aria": "取消批量翻译",
     "save_editor_batch_progress": "第 {current} / {total} 批",
+    "save_editor_translate_progress": "{current} / {total}",
+    "save_editor_rate_limited": "请求受限，正在重试...",
     "save_editor_all_translated": "所有标签已翻译",
     "save_editor_no_translatable": "无可翻译标签（已跳过超长字段）",
     "save_editor_loading_file": "正在加载 {file}",

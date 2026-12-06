@@ -404,6 +404,8 @@
     "save_editor_translate_aria": "Translate save fields",
     "save_editor_cancel_translate_aria": "Cancel batch translation",
     "save_editor_batch_progress": "Batch {current} of {total}",
+    "save_editor_translate_progress": "{current} / {total}",
+    "save_editor_rate_limited": "Rate limited, retrying...",
     "save_editor_all_translated": "All labels translated",
     "save_editor_no_translatable": "No translatable labels (oversized fields skipped)",
     "save_editor_loading_file": "Loading {file}",

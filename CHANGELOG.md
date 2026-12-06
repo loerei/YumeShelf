@@ -6,10 +6,16 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.6.2] - working
+## [2.7.0] - 2026-12-06 — released
 
 ### What Changed
-- Added a dedicated Save Editor tab in Settings with provider selection (Google Translate, Azure Translator, DeepL, OpenAI-Compatible/Local LLM), BYOK credential management, connection testing, and translation cache clearing, and relocated the Always Allow Large Saves (>64 MB) setting there from System.
+Did you hit **429: Too Many Requests** trying to translate your save?
+You can now use either
+- Azure Translation API
+- DeepL API
+- Or LLMs
+For Save Translations,
+Configurable in Settings>Save Editor.
 
 ### For the Nerds
 - [settings] Added `SettingsSaveEditorTab` (`src/renderer/components/modals/SettingsSaveEditorTab.tsx`) with overflow-safe tokenized CSS (`src/styles/settings.css`), `aria-disabled` pending guards, ref-based focus handoff (`Clear Key` -> key input, `Clear Cache` <-> `Confirm`/`Cancel`), `testSeqRef` stale-probe protection, IME Enter guard, and session-memory keyring warning banner; wired into `SettingsModal.tsx` and trimmed `autoAllowLargeSaves` from `SettingsSystemTab.tsx` with 100% key parity across `en`, `ja`, `zh`, `vi`, and `en.sample` locales.

@@ -10,7 +10,8 @@ import {
 } from '@yumeshelf/engine';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { adaptFileSystem } from '../library-state/scanner';
-import { resilientRename, sweepOrphanedSaveTmpFiles } from './fs-utils';
+import { sweepOrphanedSaveTmpFiles } from './fs-utils';
+import { FileTranslationCache } from './translation-cache';
 import {
   SaveDataEngine,
   type LoadSaveOptions,
@@ -54,26 +55,15 @@ export interface SaveEditorServiceConfig {
   libraryState: any;
   saveFolderResolver: any;
   translationsDir?: string;
+  translationCache?: FileTranslationCache;
   nowProvider?: () => number;
   fsPromises?: typeof fs | typeof fs.promises;
   fs?: typeof fs;
   platform?: NodeJS.Platform;
 }
 
-export interface TranslationDiskResult {
-  translations: Record<string, string>;
-  isFutureVersion: boolean;
-  needsMigrationPersist?: boolean;
-}
-
-export interface TranslationDiskOptions {
-  fsPromises?: typeof fs | typeof fs.promises;
-  nowProvider?: () => number;
-}
-
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SENSITIVE_LOG_KEYS = new Set(['password', 'usedPassword', 'es3Password']);
-const translationWriteQueues = new Map<string, Promise<unknown>>();
 
 function createAbortError(message = 'Operation aborted'): Error {
   const err = new Error(message);
@@ -127,160 +117,6 @@ async function exists(p: string, fsImpl: typeof fs.promises): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-function sanitizeTranslationRecord(raw: Record<string, unknown>): Record<string, string> {
-  const clean: Record<string, string> = Object.create(null);
-  for (const [k, v] of Object.entries(raw)) {
-    if (DANGEROUS_KEYS.has(k)) continue;
-    if (typeof v === 'string' && k !== v) {
-      clean[k] = v;
-    }
-  }
-  return clean;
-}
-
-function queueTranslationWrite<T>(filePath: string, task: () => Promise<T>): Promise<T> {
-  const key = path.resolve(filePath);
-  const prev = translationWriteQueues.get(key) ?? Promise.resolve();
-  const current = prev.catch(() => {}).then(async () => task());
-  translationWriteQueues.set(key, current);
-  return current.finally(() => {
-    if (translationWriteQueues.get(key) === current) {
-      translationWriteQueues.delete(key);
-    }
-  }) as Promise<T>;
-}
-
-export async function writeTranslationsDisk(
-  filePath: string,
-  translations: Record<string, string>,
-  options?: TranslationDiskOptions
-): Promise<void> {
-  const fsImpl = resolveFsPromisesImpl(options?.fsPromises);
-  const now = options?.nowProvider ?? Date.now;
-
-  await fsImpl.mkdir(path.dirname(filePath), { recursive: true });
-
-  const filtered: Record<string, string> = Object.create(null);
-  for (const [k, v] of Object.entries(translations)) {
-    if (DANGEROUS_KEYS.has(k)) continue;
-    if (typeof v === 'string' && k !== v) {
-      filtered[k] = v;
-    }
-  }
-
-  const payload = JSON.stringify({ schemaVersion: 1, translations: filtered }, null, 2);
-  const tempPath = `${filePath}.tmp.${now()}_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
-  let handle: any = null;
-
-  try {
-    try {
-      handle = await fsImpl.open(tempPath, 'w');
-      await handle.writeFile(payload, 'utf-8');
-      if (typeof handle.sync === 'function') {
-        await handle.sync();
-      }
-    } finally {
-      if (handle) {
-        await handle.close().catch(() => {});
-        handle = null;
-      }
-    }
-
-    await resilientRename(tempPath, filePath, 5, 50, { promises: fsImpl } as unknown as typeof fs);
-  } catch (err) {
-    await fsImpl.unlink(tempPath).catch(() => {});
-    throw err;
-  }
-}
-
-export async function readTranslationsDisk(
-  filePath: string,
-  _cleanLang: string,
-  options?: TranslationDiskOptions
-): Promise<TranslationDiskResult> {
-  const fsImpl = resolveFsPromisesImpl(options?.fsPromises);
-  const now = options?.nowProvider ?? Date.now;
-
-  let raw: string;
-  try {
-    raw = await fsImpl.readFile(filePath, 'utf-8');
-  } catch (err: any) {
-    if (err?.code === 'ENOENT') {
-      return { translations: {}, isFutureVersion: false };
-    }
-    console.warn('[SAVE-EDITOR] Failed to read translation file:', {
-      path: sanitizeUserPaths(filePath),
-      error: sanitizeUserPaths(err?.message || String(err)),
-    });
-    return { translations: {}, isFutureVersion: false };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (parseErr: any) {
-    const corruptPath = `${filePath}.corrupt.${now()}`;
-    console.warn('[SAVE-EDITOR] Quarantining malformed translation JSON:', {
-      path: sanitizeUserPaths(filePath),
-      corruptPath: sanitizeUserPaths(corruptPath),
-      error: sanitizeUserPaths(parseErr?.message || String(parseErr)),
-    });
-    await resilientRename(filePath, corruptPath, 5, 50, { promises: fsImpl } as unknown as typeof fs).catch(
-      (quarantineErr: any) => {
-        console.warn('[SAVE-EDITOR] Failed to quarantine malformed translation file:', {
-          path: sanitizeUserPaths(filePath),
-          error: sanitizeUserPaths(quarantineErr?.message || String(quarantineErr)),
-        });
-      }
-    );
-    return { translations: {}, isFutureVersion: false };
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    const corruptPath = `${filePath}.corrupt.${now()}`;
-    console.warn('[SAVE-EDITOR] Quarantining invalid translation root payload:', {
-      path: sanitizeUserPaths(filePath),
-      corruptPath: sanitizeUserPaths(corruptPath),
-    });
-    await resilientRename(filePath, corruptPath, 5, 50, { promises: fsImpl } as unknown as typeof fs).catch(() => {});
-    return { translations: {}, isFutureVersion: false };
-  }
-
-  const obj = parsed as Record<string, unknown>;
-  if (!('schemaVersion' in obj)) {
-    return {
-      translations: sanitizeTranslationRecord(obj),
-      isFutureVersion: false,
-      needsMigrationPersist: true,
-    };
-  }
-
-  const version = obj.schemaVersion;
-  if (typeof version === 'number' && version > 1) {
-    return { translations: {}, isFutureVersion: true };
-  }
-
-  if (
-    version !== 1 ||
-    typeof obj.translations !== 'object' ||
-    obj.translations === null ||
-    Array.isArray(obj.translations)
-  ) {
-    const corruptPath = `${filePath}.corrupt.${now()}`;
-    console.warn('[SAVE-EDITOR] Quarantining corrupted schemaVersion=1 translation payload:', {
-      path: sanitizeUserPaths(filePath),
-      corruptPath: sanitizeUserPaths(corruptPath),
-    });
-    await resilientRename(filePath, corruptPath, 5, 50, { promises: fsImpl } as unknown as typeof fs).catch(() => {});
-    return { translations: {}, isFutureVersion: false };
-  }
-
-  return {
-    translations: sanitizeTranslationRecord(obj.translations as Record<string, unknown>),
-    isFutureVersion: false,
-  };
 }
 
 async function loadMetadata(
@@ -472,96 +308,41 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
     fsPromises: fsImpl,
   });
 
-  function getTranslationFilePath(lang = 'en') {
-    const cleanLang = (lang || 'en').replace(/[^a-zA-Z0-9_-]/g, '') || 'en';
-    return {
-      cleanLang,
-      filePath: path.join(translationsDir, `save_editor_translations_${cleanLang}.json`),
-    };
-  }
+  const translationCache =
+    config.translationCache ??
+    new FileTranslationCache({
+      translationsDir,
+      fsPromises: fsImpl,
+      nowProvider: config.nowProvider,
+    });
 
   async function loadTranslations(lang = 'en'): Promise<Record<string, string>> {
-    const { cleanLang, filePath } = getTranslationFilePath(lang);
-    const legacyPath = path.join(translationsDir, 'save_editor_translations.json');
-
-    return queueTranslationWrite(filePath, async () => {
-      if (cleanLang === 'en' && !(await exists(filePath, fsImpl)) && (await exists(legacyPath, fsImpl))) {
-        try {
-          await fsImpl.mkdir(path.dirname(filePath), { recursive: true });
-          await resilientRename(legacyPath, filePath, 5, 50, { promises: fsImpl } as unknown as typeof fs);
-        } catch (e: any) {
-          console.warn('[SAVE-EDITOR] Failed to migrate legacy translations:', {
-            legacyPath: sanitizeUserPaths(legacyPath),
-            error: sanitizeUserPaths(e?.message || String(e)),
-          });
-        }
-      }
-
-      const diskResult = await readTranslationsDisk(filePath, cleanLang, {
-        fsPromises: fsImpl,
-        nowProvider: config.nowProvider,
-      });
-
-      if (diskResult.needsMigrationPersist) {
-        try {
-          await writeTranslationsDisk(filePath, diskResult.translations, {
-            fsPromises: fsImpl,
-            nowProvider: config.nowProvider,
-          });
-        } catch (persistErr: any) {
-          console.warn('[SAVE-EDITOR] Non-fatal failure persisting migrated translations:', {
-            path: sanitizeUserPaths(filePath),
-            error: sanitizeUserPaths(persistErr?.message || String(persistErr)),
-          });
-        }
-      }
-
-      return { ...diskResult.translations };
-    });
+    return translationCache.getAll(lang);
   }
 
   async function saveTranslations(
     lang = 'en',
     translations: Record<string, string> = {}
   ): Promise<{ ok: boolean; error?: string }> {
-    const { cleanLang, filePath } = getTranslationFilePath(lang);
-
-    return queueTranslationWrite(filePath, async () => {
-      const diskResult = await readTranslationsDisk(filePath, cleanLang, {
-        fsPromises: fsImpl,
-        nowProvider: config.nowProvider,
-      });
-
-      if (diskResult.isFutureVersion) {
-        return { ok: false, error: 'FUTURE_SCHEMA_VERSION' };
-      }
-
-      const merged: Record<string, string> = Object.assign(Object.create(null), diskResult.translations);
-      for (const [k, v] of Object.entries(translations)) {
-        if (DANGEROUS_KEYS.has(k)) continue;
-        if (typeof v === 'string') {
-          if (k === v) {
-            delete merged[k];
-          } else {
-            merged[k] = v;
-          }
+    const toDelete: string[] = [];
+    const toUpdate = new Map<string, string>();
+    for (const [k, v] of Object.entries(translations)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      if (typeof v === 'string') {
+        if (k === v) {
+          toDelete.push(k);
+        } else {
+          toUpdate.set(k, v);
         }
       }
-
-      try {
-        await writeTranslationsDisk(filePath, merged, {
-          fsPromises: fsImpl,
-          nowProvider: config.nowProvider,
-        });
-        return { ok: true };
-      } catch (err: any) {
-        console.error('[SAVE-EDITOR] Error writing translations:', {
-          path: sanitizeUserPaths(filePath),
-          error: sanitizeUserPaths(err?.message || String(err)),
-        });
-        return { ok: false, error: sanitizeUserPaths(err?.message || String(err)) };
-      }
-    });
+    }
+    if (toDelete.length > 0) {
+      await translationCache.deleteMany(lang, toDelete);
+    }
+    if (toUpdate.size > 0) {
+      await translationCache.setMany(lang, toUpdate);
+    }
+    return translationCache.flush(lang);
   }
 
   async function listSaveFiles(gameKey: string): Promise<string[]> {

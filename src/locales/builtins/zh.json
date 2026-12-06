@@ -476,7 +476,7 @@
     "setting_save_editor_deepl_tier_free": "Free",
     "setting_save_editor_deepl_tier_pro": "Pro",
     "setting_save_editor_openai_base_url_label": "基础 URL",
-    "setting_save_editor_openai_base_url_placeholder": "https://... 或 http://localhost:11434/v1",
+    "setting_save_editor_openai_base_url_placeholder": "https://api.openai.com/v1 或 http://localhost:11434/v1",
     "setting_save_editor_openai_model_label": "模型",
     "setting_save_editor_openai_model_placeholder": "例如 gpt-4o-mini",
     "setting_save_editor_openai_key_label": "API 密钥 (可选)",

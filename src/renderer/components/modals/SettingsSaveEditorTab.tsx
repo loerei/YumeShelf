@@ -535,7 +535,7 @@ export function SettingsSaveEditorTab({
                 value={openaiBaseUrl}
                 placeholder={
                   strings.setting_save_editor_openai_base_url_placeholder ||
-                  'https://... or http://localhost:11434/v1'
+                  'https://api.openai.com/v1 or http://localhost:11434/v1'
                 }
                 onChange={(e) => setOpenaiBaseUrl(e.target.value)}
                 onCompositionStart={() => {

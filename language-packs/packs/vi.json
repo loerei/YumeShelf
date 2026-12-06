@@ -479,7 +479,7 @@
     "setting_save_editor_deepl_tier_free": "Free",
     "setting_save_editor_deepl_tier_pro": "Pro",
     "setting_save_editor_openai_base_url_label": "URL cơ sở",
-    "setting_save_editor_openai_base_url_placeholder": "https://... hoặc http://localhost:11434/v1",
+    "setting_save_editor_openai_base_url_placeholder": "https://api.openai.com/v1 hoặc http://localhost:11434/v1",
     "setting_save_editor_openai_model_label": "Mô hình",
     "setting_save_editor_openai_model_placeholder": "vd: gpt-4o-mini",
     "setting_save_editor_openai_key_label": "Khóa API (Tùy chọn)",

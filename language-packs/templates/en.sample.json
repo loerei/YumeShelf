@@ -475,7 +475,7 @@
     "setting_save_editor_deepl_tier_free": "Free",
     "setting_save_editor_deepl_tier_pro": "Pro",
     "setting_save_editor_openai_base_url_label": "Base URL",
-    "setting_save_editor_openai_base_url_placeholder": "https://... or http://localhost:11434/v1",
+    "setting_save_editor_openai_base_url_placeholder": "https://api.openai.com/v1 or http://localhost:11434/v1",
     "setting_save_editor_openai_model_label": "Model",
     "setting_save_editor_openai_model_placeholder": "e.g. gpt-4o-mini",
     "setting_save_editor_openai_key_label": "API Key (Optional)",

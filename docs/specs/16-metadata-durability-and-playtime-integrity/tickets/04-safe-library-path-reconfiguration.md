@@ -13,7 +13,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Add Non-Destructive `archiveOrphans` Mode and Root-Readd Promotion to `canonicalizeStoredGames`**:
+- [x] 1. **Add Non-Destructive `archiveOrphans` Mode and Root-Readd Promotion to `canonicalizeStoredGames`**:
   - **Files:** **[MODIFY]** [`src/main/library-state/migrations.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.ts)
   - Extend `CanonicalizeOptions`:
   ```ts
@@ -34,7 +34,7 @@ planned
     - Do **NOT** delete `catState.assignments[orphanId]` when archiving orphans so category assignments remain intact and automatically reattach when the library root is re-added.
     - Keep legacy `options?.purgeOrphans === true` behavior intact only when explicitly passed (with `archiveOrphans` taking precedence if both are unset/default).
 
-- [ ] 2. **Harden `changeLibraryPath`, `removeLibraryPath`, `setupLibrary`, and `addLibraryPath` in `config.ts`**:
+- [x] 2. **Harden `changeLibraryPath`, `removeLibraryPath`, `setupLibrary`, and `addLibraryPath` in `config.ts`**:
   - **Files:** **[MODIFY]** [`src/main/library-state/config.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/config.ts), **[MODIFY]** [`src/shared/path-subsumption.ts`](file:///d:/Projects/YumeShelf/src/shared/path-subsumption.ts)
   - Import `sanitizeUserPaths` and `extractSanitizedCauseChain` from `../../shared/path-sanitizer` and sanitize `targetPath` / `oldPath` via `sanitizeUserPaths(...)`, `configuredRoots` via `config.libraryPaths.map(sanitizeUserPaths)`, and `err` via `extractSanitizedCauseChain(err)` across all `[LIBRARY_STATE][CONFIG_MUTATION]`, `[LIBRARY_STATE][REMOVE_PATH]`, and `[LIBRARY_STATE][CHANGE_PATH]` log sites in `config.ts`.
   - Export `tokenizePathSegments` from `src/shared/path-subsumption.ts` and add a pure cross-platform helper `rewritePathPrefix(targetPath, oldRoot, newRoot, targetPlatform)` in `src/main/library-state/config.ts` using `normalizePathForPlatform`, `isSubsumedBy`, and `tokenizePathSegments` (supporting Windows, Linux, and macOS paths with zero hardcoded backslashes or drive assumptions), computing the relative segment count from `normalizePathForPlatform` and slicing original path segments so Windows/macOS `folderPath` and `exePath` retain authentic casing rather than being lowercased. When appending relative segments to `newRoot`, strip any trailing separator on `newRoot` (unless `newRoot` is a root) and join with `\` when `resolvePlatform(targetPlatform) === 'win32' && newRoot.includes('\\')` and `/` otherwise so Windows `changeLibraryPath` tests pass identically on both `windows-latest` and `ubuntu-latest`.
@@ -51,7 +51,7 @@ planned
   - **`addLibraryPath`**:
     - Snapshot `db.archivedGames` for rollback; when `canonicalizeStoredGames` executes with the updated `config.libraryPaths`, archived games under the newly added root automatically promote back into `db.games`.
 
-- [ ] 3. **Verify Non-Destructive Path Reconfiguration & Rollback Across Platforms**:
+- [x] 3. **Verify Non-Destructive Path Reconfiguration & Rollback Across Platforms**:
   - **Files:** **[MODIFY]** [`src/main/library-state/config.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/config.test.ts), **[MODIFY]** [`src/main/library-state/migrations.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.test.ts)
   - Test `changeLibraryPath` (`!isDuplicateOfExisting`) moving a root across `win32` (`C:\Games\MyGame\Game.exe` -> `D:\Archive\Games\MyGame\Game.exe` retaining authentic mixed casing rather than lowercasing), `linux` (`/mnt/old` -> `/mnt/new`), and `darwin` (`/Users/Player/Games/MyGame/Game.app/Contents/MacOS/Game` -> `/Volumes/External/Games/MyGame/Game.app/Contents/MacOS/Game`) rewrites both `record.folderPath` and `record.exePath` on **both** `db.games` and `db.archivedGames`, and preserves `playtime`, `lastPlayed`, `customName`, `favorite`, `runnerConfig`, and categories even for non-ASCII games without RJ codes.
   - Test `changeLibraryPath` when `isDuplicateOfExisting === true` (e.g., changing `/games/a` to existing `/games/b` while `db.games` contains a game under `/games/a` with `category_state.json` assignments): assert the game is removed from `db.games`, archived in `db.archivedGames` with `archiveReason: 'library-path-changed'`, and its `category_state.json` assignments remain intact.
@@ -65,11 +65,11 @@ planned
     - Verify `runnerConfig` is preserved across merges and `__proto__` / `constructor` / `prototype` keys in `db.games` and `db.archivedGames` (constructed via `JSON.parse('{"__proto__": ...}')` or `Object.defineProperty(..., '__proto__', { value: ..., enumerable: true, configurable: true, writable: true })`) are ignored/rejected without mutating `Object.prototype` (`Object.getPrototypeOf(nextGames) === Object.prototype` and `({} as any).polluted === undefined`).
 
 ## Acceptance Criteria
-- [ ] `changeLibraryPath` rewrites `record.folderPath` and `record.exePath` prefixes for both `db.games` and `db.archivedGames` across Windows, Linux, and macOS target platforms before canonicalization.
-- [ ] `removeLibraryPath`, duplicate `changeLibraryPath`, and `setupLibrary` archive uncontained games into `db.archivedGames` while keeping `category_state.json` assignments intact instead of hard-purging them.
-- [ ] Re-adding a previously removed library root via `addLibraryPath` automatically promotes matching `db.archivedGames` records back into `db.games` with full metadata and category continuity.
-- [ ] Failed writes in all four library-path mutators roll back `db.config`, `db.games`, `db.archivedGames`, and `category_state` atomically in memory.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/config.test.ts src/main/library-state/migrations.test.ts && npm run test:unit`.
+- [x] `changeLibraryPath` rewrites `record.folderPath` and `record.exePath` prefixes for both `db.games` and `db.archivedGames` across Windows, Linux, and macOS target platforms before canonicalization.
+- [x] `removeLibraryPath`, duplicate `changeLibraryPath`, and `setupLibrary` archive uncontained games into `db.archivedGames` while keeping `category_state.json` assignments intact instead of hard-purging them.
+- [x] Re-adding a previously removed library root via `addLibraryPath` automatically promotes matching `db.archivedGames` records back into `db.games` with full metadata and category continuity.
+- [x] Failed writes in all four library-path mutators roll back `db.config`, `db.games`, `db.archivedGames`, and `category_state` atomically in memory.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/config.test.ts src/main/library-state/migrations.test.ts && npm run test:unit`.
 
 ## Verification Command
 ```bash

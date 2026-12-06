@@ -188,7 +188,7 @@ export function getFolderBaseName(folderPath: string): string {
 /**
  * Helper to tokenize path segments preserving authentic segment casing while resolving . and ..
  */
-function tokenizePathSegments(p: string, platform: 'win32' | 'linux' | 'darwin'): string[] {
+export function tokenizePathSegments(p: string, platform: 'win32' | 'linux' | 'darwin'): string[] {
   let cleaned = p.trim().replace(/\\/g, '/');
 
   if (platform === 'win32' && /^[A-Za-z]:$/.test(cleaned)) {

@@ -425,7 +425,8 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
                 libraryPath: '/games/a',
                 ...initialConfig
             },
-            games: options.games || {}
+            games: options.games || {},
+            archivedGames: options.archivedGames || {}
         };
 
         let degraded = options.isDegraded ?? false;
@@ -626,7 +627,7 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
             warnSpy.mockRestore();
         });
 
-        it('successfully removes path, synchronizes libraryPath, retains aliases, and purges orphans', async () => {
+        it('successfully removes path, synchronizes libraryPath, retains aliases, and archives orphans', async () => {
             const context = createMutationContext({
                 libraryPaths: ['/games/a', '/games/b'],
                 folderAliases: {
@@ -649,8 +650,10 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
                 '/games/a/sub': 'Sub A',
                 '/games/b/sub': 'Sub B'
             });
-            // Games under removed root /games/a should be purged by canonicalizeStoredGames with purgeOrphans: true
+            // Games under removed root /games/a should be archived by canonicalizeStoredGames with archiveOrphans: true
             expect(context.getDb().games['game-a']).toBeUndefined();
+            expect(context.getDb().archivedGames['game-a']).toBeDefined();
+            expect(context.getDb().archivedGames['game-a'].archiveReason).toBe('library-path-removed');
             expect(context.getDb().games['game2']).toBeDefined();
         });
 
@@ -950,6 +953,337 @@ describe('Library Path Mutation Seams & Storage Canonicalization (Ticket 01.4.1.
             // removeLibraryPath should execute cleanly without deadlock
             const removeResult = await libraryState.removeLibraryPath('/games/a', 'linux');
             expect(removeResult?.libraryPaths).toEqual(['/games/b', '/facade/selected']);
+        });
+    });
+
+    describe('Ticket 04 — Safe Library Path Reconfiguration (Non-Destructive & Cross-Platform)', () => {
+        it('changeLibraryPath rewrites folderPath and exePath on both db.games and db.archivedGames across win32, linux, and darwin', async () => {
+            // 1. win32: preserves authentic mixed casing rather than lowercasing
+            const winContext = createMutationContext({
+                libraryPaths: ['C:\\Games'],
+                libraryPath: 'C:\\Games'
+            }, {
+                dialogPaths: ['D:\\Archive\\Games'],
+                games: {
+                    'MyGame': {
+                        folderPath: 'C:\\Games\\MyGame',
+                        exePath: 'C:\\Games\\MyGame\\Game.exe',
+                        folderName: 'MyGame',
+                        name: 'Custom MyGame',
+                        customName: true,
+                        favorite: true,
+                        playtime: 4200,
+                        lastPlayed: 1700000000,
+                        runnerConfig: { localeEmulator: true, profile: 'ja-JP' }
+                    },
+                    '魔法少女': {
+                        folderPath: 'C:\\Games\\魔法少女',
+                        exePath: 'C:\\Games\\魔法少女\\Play.exe',
+                        folderName: '魔法少女',
+                        playtime: 900,
+                        favorite: true
+                    }
+                },
+                archivedGames: {
+                    'ArchivedGame': {
+                        folderPath: 'C:\\Games\\ArchivedGame',
+                        exePath: 'C:\\Games\\ArchivedGame\\Run.exe',
+                        archivedAt: 1000,
+                        archiveReason: 'missing-on-scan',
+                        archivedFromKey: 'ArchivedGame',
+                        playtime: 300
+                    }
+                },
+                categoryStateData: {
+                    assignments: {
+                        'game:folder:mygame|exe:game': ['RPG'],
+                        'game:folder:魔法少女|exe:play': ['VN']
+                    }
+                }
+            });
+
+            await changeLibraryPath(winContext, 'C:\\Games', 'win32');
+            const winDb = winContext.getDb();
+            expect(winDb.config.libraryPaths).toEqual(['D:\\Archive\\Games']);
+            expect(winDb.games['MyGame'].folderPath).toBe('D:\\Archive\\Games\\MyGame');
+            expect(winDb.games['MyGame'].exePath).toBe('D:\\Archive\\Games\\MyGame\\Game.exe');
+            expect(winDb.games['MyGame'].playtime).toBe(4200);
+            expect(winDb.games['MyGame'].lastPlayed).toBe(1700000000);
+            expect(winDb.games['MyGame'].name).toBe('Custom MyGame');
+            expect(winDb.games['MyGame'].customName).toBe(true);
+            expect(winDb.games['MyGame'].favorite).toBe(true);
+            expect(winDb.games['MyGame'].runnerConfig).toEqual({ localeEmulator: true, profile: 'ja-JP' });
+            expect(winDb.games['魔法少女'].folderPath).toBe('D:\\Archive\\Games\\魔法少女');
+            expect(winDb.games['魔法少女'].exePath).toBe('D:\\Archive\\Games\\魔法少女\\Play.exe');
+            expect(winDb.games['魔法少女'].playtime).toBe(900);
+            expect(winDb.archivedGames['ArchivedGame'].folderPath).toBe('D:\\Archive\\Games\\ArchivedGame');
+            expect(winDb.archivedGames['ArchivedGame'].exePath).toBe('D:\\Archive\\Games\\ArchivedGame\\Run.exe');
+            expect(winDb.archivedGames['ArchivedGame'].playtime).toBe(300);
+            expect(winContext.getCategoryState().assignments).toEqual({
+                'game:folder:mygame|exe:game': ['RPG'],
+                'game:folder:魔法少女|exe:play': ['VN']
+            });
+
+            // 2. linux: /mnt/old -> /mnt/new
+            const linuxContext = createMutationContext({
+                libraryPaths: ['/mnt/old'],
+                libraryPath: '/mnt/old'
+            }, {
+                dialogPaths: ['/mnt/new'],
+                games: {
+                    'GameOne': {
+                        folderPath: '/mnt/old/GameOne',
+                        exePath: '/mnt/old/GameOne/start.sh',
+                        playtime: 120
+                    }
+                },
+                archivedGames: {
+                    'OldArchived': {
+                        folderPath: '/mnt/old/OldArchived',
+                        exePath: '/mnt/old/OldArchived/run.sh',
+                        archivedAt: 500,
+                        archiveReason: 'missing-on-scan',
+                        archivedFromKey: 'OldArchived'
+                    }
+                }
+            });
+
+            await changeLibraryPath(linuxContext, '/mnt/old', 'linux');
+            const linuxDb = linuxContext.getDb();
+            expect(linuxDb.games['GameOne'].folderPath).toBe('/mnt/new/GameOne');
+            expect(linuxDb.games['GameOne'].exePath).toBe('/mnt/new/GameOne/start.sh');
+            expect(linuxDb.archivedGames['OldArchived'].folderPath).toBe('/mnt/new/OldArchived');
+            expect(linuxDb.archivedGames['OldArchived'].exePath).toBe('/mnt/new/OldArchived/run.sh');
+
+            // 3. darwin: /Users/Player/Games -> /Volumes/External/Games
+            const darwinContext = createMutationContext({
+                libraryPaths: ['/Users/Player/Games'],
+                libraryPath: '/Users/Player/Games'
+            }, {
+                dialogPaths: ['/Volumes/External/Games'],
+                games: {
+                    'MyGame': {
+                        folderPath: '/Users/Player/Games/MyGame',
+                        exePath: '/Users/Player/Games/MyGame/Game.app/Contents/MacOS/Game',
+                        playtime: 800
+                    }
+                },
+                archivedGames: {
+                    'MacArchived': {
+                        folderPath: '/Users/Player/Games/MacArchived',
+                        exePath: '/Users/Player/Games/MacArchived/App.app/Contents/MacOS/App',
+                        archivedAt: 700,
+                        archiveReason: 'missing-on-scan',
+                        archivedFromKey: 'MacArchived'
+                    }
+                }
+            });
+
+            await changeLibraryPath(darwinContext, '/Users/Player/Games', 'darwin');
+            const darwinDb = darwinContext.getDb();
+            expect(darwinDb.games['MyGame'].folderPath).toBe('/Volumes/External/Games/MyGame');
+            expect(darwinDb.games['MyGame'].exePath).toBe('/Volumes/External/Games/MyGame/Game.app/Contents/MacOS/Game');
+            expect(darwinDb.archivedGames['MacArchived'].folderPath).toBe('/Volumes/External/Games/MacArchived');
+            expect(darwinDb.archivedGames['MacArchived'].exePath).toBe('/Volumes/External/Games/MacArchived/App.app/Contents/MacOS/App');
+        });
+
+        it('changeLibraryPath when isDuplicateOfExisting === true archives games under oldPath and preserves category assignments', async () => {
+            const context = createMutationContext({
+                libraryPaths: ['/games/a', '/games/b'],
+                libraryPath: '/games/a'
+            }, {
+                dialogPaths: ['/games/b'],
+                games: {
+                    'GameA': {
+                        folderPath: '/games/a/GameA',
+                        exePath: '/games/a/GameA/run.sh',
+                        folderName: 'GameA',
+                        playtime: 500
+                    },
+                    'GameB': {
+                        folderPath: '/games/b/GameB',
+                        exePath: '/games/b/GameB/run.sh',
+                        folderName: 'GameB',
+                        playtime: 200
+                    }
+                },
+                categoryStateData: {
+                    assignments: {
+                        'game:folder:gamea|exe:run': ['Favorites'],
+                        'game:folder:gameb|exe:run': ['Action']
+                    }
+                }
+            });
+
+            const result = await changeLibraryPath(context, '/games/a', 'linux');
+            expect(result?.libraryPaths).toEqual(['/games/b']);
+            const db = context.getDb();
+            expect(db.games['GameA']).toBeUndefined();
+            expect(db.games['GameB']).toBeDefined();
+            expect(db.archivedGames['GameA']).toBeDefined();
+            expect(db.archivedGames['GameA'].archiveReason).toBe('library-path-changed');
+            expect(db.archivedGames['GameA'].playtime).toBe(500);
+            expect(context.getCategoryState().assignments['game:folder:gamea|exe:run']).toEqual(['Favorites']);
+        });
+
+        it('removeLibraryPath archives games and preserves categories, and addLibraryPath restores them losslessly', async () => {
+            const context = createMutationContext({
+                libraryPaths: ['/games/a', '/games/b'],
+                libraryPath: '/games/a'
+            }, {
+                dialogPaths: ['/games/a'],
+                games: {
+                    'GameA': {
+                        folderPath: '/games/a/GameA',
+                        exePath: '/games/a/GameA/run.sh',
+                        folderName: 'GameA',
+                        playtime: 1500,
+                        customName: true,
+                        name: 'Custom A',
+                        favorite: true,
+                        runnerConfig: { args: ['--fast'] }
+                    },
+                    'GameB': {
+                        folderPath: '/games/b/GameB',
+                        exePath: '/games/b/GameB/run.sh',
+                        folderName: 'GameB'
+                    }
+                },
+                categoryStateData: {
+                    assignments: {
+                        'game:folder:gamea|exe:run': ['RPG', 'Completed']
+                    }
+                }
+            });
+
+            await removeLibraryPath(context, '/games/a', 'linux');
+            let db = context.getDb();
+            expect(db.games['GameA']).toBeUndefined();
+            expect(db.archivedGames['GameA']).toBeDefined();
+            expect(db.archivedGames['GameA'].archiveReason).toBe('library-path-removed');
+            expect(context.getCategoryState().assignments['game:folder:gamea|exe:run']).toEqual(['RPG', 'Completed']);
+
+            // Re-add /games/a
+            await addLibraryPath(context, 'linux');
+            db = context.getDb();
+            expect(db.config.libraryPaths).toEqual(['/games/b', '/games/a']);
+            expect(db.archivedGames['GameA']).toBeUndefined();
+            expect(db.games['GameA']).toBeDefined();
+            expect(db.games['GameA'].playtime).toBe(1500);
+            expect(db.games['GameA'].name).toBe('Custom A');
+            expect(db.games['GameA'].customName).toBe(true);
+            expect(db.games['GameA'].favorite).toBe(true);
+            expect(db.games['GameA'].runnerConfig).toEqual({ args: ['--fast'] });
+            expect(db.games['GameA'].archivedAt).toBeUndefined();
+            expect(db.games['GameA'].archiveReason).toBeUndefined();
+            expect(db.games['GameA'].archivedFromKey).toBeUndefined();
+            expect(context.getCategoryState().assignments['game:folder:gamea|exe:run']).toEqual(['RPG', 'Completed']);
+        });
+
+        it('setupLibrary replacing multi-root config archives games from dropped roots rather than wiping them', async () => {
+            const context = createMutationContext({
+                libraryPaths: ['/games/a', '/games/b'],
+                libraryPath: '/games/a'
+            }, {
+                dialogPaths: ['/games/c'],
+                games: {
+                    'GameA': {
+                        folderPath: '/games/a/GameA',
+                        exePath: '/games/a/GameA/run.sh',
+                        playtime: 900
+                    },
+                    'GameC': {
+                        folderPath: '/games/c/GameC',
+                        exePath: '/games/c/GameC/run.sh',
+                        playtime: 100
+                    }
+                }
+            });
+
+            await setupLibrary(context, 'custom', 'linux');
+            const db = context.getDb();
+            expect(db.config.libraryPaths).toEqual(['/games/c']);
+            expect(db.games['GameA']).toBeUndefined();
+            expect(db.games['GameC']).toBeDefined();
+            expect(db.archivedGames['GameA']).toBeDefined();
+            expect(db.archivedGames['GameA'].archiveReason).toBe('library-setup-replaced');
+            expect(db.archivedGames['GameA'].playtime).toBe(900);
+        });
+
+        it('rolls back db.config, db.games, db.archivedGames, and category_state on persistence failure and sanitizes user paths in logs', async () => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+            const makeFailureContext = (dialogPath: string) => createMutationContext({
+                libraryPaths: ['/home/alice/games/a', '/home/alice/games/b'],
+                libraryPath: '/home/alice/games/a'
+            }, {
+                dialogPaths: [dialogPath],
+                saveShouldFail: true,
+                games: {
+                    'GameA': {
+                        folderPath: '/home/alice/games/a/GameA',
+                        exePath: '/home/alice/games/a/GameA/run.sh',
+                        playtime: 100
+                    }
+                },
+                archivedGames: {
+                    'OldArchived': {
+                        folderPath: '/home/alice/games/old/OldArchived',
+                        exePath: '/home/alice/games/old/OldArchived/run.sh',
+                        archivedAt: 123,
+                        archiveReason: 'library-path-removed',
+                        archivedFromKey: 'OldArchived'
+                    }
+                },
+                categoryStateData: {
+                    assignments: { 'game:folder:gamea|exe:run': ['Keep'] }
+                }
+            });
+
+            // setupLibrary rollback + log sanitization
+            const setupCtx = makeFailureContext('/home/alice/games/new');
+            await expect(setupLibrary(setupCtx, 'custom', 'linux')).rejects.toThrow('Disk write failed');
+            expect(setupCtx.getDb().config.libraryPaths).toEqual(['/home/alice/games/a', '/home/alice/games/b']);
+            expect(setupCtx.getDb().games['GameA']).toBeDefined();
+            expect(setupCtx.getDb().archivedGames['OldArchived']).toBeDefined();
+            expect(setupCtx.getDb().archivedGames['GameA']).toBeUndefined();
+
+            // addLibraryPath rollback + log sanitization
+            const addCtx = makeFailureContext('/home/alice/games/old');
+            await expect(addLibraryPath(addCtx, 'linux')).rejects.toThrow('Disk write failed');
+            expect(addCtx.getDb().config.libraryPaths).toEqual(['/home/alice/games/a', '/home/alice/games/b']);
+            expect(addCtx.getDb().archivedGames['OldArchived']).toBeDefined();
+            expect(addCtx.getDb().games['OldArchived']).toBeUndefined();
+
+            // removeLibraryPath rollback + log sanitization
+            const removeCtx = makeFailureContext('/home/alice/games/a');
+            await expect(removeLibraryPath(removeCtx, '/home/alice/games/a', 'linux')).rejects.toThrow('Disk write failed');
+            expect(removeCtx.getDb().config.libraryPaths).toEqual(['/home/alice/games/a', '/home/alice/games/b']);
+            expect(removeCtx.getDb().games['GameA']).toBeDefined();
+            expect(removeCtx.getDb().archivedGames['GameA']).toBeUndefined();
+
+            // changeLibraryPath rollback + log sanitization
+            const changeCtx = makeFailureContext('/home/alice/games/moved');
+            await expect(changeLibraryPath(changeCtx, '/home/alice/games/a', 'linux')).rejects.toThrow('Disk write failed');
+            expect(changeCtx.getDb().config.libraryPaths).toEqual(['/home/alice/games/a', '/home/alice/games/b']);
+            expect(changeCtx.getDb().games['GameA'].folderPath).toBe('/home/alice/games/a/GameA');
+            expect(changeCtx.getDb().archivedGames['OldArchived']).toBeDefined();
+
+            // Trigger [LIBRARY_STATE][REMOVE_PATH] and [LIBRARY_STATE][CHANGE_PATH] warn logs
+            await removeLibraryPath(removeCtx, '/home/alice/nonexistent', 'linux');
+            await changeLibraryPath(changeCtx, '/home/alice/nonexistent', 'linux');
+
+            const allLoggedStrings = [
+                ...errorSpy.mock.calls.flatMap(args => args.map(a => JSON.stringify(a))),
+                ...warnSpy.mock.calls.flatMap(args => args.map(a => JSON.stringify(a)))
+            ].join('\n');
+
+            expect(allLoggedStrings).toContain('<USER_DIR>');
+            expect(allLoggedStrings).not.toContain('/home/alice');
+
+            errorSpy.mockRestore();
+            warnSpy.mockRestore();
         });
     });
 });

@@ -1,5 +1,12 @@
-import { normalizeLibraryConfigShape, isPlainObject, LibraryConfig } from './scanner';
-import { type PlatformInput, normalizePathForPlatform, isSubsumedBy } from '../../shared/path-subsumption';
+import { normalizeLibraryConfigShape, isPlainObject, isSafeRecordKey, LibraryConfig } from './scanner';
+import {
+    type PlatformInput,
+    normalizePathForPlatform,
+    isSubsumedBy,
+    resolvePlatform,
+    tokenizePathSegments
+} from '../../shared/path-subsumption';
+import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
 import { canonicalizeStoredGames } from './migrations';
 
 const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
@@ -49,8 +56,8 @@ async function snapshotCategoryStateSafely(
     } catch (err) {
         console.warn('[LIBRARY_STATE][CONFIG_MUTATION] Failed to snapshot category state prior to path mutation:', {
             action,
-            targetPath,
-            error: err
+            targetPath: sanitizeUserPaths(targetPath),
+            error: extractSanitizedCauseChain(err)
         });
     }
     return null;
@@ -70,11 +77,48 @@ async function rollbackCategoryStateSafely(
     } catch (rollbackErr) {
         console.error('[LIBRARY_STATE][CONFIG_MUTATION] Secondary category rollback failed:', {
             action,
-            targetPath,
-            rollbackErr,
-            originalError: primaryErr
+            targetPath: sanitizeUserPaths(targetPath),
+            rollbackErr: extractSanitizedCauseChain(rollbackErr),
+            originalError: extractSanitizedCauseChain(primaryErr)
         });
     }
+}
+
+export function rewritePathPrefix(
+    targetPath: string,
+    oldRoot: string,
+    newRoot: string,
+    targetPlatform?: PlatformInput
+): string {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) {
+        return targetPath;
+    }
+    if (!isSubsumedBy(targetPath, oldRoot, targetPlatform)) {
+        return targetPath;
+    }
+
+    const platform = resolvePlatform(targetPlatform);
+    const oldNorm = normalizePathForPlatform(oldRoot, targetPlatform);
+    const targetNorm = normalizePathForPlatform(targetPath, targetPlatform);
+    if (!oldNorm || !targetNorm) {
+        return targetPath;
+    }
+
+    const oldSegCount = tokenizePathSegments(oldNorm, platform).length;
+    const targetSegments = tokenizePathSegments(targetPath, platform);
+    const relativeSegments = targetSegments.slice(oldSegCount);
+
+    const sep = platform === 'win32' && newRoot.includes('\\') ? '\\' : '/';
+    const trimmedNewRoot = newRoot.trim();
+    const isRoot = /^[A-Za-z]:[\\/]*$/.test(trimmedNewRoot) || /^[\\/]+$/.test(trimmedNewRoot);
+    const base = isRoot
+        ? (/^[A-Za-z]:$/.test(trimmedNewRoot) ? `${trimmedNewRoot}${sep}` : trimmedNewRoot)
+        : trimmedNewRoot.replace(/[\\/]+$/, '');
+
+    if (relativeSegments.length === 0) {
+        return base;
+    }
+    return isRoot ? `${base}${relativeSegments.join(sep)}` : `${base}${sep}${relativeSegments.join(sep)}`;
 }
 
 export async function resolveLibraryConfig(context: any, targetPlatform?: PlatformInput): Promise<LibraryConfig | null> {
@@ -194,19 +238,28 @@ export async function setupLibrary(
             folderAliases: { ...(db.config.folderAliases || {}) }
         } : db.config;
         const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
+        const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
         const catStateSnapshot = await snapshotCategoryStateSafely(context, 'setupLibrary', nextLibraryPath);
 
         db.config = nextConfig;
 
         try {
-            await canonicalizeStoredGames(db, context.categoryState, nextConfig.libraryPaths, targetPlatform);
+            await canonicalizeStoredGames(db, context.categoryState, nextConfig.libraryPaths, targetPlatform, {
+                archiveOrphans: true,
+                archiveReason: 'library-setup-replaced'
+            });
             await saveFn(db);
             return nextConfig;
         } catch (err) {
             db.config = configSnapshot;
             db.games = gamesSnapshot;
+            db.archivedGames = archivedGamesSnapshot;
             await rollbackCategoryStateSafely(context, catStateSnapshot, 'setupLibrary', nextLibraryPath, err);
-            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', { action: 'setupLibrary', targetPath: nextLibraryPath, error: err });
+            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
+                action: 'setupLibrary',
+                targetPath: sanitizeUserPaths(nextLibraryPath),
+                error: extractSanitizedCauseChain(err)
+            });
             throw err;
         }
     };
@@ -268,6 +321,7 @@ export async function addLibraryPath(
             folderAliases: { ...(db.config.folderAliases || {}) }
         } : db.config;
         const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
+        const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
         const catStateSnapshot = await snapshotCategoryStateSafely(context, 'addLibraryPath', sanitizedChosenPath);
 
         config.libraryPaths.push(sanitizedChosenPath);
@@ -281,8 +335,13 @@ export async function addLibraryPath(
         } catch (err) {
             db.config = configSnapshot;
             db.games = gamesSnapshot;
+            db.archivedGames = archivedGamesSnapshot;
             await rollbackCategoryStateSafely(context, catStateSnapshot, 'addLibraryPath', sanitizedChosenPath, err);
-            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', { action: 'addLibraryPath', targetPath: sanitizedChosenPath, error: err });
+            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
+                action: 'addLibraryPath',
+                targetPath: sanitizeUserPaths(sanitizedChosenPath),
+                error: extractSanitizedCauseChain(err)
+            });
             throw err;
         }
     };
@@ -303,7 +362,9 @@ export async function removeLibraryPath(
     const saveFn = persistDbDirectly || saveDB;
 
     if (typeof targetPath !== 'string' || !targetPath.trim()) {
-        console.warn('[LIBRARY_STATE][REMOVE_PATH] Invalid target path: expected non-empty string', { targetPath });
+        console.warn('[LIBRARY_STATE][REMOVE_PATH] Invalid target path: expected non-empty string', {
+            targetPath: sanitizeUserPaths(targetPath)
+        });
         const db = await loadDB();
         if (context.isDegraded?.() === true) {
             throw new Error('Database is in degraded state');
@@ -333,7 +394,10 @@ export async function removeLibraryPath(
 
             if (isRootTarget && wasPresentInRaw) {
                 if (config.libraryPaths.length === 0) {
-                    console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', { targetPath, configuredCount: 0 });
+                    console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', {
+                        targetPath: sanitizeUserPaths(targetPath),
+                        configuredCount: 0
+                    });
                     return config;
                 }
                 const configSnapshot = db.config ? {
@@ -342,6 +406,7 @@ export async function removeLibraryPath(
                     folderAliases: { ...(db.config.folderAliases || {}) }
                 } : db.config;
                 const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
+                const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
                 const catStateSnapshot = await snapshotCategoryStateSafely(context, 'removeLibraryPath', targetPath);
 
                 config.libraryPath = config.libraryPaths[0] || '';
@@ -349,24 +414,38 @@ export async function removeLibraryPath(
                 db.config = config;
 
                 try {
-                    await canonicalizeStoredGames(db, context.categoryState, config.libraryPaths, targetPlatform, { purgeOrphans: true });
+                    await canonicalizeStoredGames(db, context.categoryState, config.libraryPaths, targetPlatform, {
+                        archiveOrphans: true,
+                        archiveReason: 'library-path-removed'
+                    });
                     await saveFn(db);
                     return config;
                 } catch (err) {
                     db.config = configSnapshot;
                     db.games = gamesSnapshot;
+                    db.archivedGames = archivedGamesSnapshot;
                     await rollbackCategoryStateSafely(context, catStateSnapshot, 'removeLibraryPath', targetPath, err);
-                    console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', { action: 'removeLibraryPath', targetPath, error: err });
+                    console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
+                        action: 'removeLibraryPath',
+                        targetPath: sanitizeUserPaths(targetPath),
+                        error: extractSanitizedCauseChain(err)
+                    });
                     throw err;
                 }
             } else {
-                console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', { targetPath, configuredCount: config.libraryPaths.length });
+                console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', {
+                    targetPath: sanitizeUserPaths(targetPath),
+                    configuredCount: config.libraryPaths.length
+                });
                 return config;
             }
         }
 
         if (config.libraryPaths.length <= 1) {
-            console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', { targetPath, configuredCount: config.libraryPaths.length });
+            console.warn('[LIBRARY_STATE][REMOVE_PATH] Cannot remove library path: path not found or minimum root count reached', {
+                targetPath: sanitizeUserPaths(targetPath),
+                configuredCount: config.libraryPaths.length
+            });
             return config;
         }
 
@@ -376,6 +455,7 @@ export async function removeLibraryPath(
             folderAliases: { ...(db.config.folderAliases || {}) }
         } : db.config;
         const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
+        const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
         const catStateSnapshot = await snapshotCategoryStateSafely(context, 'removeLibraryPath', targetPath);
 
         config.libraryPaths = config.libraryPaths.filter((_, i) => i !== index);
@@ -384,14 +464,22 @@ export async function removeLibraryPath(
         db.config = config;
 
         try {
-            await canonicalizeStoredGames(db, context.categoryState, config.libraryPaths, targetPlatform, { purgeOrphans: true });
+            await canonicalizeStoredGames(db, context.categoryState, config.libraryPaths, targetPlatform, {
+                archiveOrphans: true,
+                archiveReason: 'library-path-removed'
+            });
             await saveFn(db);
             return config;
         } catch (err) {
             db.config = configSnapshot;
             db.games = gamesSnapshot;
+            db.archivedGames = archivedGamesSnapshot;
             await rollbackCategoryStateSafely(context, catStateSnapshot, 'removeLibraryPath', targetPath, err);
-            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', { action: 'removeLibraryPath', targetPath, error: err });
+            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
+                action: 'removeLibraryPath',
+                targetPath: sanitizeUserPaths(targetPath),
+                error: extractSanitizedCauseChain(err)
+            });
             throw err;
         }
     };
@@ -412,7 +500,9 @@ export async function changeLibraryPath(
     const saveFn = persistDbDirectly || saveDB;
 
     if (typeof oldPath !== 'string' || !oldPath.trim()) {
-        console.warn('[LIBRARY_STATE][CHANGE_PATH] Invalid oldPath: expected non-empty string', { oldPath });
+        console.warn('[LIBRARY_STATE][CHANGE_PATH] Invalid oldPath: expected non-empty string', {
+            oldPath: sanitizeUserPaths(oldPath)
+        });
         const db = await loadDB();
         if (context.isDegraded?.() === true) {
             throw new Error('Database is in degraded state');
@@ -430,7 +520,9 @@ export async function changeLibraryPath(
         p => normalizePathForPlatform(p, targetPlatform) === oldCanonical
     );
     if (oldIndex === -1) {
-        console.warn('[LIBRARY_STATE][CHANGE_PATH] Target oldPath not found in configured library paths:', { oldPath });
+        console.warn('[LIBRARY_STATE][CHANGE_PATH] Target oldPath not found in configured library paths:', {
+            oldPath: sanitizeUserPaths(oldPath)
+        });
         return null;
     }
 
@@ -473,8 +565,8 @@ export async function changeLibraryPath(
         );
         if (targetIndex === -1) {
             console.warn('[LIBRARY_STATE][CHANGE_PATH] Target oldPath no longer found in configured library paths during persist task:', {
-                oldPath,
-                configuredRoots: config.libraryPaths
+                oldPath: sanitizeUserPaths(oldPath),
+                configuredRoots: config.libraryPaths.map(sanitizeUserPaths)
             });
             return null;
         }
@@ -485,6 +577,7 @@ export async function changeLibraryPath(
             folderAliases: { ...(db.config.folderAliases || {}) }
         } : db.config;
         const gamesSnapshot = db.games ? JSON.parse(JSON.stringify(db.games)) : db.games;
+        const archivedGamesSnapshot = db.archivedGames ? JSON.parse(JSON.stringify(db.archivedGames)) : db.archivedGames;
         const catStateSnapshot = await snapshotCategoryStateSafely(context, 'changeLibraryPath', sanitizedChosenPath);
 
         const isDuplicateOfExisting = config.libraryPaths.some(
@@ -529,21 +622,61 @@ export async function changeLibraryPath(
         config.libraryPath = config.libraryPaths[0] || '';
         db.config = config;
 
+        if (!isDuplicateOfExisting) {
+            const buckets = [db.games, db.archivedGames];
+            for (const bucket of buckets) {
+                if (!isPlainObject(bucket)) {
+                    continue;
+                }
+                for (const [recordKey, record] of Object.entries(bucket as Record<string, any>)) {
+                    if (!isSafeRecordKey(recordKey) || !isPlainObject(record)) {
+                        continue;
+                    }
+                    if (
+                        typeof record.folderPath === 'string' &&
+                        isSubsumedBy(record.folderPath, oldCanonical, targetPlatform)
+                    ) {
+                        record.folderPath = rewritePathPrefix(
+                            record.folderPath,
+                            oldPath,
+                            sanitizedChosenPath,
+                            targetPlatform
+                        );
+                        if (typeof record.exePath === 'string' && record.exePath.trim()) {
+                            record.exePath = rewritePathPrefix(
+                                record.exePath,
+                                oldPath,
+                                sanitizedChosenPath,
+                                targetPlatform
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         try {
             await canonicalizeStoredGames(
                 db,
                 context.categoryState,
                 config.libraryPaths,
                 targetPlatform,
-                isDuplicateOfExisting ? { purgeOrphans: true } : undefined
+                isDuplicateOfExisting
+                    ? { archiveOrphans: true, archiveReason: 'library-path-changed' }
+                    : undefined
             );
             await saveFn(db);
             return config;
         } catch (err) {
             db.config = configSnapshot;
             db.games = gamesSnapshot;
+            db.archivedGames = archivedGamesSnapshot;
             await rollbackCategoryStateSafely(context, catStateSnapshot, 'changeLibraryPath', sanitizedChosenPath, err);
-            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', { action: 'changeLibraryPath', targetPath: sanitizedChosenPath, error: err });
+            console.error('[LIBRARY_STATE][CONFIG_MUTATION] Failed to persist library path mutation:', {
+                action: 'changeLibraryPath',
+                targetPath: sanitizeUserPaths(sanitizedChosenPath),
+                error: extractSanitizedCauseChain(err)
+            });
             throw err;
         }
     };

@@ -51,6 +51,12 @@ jobs:
       - name: Run Engine Unit Tests
         run: pnpm --filter @yumeshelf/engine run test:run
 
+      - name: Build Translator Package
+        run: pnpm --filter @yumeshelf/translator build
+
+      - name: Run Translator Unit Tests
+        run: pnpm --filter @yumeshelf/translator run test:run
+
       - name: Run Typecheck
         run: pnpm run typecheck
 

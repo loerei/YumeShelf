@@ -25,11 +25,12 @@ export default defineConfig({
                             (m) =>
                                 m.includes('__vite-browser-external') ||
                                 m.includes('browser-external') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-engine/src/')
+                                m.replace(/\\/g, '/').includes('packages/yume-engine/src/') ||
+                                m.replace(/\\/g, '/').includes('packages/yume-translator/src/')
                         );
                         if (offendingModules.length > 0) {
                             throw new Error(
-                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine or @yumeshelf/engine/types in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
+                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
                             );
                         }
                     }
@@ -40,7 +41,9 @@ export default defineConfig({
     resolve: {
         alias: {
             '@yumeshelf/engine/types': resolve(__dirname, 'packages/yume-engine/src/types.ts'),
-            '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts')
+            '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts'),
+            '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
+            '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts')
         }
     },
     build: {

@@ -11,7 +11,9 @@
     "types": ["node"],
     "paths": {
       "@yumeshelf/engine": ["./packages/yume-engine/dist/index.d.ts"],
-      "@yumeshelf/engine/types": ["./packages/yume-engine/dist/types.d.ts"]
+      "@yumeshelf/engine/types": ["./packages/yume-engine/dist/types.d.ts"],
+      "@yumeshelf/translator": ["./packages/yume-translator/dist/index.d.ts"],
+      "@yumeshelf/translator/types": ["./packages/yume-translator/dist/types.d.ts"]
     }
   },
   "include": [
@@ -26,6 +28,9 @@
   "references": [
     {
       "path": "./packages/yume-engine"
+    },
+    {
+      "path": "./packages/yume-translator"
     }
   ]
 }

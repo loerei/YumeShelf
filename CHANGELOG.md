@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.6.1] - working
+## [2.6.1] - 2026-12-06 — released
 
 ### What Changed
 - Fixed game playtime, custom names, favorites, and settings getting wiped if a drive was temporarily disconnected, a folder scan failed, an antivirus quarantined a game `.exe`, or a non-English game folder was renamed.

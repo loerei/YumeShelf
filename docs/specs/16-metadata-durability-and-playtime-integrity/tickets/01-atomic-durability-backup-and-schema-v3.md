@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Add `fsync`, Rolling Backup, and Shared Recovery Helper to `shared-io`**:
+- [x] 1. **Add `fsync`, Rolling Backup, and Shared Recovery Helper to `shared-io`**:
   - **Files:** **[MODIFY]** [`src/main/core/shared-io.ts`](file:///d:/Projects/YumeShelf/src/main/core/shared-io.ts)
   - Extend `AtomicFsAdapter` with optional `open` (`{ writeFile, sync, close }`) and `copyFile` methods so existing lightweight virtual FS mocks remain compatible.
   - Upgrade `writeAtomicJson` so that when writing via Node `fs` (or a mock implementing `open`), it opens the sibling `.tmp` file (`fs.open(tmpPath, 'w')`), writes UTF-8 JSON, calls `handle.sync()` (`fsync`), closes `handle` on the happy path before `rename` (`await handle.close(); handle = undefined;`), and retries `rename` on `EBUSY`/`EPERM`/`EACCES`. In `catch`, close any remaining open `handle` via `await handle.close().catch(() => {})` before unlinking `tmpPath` so a secondary `close()` error never masks a primary `ENOSPC`/`EIO` error.
@@ -59,7 +59,7 @@ None — can start immediately
         };
   ```
 
-- [ ] 2. **Add Schema v3 (`archivedGames` & `committedSessionIds`) Migration**:
+- [x] 2. **Add Schema v3 (`archivedGames` & `committedSessionIds`) Migration**:
   - **Files:** **[MODIFY]** [`src/main/library-state/migrations.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.ts), **[MODIFY]** [`src/main/library-state/scanner.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/scanner.ts)
   - Export `export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);` and `export function isSafeRecordKey(key: unknown): key is string` from `src/main/library-state/scanner.ts` for shared prototype-pollution filtering across `library-state` modules (`migrations.ts`, `actions.ts`, `loader.ts`, `continuity.ts`, `config.ts`).
   - Bump `CURRENT_SCHEMA_VERSION = 3` and export `MAX_COMMITTED_SESSION_IDS = 200`.
@@ -96,7 +96,7 @@ None — can start immediately
   }
   ```
 
-- [ ] 3. **Add Rolling `.bak` Recovery, Corrupt Quarantine & Post-Load `ENOENT` Guard to `library-state` and `category-state`**:
+- [x] 3. **Add Rolling `.bak` Recovery, Corrupt Quarantine & Post-Load `ENOENT` Guard to `library-state` and `category-state`**:
   - **Files:** **[MODIFY]** [`src/main/library-state/index.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/index.ts), **[MODIFY]** [`src/main/category-state/index.ts`](file:///d:/Projects/YumeShelf/src/main/category-state/index.ts)
   - Persist `library_db.json` and `category_state.json` through `writeAtomicJsonWithBackup` so a valid sibling `.bak` snapshot is always maintained alongside the primary file.
   - Track `hasLoadedPersistentState` per service instance: set `true` **only** when `readJsonWithBackupRecovery` returns `'ok'` or `'restored'`, when `options.loadDB()` succeeds, or when `persistDbDirectly` / `persistCategoryStateDirectly` succeeds — **never** on `'cold-start'` (`ENOENT` on a fresh install with no file on disk yet).
@@ -125,7 +125,7 @@ None — can start immediately
   - Genuine cold start (`status: 'cold-start'`) returns a fresh v3 `LibraryDatabase` (`archivedGames: {}`, `committedSessionIds: []`) or empty `CategoryState` without entering degraded mode.
   - Re-export `ArchivedGameRecord`, `ArchivedGameReason`, and `MAX_COMMITTED_SESSION_IDS` from `src/main/library-state/index.ts`.
 
-- [ ] 4. **Verify Storage Durability, Backup Recovery & Schema v3 Migrations in Automated Tests**:
+- [x] 4. **Verify Storage Durability, Backup Recovery & Schema v3 Migrations in Automated Tests**:
   - **Files:** **[MODIFY]** [`tests/shared-io.test.js`](file:///d:/Projects/YumeShelf/tests/shared-io.test.js), **[MODIFY]** [`src/main/library-state/migrations.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.test.ts), **[MODIFY]** [`tests/library-state.test.js`](file:///d:/Projects/YumeShelf/tests/library-state.test.js), **[MODIFY]** [`tests/category-state.test.js`](file:///d:/Projects/YumeShelf/tests/category-state.test.js)
   - Assert `handle.sync()` and `handle.close()` execute before `rename`, and both `handle.close()` and `tmpPath` cleanup (`unlink(tmpPath)`) execute when `sync()` throws.
   - Assert `writeAtomicJsonWithBackup` creates/updates `.bak` and does not fail the primary write if secondary backup copy fails; in `tests/shared-io.test.js`, capture `console.warn` via `t.mock.method(console, 'warn', ...)` (or `try/finally`) and assert both that `writeAtomicJsonWithBackup` and `quarantineCorruptFile` resolve without throwing when secondary `.bak` write or quarantine fails AND that `[SHARED_IO][BACKUP_WRITE_FAIL]` / `[SHARED_IO][QUARANTINE_FAIL]` is emitted with sanitized `<USER_DIR>` `filePath` and non-empty `errorChain`.
@@ -147,13 +147,13 @@ None — can start immediately
       - Line `1467`: update `{ initialVersion: 0, targetVersion: 2, error: expect.any(Error) }` to `{ dbFilePath: sanitizeUserPaths(dbPath), initialVersion: 0, targetVersion: 3, errorChain: expect.any(Array) }`.
 
 ## Acceptance Criteria
-- [ ] `writeAtomicJson` flushes sibling temporary files via `handle.sync()` and closes handles before `rename`, while preserving fallback compatibility for mock `AtomicFsAdapter` implementations without `open`.
-- [ ] Persisting `library_db.json` or `category_state.json` atomically maintains a sibling `.bak` snapshot.
-- [ ] A 0-byte, syntactically corrupt, or non-object (`null` / `[]`) primary JSON file is quarantined as `.corrupt.<timestamp>` and transparently restored from `.bak` via `readJsonWithBackupRecovery` without entering permanent degraded mode; when `.bak` is also missing or corrupt (or primary restore write fails), degraded mode blocks writes.
-- [ ] A `library_db.json` with `schemaVersion > CURRENT_SCHEMA_VERSION` enters degraded mode without quarantining or overwriting the primary file.
-- [ ] A transient `ENOENT` occurring after a database has already been loaded never silently resets `library_db.json` to an empty `{ games: {} }`.
-- [ ] `CURRENT_SCHEMA_VERSION` is `3` and `migrationM2to3` initializes `archivedGames` and bounded `committedSessionIds` without data loss.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/migrations.test.ts && node --test tests/shared-io.test.js tests/library-state.test.js tests/category-state.test.js`.
+- [x] `writeAtomicJson` flushes sibling temporary files via `handle.sync()` and closes handles before `rename`, while preserving fallback compatibility for mock `AtomicFsAdapter` implementations without `open`.
+- [x] Persisting `library_db.json` or `category_state.json` atomically maintains a sibling `.bak` snapshot.
+- [x] A 0-byte, syntactically corrupt, or non-object (`null` / `[]`) primary JSON file is quarantined as `.corrupt.<timestamp>` and transparently restored from `.bak` via `readJsonWithBackupRecovery` without entering permanent degraded mode; when `.bak` is also missing or corrupt (or primary restore write fails), degraded mode blocks writes.
+- [x] A `library_db.json` with `schemaVersion > CURRENT_SCHEMA_VERSION` enters degraded mode without quarantining or overwriting the primary file.
+- [x] A transient `ENOENT` occurring after a database has already been loaded never silently resets `library_db.json` to an empty `{ games: {} }`.
+- [x] `CURRENT_SCHEMA_VERSION` is `3` and `migrationM2to3` initializes `archivedGames` and bounded `committedSessionIds` without data loss.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/migrations.test.ts && node --test tests/shared-io.test.js tests/library-state.test.js tests/category-state.test.js`.
 
 ## Verification Command
 ```bash

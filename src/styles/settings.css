@@ -914,3 +914,61 @@
     line-height: 1.4;
     margin: 0 0 8px 0;
 }
+
+.settings-save-editor-input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.settings-save-editor-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 2.625rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--field-bg);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 0.875rem;
+    box-sizing: border-box;
+}
+
+.settings-save-editor-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.settings-save-editor-banner,
+.settings-save-editor-feedback {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 0.625rem 0.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: var(--field-bg);
+    color: var(--text-main);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.settings-save-editor-cache-count {
+    font-size: 0.75rem;
+    color: var(--text-sub);
+}
+
+.settings-save-editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.settings-save-editor-actions [aria-disabled="true"],
+.settings-save-editor-input-row [aria-disabled="true"] {
+    opacity: 0.6;
+    pointer-events: none;
+}

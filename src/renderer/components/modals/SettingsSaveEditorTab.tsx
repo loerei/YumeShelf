@@ -35,6 +35,11 @@ type TestResultState =
   | { ok: false; errorCode?: TranslationErrorCode; message: string }
   | null;
 
+const OPENAI_BASE_URL_PRESETS = [
+  { label: 'OpenAI', url: 'https://api.openai.com/v1' },
+  { label: 'Ollama', url: 'http://localhost:11434/v1' },
+] as const;
+
 export function SettingsSaveEditorTab({
   strings,
   isOpen,
@@ -67,6 +72,8 @@ export function SettingsSaveEditorTab({
     translationConfigStatus?.config.openai?.model ?? ''
   );
   const [apiKey, setApiKey] = useState('');
+  const [baseUrlMenuOpen, setBaseUrlMenuOpen] = useState(false);
+  const [baseUrlActiveIdx, setBaseUrlActiveIdx] = useState(-1);
 
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -102,6 +109,8 @@ export function SettingsSaveEditorTab({
     if (!isOpen) {
       testSeqRef.current += 1;
       setApiKey('');
+      setBaseUrlMenuOpen(false);
+      setBaseUrlActiveIdx(-1);
       setTestResult(null);
       setIsTesting(false);
       setSaveStatus('idle');
@@ -527,16 +536,33 @@ export function SettingsSaveEditorTab({
             <label htmlFor="save-editor-openai-base-url">
               {strings.setting_save_editor_openai_base_url_label || 'Base URL'}
             </label>
-            <div className="setting-control-zone settings-save-editor-input-row">
+            <div className="setting-control-zone settings-save-editor-input-row settings-save-editor-combobox">
               <input
                 id="save-editor-openai-base-url"
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={baseUrlMenuOpen}
+                aria-controls="save-editor-openai-base-url-listbox"
+                aria-activedescendant={
+                  baseUrlMenuOpen && baseUrlActiveIdx >= 0
+                    ? `save-editor-openai-base-url-option-${baseUrlActiveIdx}`
+                    : undefined
+                }
                 className="settings-save-editor-input"
                 value={openaiBaseUrl}
                 placeholder={
                   strings.setting_save_editor_openai_base_url_placeholder ||
                   'https://api.openai.com/v1 or http://localhost:11434/v1'
                 }
+                onFocus={() => {
+                  setBaseUrlMenuOpen(true);
+                  setBaseUrlActiveIdx(-1);
+                }}
+                onBlur={() => {
+                  setBaseUrlMenuOpen(false);
+                  setBaseUrlActiveIdx(-1);
+                }}
                 onChange={(e) => setOpenaiBaseUrl(e.target.value)}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
@@ -544,8 +570,68 @@ export function SettingsSaveEditorTab({
                 onCompositionEnd={() => {
                   isComposingRef.current = false;
                 }}
-                onKeyDown={handleByokInputKeyDown}
+                onKeyDown={(e) => {
+                  if (isComposingRef.current || e.nativeEvent.isComposing) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setBaseUrlMenuOpen(true);
+                    setBaseUrlActiveIdx((prev) => (prev + 1) % OPENAI_BASE_URL_PRESETS.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setBaseUrlMenuOpen(true);
+                    setBaseUrlActiveIdx((prev) =>
+                      prev <= 0 ? OPENAI_BASE_URL_PRESETS.length - 1 : prev - 1
+                    );
+                    return;
+                  }
+                  if (e.key === 'Escape' && baseUrlMenuOpen) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setBaseUrlMenuOpen(false);
+                    setBaseUrlActiveIdx(-1);
+                    return;
+                  }
+                  if (e.key === 'Enter' && baseUrlMenuOpen && baseUrlActiveIdx >= 0) {
+                    e.preventDefault();
+                    setOpenaiBaseUrl(OPENAI_BASE_URL_PRESETS[baseUrlActiveIdx].url);
+                    setBaseUrlMenuOpen(false);
+                    setBaseUrlActiveIdx(-1);
+                    return;
+                  }
+                  handleByokInputKeyDown(e);
+                }}
               />
+              {baseUrlMenuOpen && (
+                <div
+                  id="save-editor-openai-base-url-listbox"
+                  role="listbox"
+                  className="settings-save-editor-combobox-list"
+                >
+                  {OPENAI_BASE_URL_PRESETS.map((preset, idx) => (
+                    <button
+                      key={preset.url}
+                      id={`save-editor-openai-base-url-option-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={openaiBaseUrl.trim() === preset.url}
+                      className={`settings-save-editor-combobox-option${
+                        baseUrlActiveIdx === idx ? ' is-active' : ''
+                      }`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setOpenaiBaseUrl(preset.url);
+                        setBaseUrlMenuOpen(false);
+                        setBaseUrlActiveIdx(-1);
+                      }}
+                    >
+                      <span className="settings-save-editor-combobox-label">{preset.label}</span>
+                      <span className="settings-save-editor-combobox-url">{preset.url}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

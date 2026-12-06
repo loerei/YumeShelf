@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import enLocale from '../../../locales/builtins/en.json';
 import type {
   ElectronAPI,
@@ -433,5 +433,48 @@ describe('SettingsSaveEditorTab', () => {
     const reopenedKeyInput = document.getElementById('save-editor-openai-key') as HTMLInputElement;
     expect(reopenedKeyInput.value).toBe('');
     expect(screen.queryByText(/Connected \(55 ms\)/)).toBeNull();
+  });
+
+  it('opens Base URL preset dropdown on focus, supports click/keyboard pick, Escape, and freeform input', () => {
+    renderTab({
+      translationConfigStatus: {
+        config: { provider: 'openai', openai: { baseUrl: '', model: 'gpt-4o-mini' } },
+        persistenceMode: 'os-keychain',
+        configured: { azure: false, deepl: false, openai: false },
+      },
+    });
+
+    const baseUrlInput = document.getElementById('save-editor-openai-base-url') as HTMLInputElement;
+    expect(baseUrlInput.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Focus opens dropdown with 2 presets
+    fireEvent.focus(baseUrlInput);
+    expect(baseUrlInput.getAttribute('aria-expanded')).toBe('true');
+    const listbox = screen.getByRole('listbox');
+    expect(listbox).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: /OpenAI/ })).toBeTruthy();
+    expect(within(listbox).getByRole('option', { name: /Ollama/ })).toBeTruthy();
+
+    // Clicking Ollama preset fills Base URL and closes dropdown
+    fireEvent.click(within(listbox).getByRole('option', { name: /Ollama/ }));
+    expect(baseUrlInput.value).toBe('http://localhost:11434/v1');
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Re-focus + ArrowDown + Enter selects OpenAI preset
+    fireEvent.focus(baseUrlInput);
+    fireEvent.keyDown(baseUrlInput, { key: 'ArrowDown' });
+    fireEvent.keyDown(baseUrlInput, { key: 'Enter' });
+    expect(baseUrlInput.value).toBe('https://api.openai.com/v1');
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    // Re-focus + Escape closes dropdown without clearing freeform typing
+    fireEvent.focus(baseUrlInput);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.keyDown(baseUrlInput, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    fireEvent.change(baseUrlInput, { target: { value: 'https://openrouter.ai/api/v1' } });
+    expect(baseUrlInput.value).toBe('https://openrouter.ai/api/v1');
   });
 });

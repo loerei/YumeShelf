@@ -7,6 +7,7 @@ import {
     tokenizePathSegments
 } from '../../shared/path-subsumption';
 import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
+import { redactSecrets } from '@yumeshelf/translator';
 import { canonicalizeStoredGames } from './migrations';
 
 const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
@@ -20,8 +21,69 @@ const PERMISSIBLE_CONFIG_KEYS = new Set<string>([
     'maxDepth',
     'autoLaunch',
     'minimizeToTray',
-    'exposeBetaOptions'
+    'exposeBetaOptions',
+    'saveEditorTranslation'
 ]);
+
+const SENSITIVE_LOG_KEYS = new Set(['apikey', 'key', 'secret', 'token', 'password']);
+
+function collectSensitiveValuesForLog(value: unknown, out: string[], seen = new WeakSet<object>()): void {
+    if (!isPlainObject(value)) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    for (const key of Object.keys(value)) {
+        if (!isSafeRecordKey(key)) continue;
+        const prop = (value as Record<string, unknown>)[key];
+        if (SENSITIVE_LOG_KEYS.has(key.toLowerCase()) && typeof prop === 'string' && prop.trim().length > 0) {
+            out.push(prop);
+        } else if (isPlainObject(prop)) {
+            collectSensitiveValuesForLog(prop, out, seen);
+        }
+    }
+}
+
+function sanitizeConfigUpdatesForLog(value: unknown, seen = new WeakSet<object>()): unknown {
+    if (Array.isArray(value)) {
+        if (seen.has(value)) return '[Circular]';
+        seen.add(value);
+        return value.map((item) => sanitizeConfigUpdatesForLog(item, seen));
+    }
+    if (!isPlainObject(value)) {
+        return typeof value === 'string' ? sanitizeUserPaths(value) : value;
+    }
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+        if (!isSafeRecordKey(key)) continue;
+        if (SENSITIVE_LOG_KEYS.has(key.toLowerCase())) {
+            out[key] = '[REDACTED]';
+            continue;
+        }
+        out[key] = sanitizeConfigUpdatesForLog((value as Record<string, unknown>)[key], seen);
+    }
+    return out;
+}
+
+function redactErrorMessageOrPreserveError(err: unknown, secrets: readonly string[]): unknown {
+    const sanitizeText = (text: string) => redactSecrets(sanitizeUserPaths(text), secrets);
+    if (err instanceof Error) {
+        const sanitized = new Error(sanitizeText(err.message || 'Unknown error'));
+        sanitized.name = err.name;
+        if (typeof err.stack === 'string') {
+            sanitized.stack = sanitizeText(err.stack);
+        }
+        const maybeCode = (err as { code?: unknown }).code;
+        if (typeof maybeCode === 'string') {
+            (sanitized as { code?: string }).code = sanitizeText(maybeCode);
+        }
+        if ('cause' in err && err.cause !== undefined) {
+            (sanitized as { cause?: unknown }).cause = redactErrorMessageOrPreserveError(err.cause, secrets);
+        }
+        return sanitized;
+    }
+    return typeof err === 'string' ? sanitizeText(err) : err;
+}
 
 async function promptDirectoryPicker(context: any, options: any = {}): Promise<string | null> {
     try {
@@ -815,7 +877,19 @@ export async function updateLibraryConfig(
         await saveFn(db);
     } catch (err) {
         db.config = previousDbConfig;
-        console.error('[LIBRARY_STATE][CONFIG_UPDATE] Failed to persist configuration updates:', { updates, error: err });
+        const secretValues: string[] = [];
+        collectSensitiveValuesForLog(updates, secretValues);
+        collectSensitiveValuesForLog(filteredUpdates, secretValues);
+        const sanitizedCauseChain = extractSanitizedCauseChain(err).map((record) => ({
+            ...record,
+            message: redactSecrets(record.message, secretValues),
+            ...(record.stack ? { stack: redactSecrets(record.stack, secretValues) } : {}),
+        }));
+        console.error('[LIBRARY_STATE][CONFIG_UPDATE] Failed to persist configuration updates:', {
+            updates: sanitizeConfigUpdatesForLog(filteredUpdates),
+            error: redactErrorMessageOrPreserveError(err, secretValues),
+            causeChain: sanitizedCauseChain,
+        });
         throw err;
     }
 

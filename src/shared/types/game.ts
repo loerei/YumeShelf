@@ -1,3 +1,7 @@
+import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
+
+export type { SaveEditorTranslationConfig };
+
 export interface GameEntry {
   gameKey: string;
   gameId?: string;
@@ -50,4 +54,5 @@ export interface LibraryConfig extends LibraryPathConfig {
   autoAllowLargeSaves?: boolean;
   preferredLocale?: string;
   folderAliases?: Record<string, string>;
+  saveEditorTranslation?: SaveEditorTranslationConfig;
 }

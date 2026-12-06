@@ -35,6 +35,8 @@ export default defineConfig({
     alias: {
       '@yumeshelf/engine/types': path.resolve(__dirname, 'packages/yume-engine/src/types.ts'),
       '@yumeshelf/engine': path.resolve(__dirname, 'packages/yume-engine/src/index.ts'),
+      '@yumeshelf/translator/types': path.resolve(__dirname, 'packages/yume-translator/src/types.ts'),
+      '@yumeshelf/translator': path.resolve(__dirname, 'packages/yume-translator/src/index.ts'),
     },
   },
 });

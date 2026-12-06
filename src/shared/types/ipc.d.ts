@@ -1,4 +1,5 @@
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
+import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { GameEntry, LibraryConfig } from './game.js';
 
 export interface SaveFolderInfo {
@@ -260,8 +261,14 @@ export interface ElectronAPI {
     openSaveEditorWindow: (gameKey: string) => Promise<void>;
     translateBatch: (texts: string[], targetLang: string, options?: { timeoutMs?: number; maxBatchSize?: number; jobId?: string }) => Promise<Record<string, string>>;
     cancelTranslateBatch: (params: { jobId: string }) => Promise<{ cancelled: boolean }>;
+    onTranslateProgress: (callback: (payload: SaveEditorTranslateProgressPayload) => void) => () => void;
     loadTranslations: (lang: string) => Promise<Record<string, string>>;
     saveTranslations: (lang: string, translations: Record<string, string>) => Promise<{ ok: boolean; error?: string }>;
+    getTranslationConfig: () => Promise<SaveEditorTranslationConfigStatus>;
+    updateTranslationConfig: (payload: UpdateSaveEditorTranslationConfigPayload) => Promise<SaveEditorTranslationConfigStatus>;
+    testTranslationProvider: (payload?: TestSaveEditorTranslationPayload) => Promise<TestSaveEditorTranslationResult>;
+    getTranslationCacheStats: (lang?: string) => Promise<TranslationCacheStats>;
+    clearTranslationCache: (lang?: string) => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
     
     // System Startup & Tray Settings
     isDev: () => Promise<boolean>;
@@ -275,6 +282,42 @@ export interface ElectronAPI {
     onGameStopped: (callback: (payload: GameStoppedPayload) => void) => () => void;
     onGamePlaytimeUpdated: (callback: (payload: GamePlaytimeUpdatedPayload) => void) => () => void;
     onTranslationStatus: (callback: (payload: TranslationStatusPayload) => void) => () => void;
+}
+
+export interface SaveEditorTranslateProgressPayload {
+    jobId: string;
+    completed: number;
+    total: number;
+    status: 'translating' | 'rate-limited' | 'complete';
+    partialTranslations?: Record<string, string>;
+    retryAfterMs?: number;
+}
+
+export interface SaveEditorTranslationConfigStatus {
+    config: SaveEditorTranslationConfig;
+    persistenceMode: 'os-keychain' | 'session-memory';
+    configured: Record<'azure' | 'deepl' | 'openai', boolean>;
+}
+
+export interface UpdateSaveEditorTranslationConfigPayload {
+    provider?: SaveEditorTranslationConfig['provider'];
+    azure?: SaveEditorTranslationConfig['azure'];
+    deepl?: SaveEditorTranslationConfig['deepl'];
+    openai?: SaveEditorTranslationConfig['openai'];
+    apiKey?: string;
+    clearApiKey?: boolean;
+}
+
+export type TestSaveEditorTranslationPayload = UpdateSaveEditorTranslationConfigPayload;
+
+export type TestSaveEditorTranslationResult =
+    | { ok: true; latencyMs: number }
+    | { ok: false; errorCode: TranslationErrorCode; message: string };
+
+export interface TranslationCacheStats {
+    totalEntries: number;
+    totalBytes: number;
+    languages: Record<string, { entries: number; bytes: number }>;
 }
 
 declare global {

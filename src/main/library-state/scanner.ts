@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import type { SaveEditorTranslationConfig, TranslationProviderId } from '@yumeshelf/translator/types';
 import { TitleCleaningPipeline } from './title-pipeline';
 import {
     AppBundleInspector,
@@ -16,7 +17,7 @@ import {
     getFolderBaseName as getLeafFolderName
 } from '../../shared/path-subsumption';
 
-export { buildGameKey, getFolderBaseName, getLeafFolderName };
+export { buildGameKey, getFolderBaseName, getLeafFolderName, type SaveEditorTranslationConfig };
 
 export const DEFAULT_LIBRARY_MAX_DEPTH = 5;
 export const MIN_LIBRARY_MAX_DEPTH = 0;
@@ -68,6 +69,7 @@ export interface LibraryConfig {
     autoAllowLargeSaves?: boolean;
     preferredLocale?: string;
     folderAliases?: Record<string, string>;
+    saveEditorTranslation?: SaveEditorTranslationConfig;
 }
 
 export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -76,7 +78,7 @@ export function isSafeRecordKey(key: unknown): key is string {
     return typeof key === 'string' && key.length > 0 && !DANGEROUS_KEYS.has(key);
 }
 
-export function isPlainObject(value: any): boolean {
+export function isPlainObject(value: any): value is Record<string, any> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -84,6 +86,59 @@ export function clampLibraryMaxDepth(value: any): number {
     const parsed = Number.parseInt(String(value ?? ''), 10);
     if (!Number.isFinite(parsed)) return DEFAULT_LIBRARY_MAX_DEPTH;
     return Math.min(MAX_LIBRARY_MAX_DEPTH, Math.max(MIN_LIBRARY_MAX_DEPTH, parsed));
+}
+
+const VALID_TRANSLATION_PROVIDERS = new Set<TranslationProviderId>(['google-gtx', 'azure', 'deepl', 'openai']);
+
+function sanitizeBoundedString(value: unknown, maxLen: number): string {
+    if (typeof value !== 'string') return '';
+    return value.replace(/[\r\n\t\x00-\x1f]/g, '').trim().slice(0, maxLen);
+}
+
+function normalizeSaveEditorTranslationConfig(raw: unknown): SaveEditorTranslationConfig {
+    if (!isPlainObject(raw)) {
+        return { provider: 'google-gtx' };
+    }
+    const rawProvider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+    const provider: TranslationProviderId = VALID_TRANSLATION_PROVIDERS.has(rawProvider as TranslationProviderId)
+        ? (rawProvider as TranslationProviderId)
+        : 'google-gtx';
+
+    let azure: SaveEditorTranslationConfig['azure'] | undefined;
+    if (isPlainObject(raw.azure)) {
+        const region = sanitizeBoundedString(raw.azure.region, 64);
+        const endpoint = sanitizeBoundedString(raw.azure.endpoint, 1024);
+        azure = {
+            region,
+            ...(endpoint ? { endpoint } : {}),
+        };
+    }
+
+    let deepl: SaveEditorTranslationConfig['deepl'] | undefined;
+    if (isPlainObject(raw.deepl)) {
+        const rawTier = raw.deepl.tier;
+        const tier: 'auto' | 'free' | 'pro' =
+            rawTier === 'free' || rawTier === 'pro' || rawTier === 'auto' ? rawTier : 'auto';
+        const endpoint = sanitizeBoundedString(raw.deepl.endpoint, 1024);
+        deepl = {
+            tier,
+            ...(endpoint ? { endpoint } : {}),
+        };
+    }
+
+    let openai: SaveEditorTranslationConfig['openai'] | undefined;
+    if (isPlainObject(raw.openai)) {
+        const baseUrl = sanitizeBoundedString(raw.openai.baseUrl, 1024);
+        const model = sanitizeBoundedString(raw.openai.model, 256);
+        openai = { baseUrl, model };
+    }
+
+    return {
+        provider,
+        ...(azure !== undefined ? { azure } : {}),
+        ...(deepl !== undefined ? { deepl } : {}),
+        ...(openai !== undefined ? { openai } : {}),
+    };
 }
 
 export function normalizeLibraryConfigShape(config: any, targetPlatform?: PlatformInput): LibraryConfig {
@@ -159,7 +214,8 @@ export function normalizeLibraryConfigShape(config: any, targetPlatform?: Platfo
         titleDisplayMode: (base.titleDisplayMode === 'legacy_folder') ? 'legacy_folder' : 'metadata',
         displayProductCodes: typeof base.displayProductCodes === 'boolean' ? base.displayProductCodes : false,
         autoAllowLargeSaves: typeof base.autoAllowLargeSaves === 'boolean' ? base.autoAllowLargeSaves : false,
-        preferredLocale: rawLocale ? rawLocale : undefined
+        preferredLocale: rawLocale ? rawLocale : undefined,
+        saveEditorTranslation: normalizeSaveEditorTranslationConfig(base.saveEditorTranslation)
     };
 }
 

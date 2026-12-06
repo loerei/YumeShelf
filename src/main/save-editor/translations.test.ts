@@ -6,11 +6,8 @@ vi.mock('electron', () => ({
   app: undefined,
 }));
 
-import {
-  createSaveEditorService,
-  readTranslationsDisk,
-  writeTranslationsDisk,
-} from './index';
+import { createSaveEditorService } from './index';
+import { FileTranslationCache } from './translation-cache';
 
 function makeErrno(code: string, message?: string): NodeJS.ErrnoException {
   const err = new Error(message ?? `${code}: error`) as NodeJS.ErrnoException;
@@ -78,7 +75,8 @@ function createMockTranslationFs(initialFiles: Record<string, string> = {}) {
   const stat = vi.fn(async (p: string) => {
     const norm = path.resolve(p);
     if (!files.has(norm)) throw makeErrno('ENOENT');
-    return { isFile: () => true, mtimeMs: 0, mode: 0o644 };
+    const content = files.get(norm)!;
+    return { isFile: () => true, size: Buffer.byteLength(content, 'utf8'), mtimeMs: 0, mode: 0o644 };
   });
 
   const chmod = vi.fn(async () => {});
@@ -107,7 +105,7 @@ function createMockTranslationFs(initialFiles: Record<string, string> = {}) {
   return { files, dirs, promises, fullFs };
 }
 
-describe('SaveEditorService Translation Persistence', () => {
+describe('FileTranslationCache & SaveEditorService Translation Persistence', () => {
   const fixedNow = () => 1700000000000;
   const translationsDir = path.resolve('/mock-translations');
 
@@ -119,34 +117,45 @@ describe('SaveEditorService Translation Persistence', () => {
     vi.restoreAllMocks();
   });
 
-  describe('writeTranslationsDisk', () => {
-    it('creates parent directories recursively, strips key===value entries, and accepts both node:fs and node:fs/promises', async () => {
+  describe('FileTranslationCache v2', () => {
+    it('creates parent directories recursively, batches multiple setMany into one atomic v2 write on flush, and accepts both node:fs and node:fs/promises', async () => {
       const { files, dirs, promises, fullFs } = createMockTranslationFs();
-      const targetA = path.join('/nested/a', 'save_editor_translations_en.json');
-      const targetB = path.join('/nested/b', 'save_editor_translations_ja.json');
+      const cacheA = new FileTranslationCache({
+        translationsDir: '/nested/a',
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+      const cacheB = new FileTranslationCache({
+        translationsDir: '/nested/b',
+        fsPromises: fullFs,
+        nowProvider: fixedNow,
+      });
 
-      await writeTranslationsDisk(
-        targetA,
-        { HP: 'Health', Same: 'Same', MP: 'Mana' },
-        { fsPromises: promises, nowProvider: fixedNow }
-      );
-      await writeTranslationsDisk(
-        targetB,
-        { Gold: 'お金' },
-        { fsPromises: fullFs, nowProvider: fixedNow }
-      );
+      await cacheA.setMany('en', new Map([['HP', 'Health']]));
+      await cacheA.setMany('en', new Map([['MP', 'Mana']]));
+      expect(promises.open).not.toHaveBeenCalled();
+
+      expect(await cacheA.flush('en')).toEqual({ ok: true });
+      expect(promises.open).toHaveBeenCalledTimes(1);
+
+      await cacheB.setMany('ja', new Map([['Gold', 'お金']]));
+      expect(await cacheB.flush('ja')).toEqual({ ok: true });
 
       expect(dirs.has(path.resolve('/nested/a'))).toBe(true);
       expect(dirs.has(path.resolve('/nested/b'))).toBe(true);
 
+      const targetA = path.join('/nested/a', 'save_editor_translations_en.json');
       const parsedA = JSON.parse(files.get(path.resolve(targetA))!);
       expect(parsedA).toEqual({
-        schemaVersion: 1,
-        translations: { HP: 'Health', MP: 'Mana' },
+        schemaVersion: 2,
+        entries: {
+          HP: { v: 'Health', t: 1700000000000 },
+          MP: { v: 'Mana', t: 1700000000000 },
+        },
       });
     });
 
-    it('closes handle in inner finally and unlinks temp file in outer catch on sync/rename failure', async () => {
+    it('closes handle in inner finally and unlinks temp file in outer catch on sync/rename failure while keeping dirty flag', async () => {
       const { files, promises } = createMockTranslationFs();
       const closeMock = vi.fn().mockResolvedValue(undefined);
       (promises.open as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
@@ -155,79 +164,193 @@ describe('SaveEditorService Translation Persistence', () => {
         close: closeMock,
       });
 
-      const target = path.join(translationsDir, 'save_editor_translations_en.json');
-      await expect(
-        writeTranslationsDisk(target, { a: 'b' }, { fsPromises: promises, nowProvider: fixedNow })
-      ).rejects.toThrow('ENOSPC');
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+      await cache.setMany('en', new Map([['a', 'b']]));
+      const res = await cache.flush('en');
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain('ENOSPC');
 
       expect(closeMock).toHaveBeenCalledTimes(1);
       expect(promises.unlink).toHaveBeenCalledTimes(1);
       expect([...files.keys()].some((k) => k.includes('.tmp.'))).toBe(false);
-    });
-  });
 
-  describe('readTranslationsDisk', () => {
+      // Subsequent flush retries because dirtyLangs was not cleared on failure
+      const retryRes = await cache.flush('en');
+      expect(retryRes).toEqual({ ok: true });
+      expect(files.has(path.resolve(path.join(translationsDir, 'save_editor_translations_en.json')))).toBe(true);
+    });
+
     it('returns empty on ENOENT silently, logs sanitized warning on EACCES, and quarantines SyntaxError/invalid root', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const missingPath = path.join(translationsDir, 'missing.json');
-      const eaccesPath = path.join(translationsDir, 'locked.json');
-      const corruptPath = path.join(translationsDir, 'corrupt.json');
-      const arrayPath = path.join(translationsDir, 'array.json');
+      const corruptPath = path.join(translationsDir, 'save_editor_translations_corrupt.json');
+      const arrayPath = path.join(translationsDir, 'save_editor_translations_arr.json');
 
       const { files, promises } = createMockTranslationFs({
         [corruptPath]: '{ broken',
         [arrayPath]: '["not", "an", "object"]',
       });
 
-      expect(await readTranslationsDisk(missingPath, 'en', { fsPromises: promises, nowProvider: fixedNow })).toEqual({
-        translations: {},
-        isFutureVersion: false,
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
       });
+
+      expect(await cache.getAll('missing')).toEqual({});
       expect(warnSpy).not.toHaveBeenCalled();
 
       (promises.readFile as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
         makeErrno('EACCES', 'EACCES at C:\\Users\\alice\\locked.json')
       );
-      expect(await readTranslationsDisk(eaccesPath, 'en', { fsPromises: promises, nowProvider: fixedNow })).toEqual({
-        translations: {},
-        isFutureVersion: false,
-      });
+      expect(await cache.getAll('locked')).toEqual({});
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(warnSpy.mock.calls[0])).not.toContain('alice');
 
-      expect(await readTranslationsDisk(corruptPath, 'en', { fsPromises: promises, nowProvider: fixedNow })).toEqual({
-        translations: {},
-        isFutureVersion: false,
-      });
+      expect(await cache.getAll('corrupt')).toEqual({});
       expect(files.has(path.resolve(`${corruptPath}.corrupt.1700000000000`))).toBe(true);
 
-      expect(await readTranslationsDisk(arrayPath, 'en', { fsPromises: promises, nowProvider: fixedNow })).toEqual({
-        translations: {},
-        isFutureVersion: false,
-      });
+      expect(await cache.getAll('arr')).toEqual({});
       expect(files.has(path.resolve(`${arrayPath}.corrupt.1700000000000`))).toBe(true);
     });
 
-    it('detects unversioned legacy dictionary with needsMigrationPersist=true and flags future schemaVersion > 1', async () => {
-      const legacyPath = path.join(translationsDir, 'legacy.json');
-      const futurePath = path.join(translationsDir, 'future.json');
+    it('migrates schemaVersion 1 and legacy save_editor_translations.json to schemaVersion 2 without data loss', async () => {
+      const legacyEnPath = path.join(translationsDir, 'save_editor_translations.json');
+      const v1JaPath = path.join(translationsDir, 'save_editor_translations_ja.json');
+      const { files, promises } = createMockTranslationFs({
+        [legacyEnPath]: JSON.stringify({ HP: 'Health', Same: 'Same' }),
+        [v1JaPath]: JSON.stringify({ schemaVersion: 1, translations: { Gold: 'ゴールド', Same: 'Same' } }),
+      });
+
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+
+      expect(await cache.getAll('en')).toEqual({ HP: 'Health' });
+      const migratedEnPath = path.resolve(path.join(translationsDir, 'save_editor_translations_en.json'));
+      expect(files.has(path.resolve(legacyEnPath))).toBe(false);
+      expect(JSON.parse(files.get(migratedEnPath)!)).toEqual({
+        schemaVersion: 2,
+        entries: { HP: { v: 'Health', t: 1700000000000 } },
+      });
+
+      expect(await cache.getAll('ja')).toEqual({ Gold: 'ゴールド' });
+      expect(JSON.parse(files.get(path.resolve(v1JaPath))!)).toEqual({
+        schemaVersion: 2,
+        entries: { Gold: { v: 'ゴールド', t: 1700000000000 } },
+      });
+    });
+
+    it('treats schemaVersion > 2 as read-only (FUTURE_SCHEMA_VERSION) without mutating Map or disk', async () => {
+      const futurePath = path.join(translationsDir, 'save_editor_translations_de.json');
+      const rawFuture = JSON.stringify({ schemaVersion: 3, entries: { A: { v: 'B', t: 1 } } });
+      const { files, promises } = createMockTranslationFs({
+        [futurePath]: rawFuture,
+      });
+
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+
+      await cache.setMany('de', new Map([['C', 'D']]));
+      await cache.deleteMany('de', ['A']);
+      expect(await cache.flush('de')).toEqual({ ok: false, error: 'FUTURE_SCHEMA_VERSION' });
+      expect(files.get(path.resolve(futurePath))).toBe(rawFuture);
+    });
+
+    it('filters __proto__ on getAll seeded from JSON.parse while preserving valid entries', async () => {
+      const enPath = path.join(translationsDir, 'save_editor_translations_en.json');
+      const payload = '{"schemaVersion":2,"entries":{"__proto__":{"v":"evil","t":1},"HP":{"v":"HP","t":1}}}';
+      expect(Object.hasOwn(JSON.parse(payload).entries, '__proto__')).toBe(true);
+
       const { promises } = createMockTranslationFs({
-        [legacyPath]: JSON.stringify({ HP: 'Health', Same: 'Same' }),
-        [futurePath]: JSON.stringify({ schemaVersion: 2, translations: { HP: 'Health' } }),
+        [enPath]: payload,
       });
 
-      const legacyRes = await readTranslationsDisk(legacyPath, 'en', { fsPromises: promises });
-      expect(legacyRes).toEqual({
-        translations: { HP: 'Health' },
-        isFutureVersion: false,
-        needsMigrationPersist: true,
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
       });
 
-      const futureRes = await readTranslationsDisk(futurePath, 'en', { fsPromises: promises });
-      expect(futureRes).toEqual({
-        translations: {},
-        isFutureVersion: true,
+      const result = await cache.getAll('en');
+      expect(Object.hasOwn(result, '__proto__')).toBe(false);
+      expect(result.HP).toBe('HP');
+    });
+
+    it('enforces maxEntriesPerLang LRU eviction in O(1) using ascending t load order and getMany/setMany recency', async () => {
+      let tick = 100;
+      const enPath = path.join(translationsDir, 'save_editor_translations_en.json');
+      const { promises } = createMockTranslationFs({
+        [enPath]: JSON.stringify({
+          schemaVersion: 2,
+          entries: {
+            k2: { v: 'v2', t: 20 },
+            k1: { v: 'v1', t: 10 },
+            k3: { v: 'v3', t: 30 },
+          },
+        }),
       });
+
+      const cache = new FileTranslationCache({
+        translationsDir,
+        maxEntriesPerLang: 3,
+        fsPromises: promises,
+        nowProvider: () => ++tick,
+      });
+
+      // Touch k1 via getMany so k2 becomes the oldest
+      const hit = await cache.getMany('en', ['k1']);
+      expect(hit.get('k1')).toBe('v1');
+
+      // Insert k4 -> should evict k2 (oldest), keeping k1, k3, k4
+      await cache.setMany('en', new Map([['k4', 'v4']]));
+      const all = await cache.getAll('en');
+      expect(all).toEqual({ k1: 'v1', k3: 'v3', k4: 'v4' });
+    });
+
+    it('supports cold-start getStats() and clearCache() discovery while ignoring .corrupt.* / .tmp.* and DANGEROUS_KEYS', async () => {
+      const enPath = path.join(translationsDir, 'save_editor_translations_en.json');
+      const jaPath = path.join(translationsDir, 'save_editor_translations_ja.json');
+      const corruptArtifact = path.join(translationsDir, 'save_editor_translations_en.json.corrupt.123');
+      const tmpArtifact = path.join(translationsDir, 'save_editor_translations_en.json.tmp.123');
+      const protoFile = path.join(translationsDir, 'save_editor_translations___proto__.json');
+
+      const { files, promises } = createMockTranslationFs({
+        [enPath]: JSON.stringify({ schemaVersion: 2, entries: { HP: { v: 'Health', t: 1 } } }),
+        [jaPath]: JSON.stringify({ schemaVersion: 2, entries: { MP: { v: '魔力', t: 2 }, GP: { v: '金', t: 3 } } }),
+        [corruptArtifact]: 'bad',
+        [tmpArtifact]: 'tmp',
+        [protoFile]: JSON.stringify({ schemaVersion: 2, entries: { X: { v: 'Y', t: 1 } } }),
+      });
+
+      const freshCache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+
+      const stats = await freshCache.getStats();
+      expect(stats.totalEntries).toBe(3);
+      expect(stats.totalBytes).toBeGreaterThan(0);
+      expect(Object.keys(stats.languages).sort()).toEqual(['en', 'ja']);
+      expect(Object.hasOwn(stats.languages, '__proto__')).toBe(false);
+
+      await freshCache.clearCache();
+      expect(files.has(path.resolve(enPath))).toBe(false);
+      expect(files.has(path.resolve(jaPath))).toBe(false);
+      expect(files.has(path.resolve(corruptArtifact))).toBe(true);
+      expect(files.has(path.resolve(tmpArtifact))).toBe(true);
+
+      const afterStats = await freshCache.getStats();
+      expect(afterStats).toEqual({ totalEntries: 0, totalBytes: 0, languages: {} });
     });
   });
 
@@ -270,7 +393,10 @@ describe('SaveEditorService Translation Persistence', () => {
       expect(loaded).toEqual({ Gold: 'Coins' });
 
       const persisted = JSON.parse(files.get(path.resolve(enPath))!);
-      expect(persisted).toEqual({ schemaVersion: 1, translations: { Gold: 'Coins' } });
+      expect(persisted).toEqual({
+        schemaVersion: 2,
+        entries: { Gold: { v: 'Coins', t: 1700000000000 } },
+      });
 
       // Non-fatal degradation when write-back fails (e.g., read-only filesystem)
       const roPath = path.join(translationsDir, 'save_editor_translations_fr.json');
@@ -284,11 +410,11 @@ describe('SaveEditorService Translation Persistence', () => {
       expect(warnSpy).toHaveBeenCalled();
     });
 
-    it('aborts saveTranslations with FUTURE_SCHEMA_VERSION on schemaVersion > 1 and serializes concurrent writes', async () => {
+    it('aborts saveTranslations with FUTURE_SCHEMA_VERSION on schemaVersion > 2, strips k===v, and serializes concurrent writes', async () => {
       const futurePath = path.join(translationsDir, 'save_editor_translations_de.json');
       const enPath = path.join(translationsDir, 'save_editor_translations_en.json');
       const { files, promises } = createMockTranslationFs({
-        [futurePath]: JSON.stringify({ schemaVersion: 3, translations: { A: 'B' } }),
+        [futurePath]: JSON.stringify({ schemaVersion: 3, entries: { A: { v: 'B', t: 1 } } }),
       });
 
       const service = createSaveEditorService({
@@ -302,16 +428,19 @@ describe('SaveEditorService Translation Persistence', () => {
       const futureRes = await service.saveTranslations('de', { C: 'D' });
       expect(futureRes).toEqual({ ok: false, error: 'FUTURE_SCHEMA_VERSION' });
 
-      // Concurrent writes serialize and merge cleanly
+      // Concurrent writes serialize, merge cleanly, and delete k===v entries
       await Promise.all([
-        service.saveTranslations('en', { Key1: 'Val1' }),
+        service.saveTranslations('en', { Key1: 'Val1', Same: 'Same' }),
         service.saveTranslations('en', { Key2: 'Val2' }),
       ]);
+      await service.saveTranslations('en', { Key1: 'Key1' });
 
       const finalEn = JSON.parse(files.get(path.resolve(enPath))!);
       expect(finalEn).toEqual({
-        schemaVersion: 1,
-        translations: { Key1: 'Val1', Key2: 'Val2' },
+        schemaVersion: 2,
+        entries: {
+          Key2: { v: 'Val2', t: 1700000000000 },
+        },
       });
     });
   });

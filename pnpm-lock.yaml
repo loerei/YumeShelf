@@ -23,6 +23,9 @@ importers:
       '@yumeshelf/engine':
         specifier: workspace:*
         version: link:packages/yume-engine
+      '@yumeshelf/translator':
+        specifier: workspace:*
+        version: link:packages/yume-translator
       argparse:
         specifier: ^2.0.1
         version: 2.0.1
@@ -164,6 +167,18 @@ importers:
         version: 0.20.8
 
   packages/yume-engine:
+    devDependencies:
+      '@types/node':
+        specifier: ^25.9.1
+        version: 25.9.5
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.19)(typescript@6.0.3)
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  packages/yume-translator:
     devDependencies:
       '@types/node':
         specifier: ^25.9.1

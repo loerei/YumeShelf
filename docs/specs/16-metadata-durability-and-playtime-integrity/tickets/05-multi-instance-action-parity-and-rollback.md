@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Unify Logical-Group Resolution, Degraded Guards & Rollback Across All Game Mutators**:
+- [x] 1. **Unify Logical-Group Resolution, Degraded Guards & Rollback Across All Game Mutators**:
   - **Files:** **[MODIFY]** [`src/main/library-state/actions.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/actions.ts)
   - Extract a shared internal helper `resolveLogicalGroupKeys(games, gameKey)` (mirroring `toggleFavorite`) that validates `gameKey` (rejecting empty strings and `__proto__`/`constructor`/`prototype`), resolves `targetGameId = buildLogicalGameId({ ...targetRecord, gameKey })` (or direct `game:`/`path:` ID), and returns all safe own `matchedKeys` in `games` sharing `targetGameId`.
   - Update `renameGame(context, gameKey, newName)`:
@@ -36,11 +36,11 @@ planned
     - `context.isDegraded?.() === true`: ALL five mutators (`renameGame`, `toggleRunInBackground`, `toggleAutoTranslate`, `setSaveFolderOverride`, `addPlaytime`) throw `new Error('Database is in degraded state')` (checked before and after `loadDB()`).
     - Prototype/empty/missing keys: `setSaveFolderOverride` returns `null` (preserving existing `tests/library-state.test.js` contract); `renameGame`, `toggleRunInBackground`, `toggleAutoTranslate` return `false`; `addPlaytime` returns `undefined`.
 
-- [ ] 2. **Wrap `toggleAutoTranslate` in `serializedQueue`**:
+- [x] 2. **Wrap `toggleAutoTranslate` in `serializedQueue`**:
   - **Files:** **[MODIFY]** [`src/main/library-state/index.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/index.ts)
   - Update `createLibraryState` return object so `toggleAutoTranslate` executes inside `serializedQueue(() => toggleAutoTranslate(context, gameKey))`, closing the unserialized write race with concurrent `renameGame`, `toggleFavorite`, `finalizeTrackedSession`, and `loadGamesForConfig` calls.
 
-- [ ] 3. **Verify Multi-Instance Propagation, Queue Serialization & Degraded/Failure Rollback**:
+- [x] 3. **Verify Multi-Instance Propagation, Queue Serialization & Degraded/Failure Rollback**:
   - **Files:** **[NEW]** [`src/main/library-state/actions-logical-group.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/actions-logical-group.test.ts), **[MODIFY]** [`src/main/library-state/actions-favorite.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/actions-favorite.test.ts), **[MODIFY]** [`tests/library-state-concurrency.test.js`](file:///d:/Projects/YumeShelf/tests/library-state-concurrency.test.js)
   - Update `src/main/library-state/actions-favorite.test.ts:335-342` to assert `errorChain: expect.arrayContaining([expect.objectContaining({ message: 'Disk write failed' })])` (and `gameKey: 'inst-1', targetFavorite: true`) instead of `error: persistError`, and verify user-directory path sanitization when `gameKey` contains a user path.
   - Test `renameGame` called with Instance A's `gameKey` updates both Instance A and Instance B (sharing an RJ ID or continuity signature), so subsequently launching Instance B (`lastPlayed` switches primary record) preserves the custom name.
@@ -49,10 +49,10 @@ planned
   - Test concurrent `toggleAutoTranslate` + `renameGame` + `toggleFavorite` through `createLibraryState` serialize cleanly without lost updates, asserting the exact final `autoTranslate`, `name`, and `favorite` values on disk (not just game count and JSON validity).
 
 ## Acceptance Criteria
-- [ ] `renameGame`, `toggleRunInBackground`, and `toggleAutoTranslate` update every instance sharing `buildLogicalGameId` even when invoked with a single instance's `gameKey`.
-- [ ] `renameGame`, `toggleRunInBackground`, `toggleAutoTranslate`, `setSaveFolderOverride`, and `addPlaytime` all enforce `isDegraded()` guards (throwing `'Database is in degraded state'`), handle unsafe prototype/missing keys without breaking existing return contracts (`null` for `setSaveFolderOverride`, `false` for `renameGame`/`toggleRunInBackground`/`toggleAutoTranslate`, `undefined` for `addPlaytime`), and roll back in-memory state if persistence fails.
-- [ ] `toggleAutoTranslate` is serialized through `serializedQueue` in `createLibraryState`.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/actions-logical-group.test.ts src/main/library-state/actions-favorite.test.ts && node --test tests/library-state-concurrency.test.js && npm run test:unit`.
+- [x] `renameGame`, `toggleRunInBackground`, and `toggleAutoTranslate` update every instance sharing `buildLogicalGameId` even when invoked with a single instance's `gameKey`.
+- [x] `renameGame`, `toggleRunInBackground`, `toggleAutoTranslate`, `setSaveFolderOverride`, and `addPlaytime` all enforce `isDegraded()` guards (throwing `'Database is in degraded state'`), handle unsafe prototype/missing keys without breaking existing return contracts (`null` for `setSaveFolderOverride`, `false` for `renameGame`/`toggleRunInBackground`/`toggleAutoTranslate`, `undefined` for `addPlaytime`), and roll back in-memory state if persistence fails.
+- [x] `toggleAutoTranslate` is serialized through `serializedQueue` in `createLibraryState`.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/actions-logical-group.test.ts src/main/library-state/actions-favorite.test.ts && node --test tests/library-state-concurrency.test.js && npm run test:unit`.
 
 ## Verification Command
 ```bash

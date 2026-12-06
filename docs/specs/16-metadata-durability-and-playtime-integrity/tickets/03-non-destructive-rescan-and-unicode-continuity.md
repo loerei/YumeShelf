@@ -104,7 +104,7 @@ planned
     - Snapshot `latestDb.archivedGames` alongside `latestDb.games` and `latestDb.config`; persist atomically and roll back all three on write error.
     - Return ONLY active `nextGames` as `LogicalGame[]` (`archivedGames` remain hidden from the active UI grid).
 
-- [ ] 4. **Verify Non-Destructive Rescan, I/O Error Guards, Unicode Continuity & `runnerConfig` Parity**:
+- [x] 4. **Verify Non-Destructive Rescan, I/O Error Guards, Unicode Continuity & `runnerConfig` Parity**:
   - **Files:** **[MODIFY]** [`src/main/library-state/scanner.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/scanner.test.ts), **[MODIFY]** [`src/main/library-state/loader.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/loader.test.ts)
   - Test active root `readdir` failure (`EACCES`/`EBUSY`/`EIO`): `hadRootError === true` and `loadGamesForConfig` retains ALL existing `db.games` under that root untouched (zero archival, zero data loss).
   - Test nested directory `readdir` failure (including a wrapper subdirectory `Game/bin` holding `Game.exe` failing with `EACCES`, asserting `Game` is retained in `db.games` rather than archived) and transient candidate `stat` failure: affected games stay intact in `db.games`, and `[LOADER][STAT_FAIL]` replaces `<USER_DIR>` segments in `folderPath` and includes non-empty `errorChain`.
@@ -121,11 +121,11 @@ planned
   - Test `runnerConfig` survives repeated `loadGamesForConfig` rescans and archive/restore cycles.
 
 ## Acceptance Criteria
-- [ ] A `readdir` I/O failure on an active library root or subfolder never prunes or archives stored games under that directory.
-- [ ] Games absent from a healthy active scan (quarantined `.exe`, mid-update folder, lowered `maxDepth`, missing manual `.exe`) are soft-archived into `db.archivedGames`, hidden from the active grid, and automatically restored with 100% of their metadata when they reappear.
-- [ ] `normalizeComparableText` and `buildContinuitySignature` preserve Unicode NFC letters/numbers so Japanese/Vietnamese/CJK folder renames match cleanly without RJ codes.
-- [ ] Concurrent mutations during an in-flight scan are merged using `sourceGameKey` (covering moved and case-changed folders), pre-scan lookups use own-property checks (`toString`-safe), Stage 2/Stage 4 retention sweeps record `consumedSourceKeys`, and `runnerConfig` is preserved across all rescans.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/scanner.test.ts src/main/library-state/loader.test.ts && node --test tests/library-state.test.js`.
+- [x] A `readdir` I/O failure on an active library root or subfolder never prunes or archives stored games under that directory.
+- [x] Games absent from a healthy active scan (quarantined `.exe`, mid-update folder, lowered `maxDepth`, missing manual `.exe`) are soft-archived into `db.archivedGames`, hidden from the active grid, and automatically restored with 100% of their metadata when they reappear.
+- [x] `normalizeComparableText` and `buildContinuitySignature` preserve Unicode NFC letters/numbers so Japanese/Vietnamese/CJK folder renames match cleanly without RJ codes.
+- [x] Concurrent mutations during an in-flight scan are merged using `sourceGameKey` (covering moved and case-changed folders), pre-scan lookups use own-property checks (`toString`-safe), Stage 2/Stage 4 retention sweeps record `consumedSourceKeys`, and `runnerConfig` is preserved across all rescans.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/scanner.test.ts src/main/library-state/loader.test.ts && node --test tests/library-state.test.js`.
 
 ## Verification Command
 ```bash

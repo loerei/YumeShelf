@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
+import { redactSecrets, validateEndpointUrl } from '@yumeshelf/translator';
+import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import { RegisterIpcOptions } from '../types';
 import { CircularRingBuffer } from '../../../shared/ring-buffer';
 import { extractSanitizedCauseChain, sanitizeLoneSurrogates, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
+import type { UpdateTranslationConfigPatch } from '../../save-editor/translation-orchestrator';
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SAFE_FILENAME_REGEX = /^(?!(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$)[^\\/:*?"<>|\x00-\x1f]+(?<![. ])$/i;
@@ -65,6 +68,157 @@ function sanitizeSaveOptions(
         sanitized.password = safeOptions.password;
     }
     return sanitized;
+}
+
+const VALID_TRANSLATION_PROVIDERS = new Set<SaveEditorTranslationConfig['provider']>([
+    'google-gtx',
+    'azure',
+    'deepl',
+    'openai',
+]);
+const EXTRA_SECRET_KEYS = ['apiKey', 'secret', 'token', 'password', 'key'];
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectSecretsFromObject(obj: Record<string, unknown>, out: string[]): void {
+    for (const k of EXTRA_SECRET_KEYS) {
+        const v = obj[k];
+        if (typeof v === 'string' && v.trim().length > 0) {
+            out.push(v.trim());
+        }
+    }
+}
+
+function parseTranslationConfigPatch(
+    payload: unknown,
+    allowUndefined: boolean
+): { patch?: UpdateTranslationConfigPatch; secrets: string[] } {
+    if (payload === undefined) {
+        if (allowUndefined) {
+            return { patch: undefined, secrets: [] };
+        }
+        throw new Error('invalid-payload');
+    }
+    if (!isPlainRecord(payload)) {
+        throw new Error('invalid-payload');
+    }
+
+    const secrets: string[] = [];
+    collectSecretsFromObject(payload, secrets);
+
+    let provider: SaveEditorTranslationConfig['provider'] | undefined;
+    if (payload.provider !== undefined) {
+        if (typeof payload.provider !== 'string' || !VALID_TRANSLATION_PROVIDERS.has(payload.provider as SaveEditorTranslationConfig['provider'])) {
+            throw new Error('invalid-provider');
+        }
+        provider = payload.provider as SaveEditorTranslationConfig['provider'];
+    }
+
+    let apiKey: string | undefined;
+    if (payload.apiKey !== undefined) {
+        if (typeof payload.apiKey !== 'string' || payload.apiKey.length > 2048 || /[\0\r\n]/.test(payload.apiKey)) {
+            throw new Error('invalid-api-key');
+        }
+        apiKey = payload.apiKey;
+    }
+
+    let clearApiKey: boolean | undefined;
+    if (payload.clearApiKey !== undefined) {
+        if (typeof payload.clearApiKey !== 'boolean') {
+            throw new Error('invalid-payload');
+        }
+        clearApiKey = payload.clearApiKey;
+    }
+
+    let azure: SaveEditorTranslationConfig['azure'] | undefined;
+    if (payload.azure !== undefined) {
+        if (!isPlainRecord(payload.azure)) {
+            throw new Error('invalid-payload');
+        }
+        const regionRaw = payload.azure.region;
+        if (typeof regionRaw !== 'string' || regionRaw.length > 256) {
+            throw new Error('invalid-payload');
+        }
+        let endpoint: string | undefined;
+        if (payload.azure.endpoint !== undefined) {
+            if (typeof payload.azure.endpoint !== 'string' || payload.azure.endpoint.length > 1024) {
+                throw new Error('invalid-endpoint');
+            }
+            const trimmed = payload.azure.endpoint.trim();
+            if (trimmed.length > 0) {
+                validateEndpointUrl(trimmed, { allowLoopbackHttp: false });
+                endpoint = trimmed;
+            }
+        }
+        azure = {
+            region: regionRaw.trim(),
+            ...(endpoint !== undefined ? { endpoint } : {}),
+        };
+    }
+
+    let deepl: SaveEditorTranslationConfig['deepl'] | undefined;
+    if (payload.deepl !== undefined) {
+        if (!isPlainRecord(payload.deepl)) {
+            throw new Error('invalid-payload');
+        }
+        let tier: 'auto' | 'free' | 'pro' | undefined;
+        if (payload.deepl.tier !== undefined) {
+            if (payload.deepl.tier !== 'auto' && payload.deepl.tier !== 'free' && payload.deepl.tier !== 'pro') {
+                throw new Error('invalid-payload');
+            }
+            tier = payload.deepl.tier;
+        }
+        let endpoint: string | undefined;
+        if (payload.deepl.endpoint !== undefined) {
+            if (typeof payload.deepl.endpoint !== 'string' || payload.deepl.endpoint.length > 1024) {
+                throw new Error('invalid-endpoint');
+            }
+            const trimmed = payload.deepl.endpoint.trim();
+            if (trimmed.length > 0) {
+                validateEndpointUrl(trimmed, { allowLoopbackHttp: false });
+                endpoint = trimmed;
+            }
+        }
+        deepl = {
+            ...(tier !== undefined ? { tier } : {}),
+            ...(endpoint !== undefined ? { endpoint } : {}),
+        };
+    }
+
+    let openai: SaveEditorTranslationConfig['openai'] | undefined;
+    if (payload.openai !== undefined) {
+        if (!isPlainRecord(payload.openai)) {
+            throw new Error('invalid-payload');
+        }
+        if (typeof payload.openai.baseUrl !== 'string' || payload.openai.baseUrl.length > 1024) {
+            throw new Error('invalid-endpoint');
+        }
+        const trimmedBaseUrl = payload.openai.baseUrl.trim();
+        if (trimmedBaseUrl.length > 0) {
+            validateEndpointUrl(trimmedBaseUrl, { allowLoopbackHttp: true });
+        }
+        if (typeof payload.openai.model !== 'string' || payload.openai.model.length > 256) {
+            throw new Error('invalid-payload');
+        }
+        openai = {
+            baseUrl: trimmedBaseUrl,
+            model: payload.openai.model.trim(),
+        };
+    }
+
+    return {
+        patch: {
+            ...(provider !== undefined ? { provider } : {}),
+            ...(azure !== undefined ? { azure } : {}),
+            ...(deepl !== undefined ? { deepl } : {}),
+            ...(openai !== undefined ? { openai } : {}),
+            ...(apiKey !== undefined ? { apiKey } : {}),
+            ...(clearApiKey !== undefined ? { clearApiKey } : {}),
+        },
+        secrets,
+    };
 }
 
 export class SaveEditorIpcController {

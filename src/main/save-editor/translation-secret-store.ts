@@ -157,7 +157,7 @@ export class TranslationSecretStore {
     await this.#fsImpl.mkdir(path.dirname(this.#secretsFilePath), { recursive: true });
 
     const tmpPath = `${this.#secretsFilePath}.tmp.${this.#nowProvider()}.${Math.random().toString(36).slice(2, 8)}`;
-    let handle: fs.FileHandle | null = null;
+    let handle: fs.promises.FileHandle | null = null;
     try {
       handle = await this.#fsImpl.open(tmpPath, 'w', 0o600);
       await handle.writeFile(encryptedBuffer);

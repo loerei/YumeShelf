@@ -78,7 +78,7 @@ export function isSafeRecordKey(key: unknown): key is string {
     return typeof key === 'string' && key.length > 0 && !DANGEROUS_KEYS.has(key);
 }
 
-export function isPlainObject(value: any): boolean {
+export function isPlainObject(value: any): value is Record<string, any> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 

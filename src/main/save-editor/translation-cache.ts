@@ -136,7 +136,7 @@ export class FileTranslationCache implements TranslationCache {
 
     const payload = JSON.stringify({ schemaVersion: CURRENT_SCHEMA_VERSION, entries: entriesObj }, null, 2);
     const tempPath = `${filePath}.tmp.${now()}_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
-    let handle: fs.FileHandle | null = null;
+    let handle: fs.promises.FileHandle | null = null;
 
     try {
       try {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React, { useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { LibraryStateProvider } from '../../context/LibraryStateContext';
 import { MascotProvider, useMascot } from '../../providers/MascotProvider';
 import { NotificationProvider } from '../../providers/NotificationProvider';
@@ -32,7 +32,7 @@ function createMemoryStorage(initial: Record<string, string> = {}): UiStorageAda
 }
 
 function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
-  return {
+  const base = {
     bootstrapApp: vi.fn(),
     checkConfig: vi.fn().mockResolvedValue({
       libraryPaths: ['D:\\Games'],
@@ -105,8 +105,28 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     renameSaveFile: vi.fn(),
     deleteSaveFile: vi.fn(),
     openSaveEditorWindow: vi.fn(),
+    translateBatch: vi.fn().mockResolvedValue({}),
+    cancelTranslateBatch: vi.fn().mockResolvedValue({ cancelled: true }),
+    onTranslateProgress: vi.fn(() => () => {}),
     loadTranslations: vi.fn(),
     saveTranslations: vi.fn(),
+    getTranslationConfig: vi.fn().mockResolvedValue({
+      config: { provider: 'google-gtx' },
+      persistenceMode: 'os-keychain',
+      configured: { azure: false, deepl: false, openai: false },
+    }),
+    updateTranslationConfig: vi.fn().mockResolvedValue({
+      config: { provider: 'google-gtx' },
+      persistenceMode: 'os-keychain',
+      configured: { azure: false, deepl: false, openai: false },
+    }),
+    testTranslationProvider: vi.fn().mockResolvedValue({ ok: true, latencyMs: 42 }),
+    getTranslationCacheStats: vi.fn().mockResolvedValue({
+      totalEntries: 0,
+      totalBytes: 0,
+      languages: {},
+    }),
+    clearTranslationCache: vi.fn().mockResolvedValue({ ok: true, clearedEntries: 0 }),
     isDev: vi.fn().mockResolvedValue(false),
     setAutoLaunch: vi.fn().mockResolvedValue(true),
     getAutoLaunch: vi.fn().mockResolvedValue(false),
@@ -116,8 +136,12 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     onGameStopped: vi.fn(() => () => {}),
     onGamePlaytimeUpdated: vi.fn(() => () => {}),
     onTranslationStatus: vi.fn(() => () => {}),
+  } satisfies Partial<ElectronAPI>;
+
+  return {
+    ...base,
     ...overrides,
-  } as unknown as ElectronAPI;
+  } as ElectronAPI;
 }
 
 function renderSettingsModal(
@@ -403,11 +427,18 @@ describe('SettingsModal', () => {
       });
     });
 
-    it('defaults Auto-Allow Large Saves (>64 MB) to Off, exposes info tooltip, and persists toggle', async () => {
+    it('defaults Auto-Allow Large Saves (>64 MB) to Off, exposes info tooltip, and persists toggle inside Save Editor tab', async () => {
       const electronAPI = createMockElectronAPI();
       renderSettingsModal({ electronAPI });
 
+      const saveEditorTab = screen.getByRole('tab', { name: 'Save Editor' });
+      expect(saveEditorTab.getAttribute('aria-controls')).toBe('settings-panel-save-editor');
+
+      const saveEditorPanel = document.getElementById('settings-panel-save-editor');
+      expect(saveEditorPanel).not.toBeNull();
+
       const select = screen.getByLabelText('Always Allow Large Saves (>64 MB)') as HTMLSelectElement;
+      expect(saveEditorPanel?.contains(select)).toBe(true);
       expect(select.value).toBe('off');
       const infoBtn = screen.getByRole('button', { name: /longer to open|use more memory/i });
       expect(infoBtn.getAttribute('data-tooltip')).toMatch(/longer to open|use more memory/i);
@@ -415,6 +446,31 @@ describe('SettingsModal', () => {
       fireEvent.change(select, { target: { value: 'on' } });
       await waitFor(() => {
         expect(electronAPI.updateLibraryConfig).toHaveBeenCalledWith({ autoAllowLargeSaves: true });
+      });
+    });
+
+    it('hydrates Save Editor translation config and cache stats when opened', async () => {
+      const electronAPI = createMockElectronAPI({
+        getTranslationConfig: vi.fn().mockResolvedValue({
+          config: { provider: 'deepl', deepl: { tier: 'pro' } },
+          persistenceMode: 'os-keychain',
+          configured: { azure: false, deepl: true, openai: false },
+        }),
+        getTranslationCacheStats: vi.fn().mockResolvedValue({
+          totalEntries: 42,
+          totalBytes: 2048,
+          languages: { en: { entries: 42, bytes: 2048 } },
+        }),
+      });
+      renderSettingsModal({ electronAPI });
+
+      await waitFor(() => {
+        expect(electronAPI.getTranslationConfig).toHaveBeenCalledTimes(1);
+        expect(electronAPI.getTranslationCacheStats).toHaveBeenCalledTimes(1);
+        expect(
+          (document.getElementById('save-editor-translation-provider-select') as HTMLSelectElement).value
+        ).toBe('deepl');
+        expect(screen.getByText('42 cached entries')).toBeTruthy();
       });
     });
   });
@@ -757,7 +813,8 @@ describe('SettingsModal', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Rename Action' }));
       const renameInput = screen.getByLabelText('Rename category Action');
       fireEvent.change(renameInput, { target: { value: '  Adventure  ' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      const libraryPanel = document.getElementById('settings-panel-library') as HTMLElement;
+      fireEvent.click(within(libraryPanel).getByRole('button', { name: 'Save' }));
 
       await waitFor(() => {
         expect(electronAPI.renameCategory).toHaveBeenCalledWith({

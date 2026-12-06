@@ -8,17 +8,20 @@ import * as os from 'node:os';
 
 import {
   CURRENT_SCHEMA_VERSION,
+  MAX_COMMITTED_SESSION_IDS,
   runStorageMigrations,
   registerMigrationForTest,
   resetMigrationsForTest,
   canonicalizeStoredGames,
   migrationM0to1,
+  migrationM2to3,
   type LibraryDatabase,
   type StoredGameRecord
 } from './migrations';
 import { createLibraryState, type LibraryContext } from './index';
 import { normalizeLibraryConfigShape } from './scanner';
 import { buildLogicalGameId } from './continuity';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 
 describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () => {
   let logInfoSpy: any;
@@ -55,22 +58,24 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
   });
 
   describe('schema version register & test seams', () => {
-    it('declares CURRENT_SCHEMA_VERSION as 2', () => {
-      expect(CURRENT_SCHEMA_VERSION).toBe(2);
+    it('declares CURRENT_SCHEMA_VERSION as 3', () => {
+      expect(CURRENT_SCHEMA_VERSION).toBe(3);
     });
 
     it('registerMigrationForTest registers a migration and returns an unregister callback', async () => {
       const mockContext: any = {};
       const unregister = registerMigrationForTest(1, async (db: any) => ({ ...db, migrated: true }));
       const unregister2 = registerMigrationForTest(2, async (db: any) => db);
+      const unregister3 = registerMigrationForTest(3, async (db: any) => db);
 
       const initialDb = { schemaVersion: 0 };
       const migrated = await runStorageMigrations(initialDb, mockContext, 'win32');
-      expect(migrated.schemaVersion).toBe(2);
+      expect(migrated.schemaVersion).toBe(3);
       expect((migrated as any).migrated).toBe(true);
 
       unregister();
       unregister2();
+      unregister3();
 
       // After unregistering, running on v0 should fail fast
       await expect(runStorageMigrations({ schemaVersion: 0 }, mockContext, 'win32')).rejects.toThrow(
@@ -82,12 +87,12 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       const mockContext: any = {};
       registerMigrationForTest(1, async (db: any) => ({ ...db, test: 1 }));
       registerMigrationForTest(2, async (db: any) => ({ ...db, test: 2 }));
-      registerMigrationForTest(3, async (db: any) => ({ ...db, test: 3 }));
+      registerMigrationForTest(4, async (db: any) => ({ ...db, test: 4 }));
 
       resetMigrationsForTest();
 
-      await expect(runStorageMigrations({ schemaVersion: 2 }, mockContext, 'win32', 3)).rejects.toThrow(
-        'Missing migration step for schema version 3'
+      await expect(runStorageMigrations({ schemaVersion: 3 }, mockContext, 'win32', 4)).rejects.toThrow(
+        'Missing migration step for schema version 4'
       );
 
       const res = await runStorageMigrations({ schemaVersion: 0, config: { libraryPaths: [] } }, mockContext, 'win32', 1);
@@ -97,7 +102,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
   });
 
   describe('runStorageMigrations sequential runner', () => {
-    it('upgrades unversioned database (undefined or schemaVersion 0) to schemaVersion 2 with mock migration', async () => {
+    it('upgrades unversioned database (undefined or schemaVersion 0) to schemaVersion 3 with mock migration', async () => {
       const mockContext: any = {};
       registerMigrationForTest(1, async (db: any) => {
         return {
@@ -109,18 +114,18 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       // Test with undefined schemaVersion
       const dbUnversioned: any = { config: { libraryPaths: [] } };
       const res1 = await runStorageMigrations(dbUnversioned, mockContext, 'win32');
-      expect(res1.schemaVersion).toBe(2);
+      expect(res1.schemaVersion).toBe(3);
       expect(res1.games.gameA.name).toBe('Game A');
 
       // Test with schemaVersion 0
       const dbV0: any = { schemaVersion: 0, config: { libraryPaths: [] } };
       const res2 = await runStorageMigrations(dbV0, mockContext, 'win32');
-      expect(res2.schemaVersion).toBe(2);
+      expect(res2.schemaVersion).toBe(3);
       expect(res2.games.gameA.name).toBe('Game A');
 
       expect(logInfoSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Starting storage migrations:',
-        expect.objectContaining({ initialVersion: 0, targetVersion: 2 })
+        expect.objectContaining({ initialVersion: 0, targetVersion: 3 })
       );
       expect(logInfoSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Applied migration step:',
@@ -152,17 +157,17 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
     it('throws structured error if intermediate migration step is missing', async () => {
       const mockContext: any = {};
-      // Register step 1 and step 2, omit step 3
+      // Register step 1, omit step 4
       registerMigrationForTest(1, async (db: any) => ({ ...db, step1: true }));
 
       const initialDb = { schemaVersion: 0 };
-      await expect(runStorageMigrations(initialDb, mockContext, 'win32', 3)).rejects.toThrow(
-        'Missing migration step for schema version 3'
+      await expect(runStorageMigrations(initialDb, mockContext, 'win32', 4)).rejects.toThrow(
+        'Missing migration step for schema version 4'
       );
 
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Missing migration function for schema version:',
-        expect.objectContaining({ currentVersion: 2, nextVersion: 3, targetVersion: 3 })
+        expect.objectContaining({ currentVersion: 3, nextVersion: 4, targetVersion: 4 })
       );
     });
 
@@ -177,7 +182,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Missing migration function for schema version:',
-        expect.objectContaining({ currentVersion: 0, nextVersion: 1, targetVersion: 2 })
+        expect.objectContaining({ currentVersion: 0, nextVersion: 1, targetVersion: 3 })
       );
     });
 
@@ -272,11 +277,11 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       await expect(state.saveDB({ test: true })).rejects.toThrow('Database is in degraded state');
       expect(logWarnSpy).toHaveBeenCalledWith(
         '[LIBRARY_STATE] Persistence aborted: database is in DEGRADED state.',
-        expect.objectContaining({ dbFilePath: dbPath })
+        expect.objectContaining({ dbFilePath: sanitizeUserPaths(dbPath) })
       );
     });
 
-    it('fresh install ENOENT returns canonical schemaVersion 1 without running migrations across stat and readJsonWithRetry', async () => {
+    it('fresh install ENOENT returns canonical schemaVersion 3 without running migrations across stat and readJsonWithRetry', async () => {
       const dir = await createTempDir();
       const dbPath = path.join(dir, 'non_existent_db.json');
 
@@ -293,8 +298,10 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       });
 
       const db = await state.loadDB();
-      expect(db.schemaVersion).toBe(2);
+      expect(db.schemaVersion).toBe(3);
       expect(db.games).toEqual({});
+      expect(db.archivedGames).toEqual({});
+      expect(db.committedSessionIds).toEqual([]);
       expect(db.config).toEqual(normalizeLibraryConfigShape({}, process.platform as any));
       expect(state.isDegraded()).toBe(false);
       expect(migrationSpy).not.toHaveBeenCalled();
@@ -326,7 +333,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       expect(res).toEqual({});
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[LIBRARY_STATE] Storage load failed, entering degraded state:',
-        expect.objectContaining({ dbFilePath: dbPath, reason: 'zero-byte-file' })
+        expect.objectContaining({ dbFilePath: sanitizeUserPaths(dbPath), reason: 'zero-byte-file' })
       );
     });
 
@@ -348,8 +355,12 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       expect(state.isDegraded()).toBe(true);
       expect(res).toEqual({});
       expect(logErrorSpy).toHaveBeenCalledWith(
-        '[LIBRARY_STATE] Storage load failed, entering degraded state: invalid root database structure: expected plain object',
-        expect.objectContaining({ dbFilePath: dbPath })
+        '[LIBRARY_STATE] Storage load failed, entering degraded state:',
+        expect.objectContaining({
+          dbFilePath: sanitizeUserPaths(dbPath),
+          reason: 'invalid-shape',
+          errorChain: expect.any(Array)
+        })
       );
     });
 
@@ -378,7 +389,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Database schema version is newer than supported version, entering degraded state:',
         expect.objectContaining({
-          dbFilePath: dbPath,
+          dbFilePath: sanitizeUserPaths(dbPath),
           databaseVersion: 999,
           maxSupportedVersion: CURRENT_SCHEMA_VERSION
         })
@@ -409,7 +420,8 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       expect(state.isDegraded()).toBe(false);
       expect(initial.games.gameA.name).toBe('Healthy Game');
 
-      // 2. Corrupt the file with invalid JSON
+      // 2. Corrupt the file with invalid JSON (and remove .bak so recovery cannot restore it)
+      await fs.unlink(`${dbPath}.bak`);
       await fs.writeFile(dbPath, '{ invalid json');
 
       // 3. Second load fails -> degraded state trips, but returns prior cachedDb
@@ -443,15 +455,17 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       // Restore canonical database
       const canonicalDb = {
-        schemaVersion: 2,
+        schemaVersion: 3,
         config: { libraryPaths: [], folderAliases: {} },
-        games: { restored: { name: 'Restored' } }
+        games: { restored: { name: 'Restored' } },
+        archivedGames: {},
+        committedSessionIds: []
       };
       await fs.writeFile(dbPath, JSON.stringify(canonicalDb));
 
       const recovered = await state.loadDB();
       expect(state.isDegraded()).toBe(false);
-      expect(recovered.schemaVersion).toBe(2);
+      expect(recovered.schemaVersion).toBe(3);
       expect((recovered.games as any).restored.name).toBe('Restored');
 
       // Writes succeed
@@ -494,15 +508,15 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
         games: { ...db.games, migrated: true }
       }));
 
-      // 3. Load again -> migration executes, persists schemaVersion: 2 to disk, recovers
+      // 3. Load again -> migration executes, persists schemaVersion: 3 to disk, recovers
       const recovered = await state.loadDB();
       expect(state.isDegraded()).toBe(false);
-      expect(recovered.schemaVersion).toBe(2);
+      expect(recovered.schemaVersion).toBe(3);
       expect((recovered.games as any).migrated).toBe(true);
 
-      // Verify file on disk was persisted with schemaVersion 2
+      // Verify file on disk was persisted with schemaVersion 3
       const fileOnDisk = JSON.parse(await fs.readFile(dbPath, 'utf8'));
-      expect(fileOnDisk.schemaVersion).toBe(2);
+      expect(fileOnDisk.schemaVersion).toBe(3);
 
       // Subsequent saveDB succeeds
       await state.saveDB({ ...recovered, savedAgain: true });
@@ -544,7 +558,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       expect(migrationCount).toBe(1);
       for (const res of results) {
-        expect(res.schemaVersion).toBe(2);
+        expect(res.schemaVersion).toBe(3);
         expect((res as any).migrated).toBe(true);
       }
       expect(state.isDegraded()).toBe(false);
@@ -640,7 +654,11 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       expect(state.isDegraded()).toBe(true);
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Secondary category rollback failed:',
-        expect.objectContaining({ rollbackErr: expect.any(Error), originalError: expect.any(Error) })
+        expect.objectContaining({
+          dbFilePath: '',
+          rollbackErrorChain: expect.any(Array),
+          originalErrorChain: expect.any(Array)
+        })
       );
     });
   });
@@ -1464,7 +1482,12 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
     expect(state.isDegraded()).toBe(true);
     expect(logErrorSpy).toHaveBeenCalledWith(
       '[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:',
-      expect.objectContaining({ initialVersion: 0, targetVersion: 2, error: expect.any(Error) })
+      expect.objectContaining({
+        dbFilePath: sanitizeUserPaths(dbPath),
+        initialVersion: 0,
+        targetVersion: 3,
+        errorChain: expect.any(Array)
+      })
     );
   });
 
@@ -1481,7 +1504,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       };
 
       const migrated = await runStorageMigrations(v1Db, {} as any, 'win32');
-      expect(migrated.schemaVersion).toBe(2);
+      expect(migrated.schemaVersion).toBe(3);
       expect(migrated.games.omitted.es3Password).toBeUndefined();
       expect('es3Password' in migrated.games.omitted).toBe(false);
       expect(migrated.games.whitespace.es3Password).toBeUndefined();
@@ -1619,6 +1642,124 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect(clearRes).toEqual({ ok: true, hasEs3Password: false });
       expect(await state.getGameEs3Password('UnityGame')).toBeNull();
       expect('es3Password' in storedDb.games['UnityGame']).toBe(false);
+    });
+  });
+
+  describe('Schema v3 (archivedGames & committedSessionIds) & options.loadDB ENOENT guard', () => {
+    it('options.loadDB ENOENT returns cold-start v3 on first load and enters degraded mode if ENOENT occurs after prior load', async () => {
+      let mode: 'enoent' | 'loaded' = 'enoent';
+      const loadedDb = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: { g1: { folderPath: 'D:/Games/G1', exePath: 'D:/Games/G1/Game.exe', name: 'G1' } },
+        archivedGames: {},
+        committedSessionIds: []
+      };
+
+      const state = createLibraryState({
+        categoryState: null,
+        defaultGamesDir: 'D:/Games',
+        dialog: null,
+        fs: null,
+        fsSync: null,
+        dbFilePath: '',
+        targetPlatform: 'win32',
+        loadDB: async () => {
+          if (mode === 'enoent') {
+            const err: any = new Error('ENOENT: no such file');
+            err.code = 'ENOENT';
+            throw err;
+          }
+          return JSON.parse(JSON.stringify(loadedDb));
+        }
+      });
+
+      const cold = await state.loadDB();
+      expect(cold.schemaVersion).toBe(3);
+      expect(cold.games).toEqual({});
+      expect(cold.archivedGames).toEqual({});
+      expect(cold.committedSessionIds).toEqual([]);
+      expect(state.isDegraded()).toBe(false);
+
+      mode = 'loaded';
+      const healthy = await state.loadDB();
+      expect(healthy.games.g1.name).toBe('G1');
+      expect(state.isDegraded()).toBe(false);
+
+      mode = 'enoent';
+      const degraded = await state.loadDB();
+      expect(state.isDegraded()).toBe(true);
+      expect(degraded.games.g1.name).toBe('G1');
+    });
+
+    it('migrationM2to3 initializes archivedGames and committedSessionIds losslessly, caps at 200, and strips prototype-pollution keys', async () => {
+      const overCapSessions = Array.from({ length: 215 }, (_, i) => `sess-${i}`);
+      overCapSessions.push('sess-214', '', '   '); // duplicate & empty
+
+      const archivedWithProto: any = Object.create(null);
+      archivedWithProto['valid:game'] = {
+        folderPath: 'D:/Games/Archived',
+        exePath: 'D:/Games/Archived/Game.exe',
+        name: 'Archived',
+        archivedAt: 1000,
+        archiveReason: 'missing-on-scan',
+        archivedFromKey: 'valid:game'
+      };
+      Object.defineProperty(archivedWithProto, '__proto__', {
+        value: { polluted: true },
+        enumerable: true
+      });
+      archivedWithProto['constructor'] = { polluted: true };
+      archivedWithProto['prototype'] = { polluted: true };
+      archivedWithProto['notAnObject'] = 'invalid';
+
+      const v2Db: any = {
+        schemaVersion: 2,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          active: { folderPath: 'D:/Games/Active', exePath: 'D:/Games/Active/Game.exe', name: 'Active', playtime: 500 }
+        },
+        archivedGames: archivedWithProto,
+        committedSessionIds: overCapSessions
+      };
+
+      const migrated = await runStorageMigrations(v2Db, {} as any, 'win32');
+      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.games.active.playtime).toBe(500);
+      expect(Object.keys(migrated.archivedGames)).toEqual(['valid:game']);
+      expect(migrated.archivedGames['valid:game'].name).toBe('Archived');
+      expect(migrated.committedSessionIds.length).toBe(MAX_COMMITTED_SESSION_IDS);
+      expect(migrated.committedSessionIds[0]).toBe('sess-15');
+      expect(migrated.committedSessionIds[MAX_COMMITTED_SESSION_IDS - 1]).toBe('sess-214');
+    });
+
+    it('executes v0 -> v1 -> v2 -> v3 full migration chain preserving archivedGames and committedSessionIds', async () => {
+      const v0Db: any = {
+        config: { libraryPaths: [] },
+        games: {
+          legacy: {
+            folderPath: 'D:/Games/Legacy',
+            exePath: 'D:/Games/Legacy/Game.exe',
+            name: 'Legacy',
+            es3Password: '  pw  '
+          }
+        },
+        archivedGames: {
+          old: {
+            folderPath: 'D:/Games/Old',
+            exePath: 'D:/Games/Old/Game.exe',
+            archivedAt: 123,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'old'
+          }
+        },
+        committedSessionIds: ['s1', 's2']
+      };
+
+      const migrated = await runStorageMigrations(v0Db, { categoryState: null } as any, 'win32');
+      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.archivedGames.old.archiveReason).toBe('library-path-removed');
+      expect(migrated.committedSessionIds).toEqual(['s1', 's2']);
     });
   });
 });

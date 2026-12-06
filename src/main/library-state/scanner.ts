@@ -70,6 +70,12 @@ export interface LibraryConfig {
     folderAliases?: Record<string, string>;
 }
 
+export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isSafeRecordKey(key: unknown): key is string {
+    return typeof key === 'string' && key.length > 0 && !DANGEROUS_KEYS.has(key);
+}
+
 export function isPlainObject(value: any): boolean {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

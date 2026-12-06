@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import {
   isPlainObject,
+  isSafeRecordKey,
   normalizeLibraryConfigShape,
   WRAPPER_DIRECTORY_NAMES,
   type LibraryConfig
@@ -17,7 +18,15 @@ import { buildLogicalGameId } from './continuity';
 import { resolveBundleRoot } from '@yumeshelf/engine';
 import type { LibraryContext } from './index';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
+export const MAX_COMMITTED_SESSION_IDS = 200;
+
+export type ArchivedGameReason =
+  | 'missing-on-scan'
+  | 'library-path-removed'
+  | 'library-path-changed'
+  | 'library-setup-replaced'
+  | 'manual-exe-missing';
 
 export interface StoredGameRecord {
   folderPath: string;
@@ -36,6 +45,7 @@ export interface StoredGameRecord {
   engine?: string | null;
   saveFolderOverride?: string;
   es3Password?: string;
+  runnerConfig?: Record<string, any>;
   manual?: boolean;
   platform?: 'macos' | 'windows' | 'linux';
   sizeBytes?: number;
@@ -43,10 +53,18 @@ export interface StoredGameRecord {
   [key: string]: any;
 }
 
+export interface ArchivedGameRecord extends StoredGameRecord {
+  archivedAt: number;
+  archiveReason: ArchivedGameReason;
+  archivedFromKey: string;
+}
+
 export interface LibraryDatabase {
   schemaVersion: number;
   config: LibraryConfig;
   games: Record<string, StoredGameRecord>;
+  archivedGames: Record<string, ArchivedGameRecord>;
+  committedSessionIds: string[];
   titleResolutionConfig?: {
     titleDisplayMode?: string;
     displayProductCodes?: boolean;
@@ -486,6 +504,8 @@ export const migrationM0to1: StorageMigrationFunction = async (
       key === 'prototype' ||
       key === 'config' ||
       key === 'games' ||
+      key === 'archivedGames' ||
+      key === 'committedSessionIds' ||
       key === 'schemaVersion' ||
       key === 'titleResolutionConfig'
     ) {
@@ -668,9 +688,43 @@ export const migrationM1to2: StorageMigrationFunction = async (db: any) => {
   return db;
 };
 
+export const migrationM2to3: StorageMigrationFunction = async (db: any) => {
+  if (!isPlainObject(db.games)) {
+    db.games = {};
+  }
+
+  const nextArchivedGames: Record<string, ArchivedGameRecord> = {};
+  if (isPlainObject(db.archivedGames)) {
+    for (const [key, entry] of Object.entries(db.archivedGames)) {
+      if (!isSafeRecordKey(key)) {
+        continue;
+      }
+      if (!isPlainObject(entry)) {
+        continue;
+      }
+      nextArchivedGames[key] = entry as ArchivedGameRecord;
+    }
+  }
+  db.archivedGames = nextArchivedGames;
+
+  const rawSessions = Array.isArray(db.committedSessionIds) ? db.committedSessionIds : [];
+  const dedupedSessions: string[] = [];
+  const seenSessions = new Set<string>();
+  for (const id of rawSessions) {
+    if (typeof id === 'string' && id.trim().length > 0 && !seenSessions.has(id)) {
+      seenSessions.add(id);
+      dedupedSessions.push(id);
+    }
+  }
+  db.committedSessionIds = dedupedSessions.slice(-MAX_COMMITTED_SESSION_IDS);
+
+  return db;
+};
+
 const BASELINE_MIGRATIONS: Record<number, StorageMigrationFunction> = {
   1: migrationM0to1,
-  2: migrationM1to2
+  2: migrationM1to2,
+  3: migrationM2to3
 };
 
 const MIGRATIONS: Record<number, StorageMigrationFunction> = {

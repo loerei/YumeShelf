@@ -27,7 +27,7 @@ planned
   - Reuse `DANGEROUS_KEYS` and `isSafeRecordKey` exported from `src/main/library-state/scanner.ts` (added in Ticket `01`).
   - Keep existing `collectGameCandidates(...)` as a thin wrapper returning `(await collectGameCandidatesDetailed(...)).candidates` so all existing callers and unit tests stay green.
 
-- [ ] 2. **Upgrade Continuity Normalization to Unicode NFC (`\p{L}\p{N}`)**:
+- [x] 2. **Upgrade Continuity Normalization to Unicode NFC (`\p{L}\p{N}`)**:
   - **Files:** **[MODIFY]** [`src/main/library-state/continuity.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/continuity.ts)
   - Update `normalizeComparableText(value)` to preserve non-ASCII Unicode letters and numbers (Japanese, Vietnamese, Chinese, Korean, Cyrillic, etc.) in canonical NFC form:
   ```ts

@@ -12,6 +12,7 @@ import {
     resolveLibraryFolderToOpen
 } from './config';
 import { createLibraryState } from './index';
+import { normalizeLibraryConfigShape } from './scanner';
 
 describe('updateLibraryConfig - Permutation Defense & Whitelist (Ticket 01.4.1.2.1)', () => {
     function createTestContext(initialConfig: any = {}, options: any = {}) {
@@ -384,6 +385,90 @@ describe('updateLibraryConfig - Permutation Defense & Whitelist (Ticket 01.4.1.2
         expect(context.getDb().config.maxDepth).toBe(2);
 
         errorSpy.mockRestore();
+    });
+
+    describe('saveEditorTranslation config normalization & secret stripping', () => {
+        it('defaults saveEditorTranslation to google-gtx when absent or malformed and normalizes deepl.tier to auto', () => {
+            expect(normalizeLibraryConfigShape({}).saveEditorTranslation).toEqual({ provider: 'google-gtx' });
+            expect(normalizeLibraryConfigShape({ saveEditorTranslation: 'invalid' }).saveEditorTranslation).toEqual({
+                provider: 'google-gtx',
+            });
+            const deeplNormalized = normalizeLibraryConfigShape({
+                saveEditorTranslation: { provider: 'deepl', deepl: {} },
+            });
+            expect(deeplNormalized.saveEditorTranslation?.deepl?.tier).toBe('auto');
+        });
+
+        it('strips secret-like keys in normalizeLibraryConfigShape while preserving non-secret azure.region', () => {
+            const normalized = normalizeLibraryConfigShape({
+                saveEditorTranslation: {
+                    provider: 'azure',
+                    apiKey: 'SECRET_AZ',
+                    secret: 'S',
+                    token: 'T',
+                    password: 'P',
+                    key: 'K',
+                    azure: { region: 'eastus' },
+                },
+            });
+            expect(normalized.saveEditorTranslation).toEqual({
+                provider: 'azure',
+                azure: { region: 'eastus' },
+            });
+            expect((normalized.saveEditorTranslation as any).apiKey).toBeUndefined();
+            expect((normalized.saveEditorTranslation as any).secret).toBeUndefined();
+            expect((normalized.saveEditorTranslation as any).token).toBeUndefined();
+        });
+
+        it('updateLibraryConfig persists zero secret keys into db.config.saveEditorTranslation', async () => {
+            const context = createTestContext();
+            const result = await updateLibraryConfig(
+                context,
+                {
+                    saveEditorTranslation: {
+                        provider: 'azure',
+                        apiKey: 'SECRET_AZ',
+                        azure: { region: 'eastus' },
+                    } as any,
+                },
+                'linux'
+            );
+            expect(result.saveEditorTranslation).toEqual({
+                provider: 'azure',
+                azure: { region: 'eastus' },
+            });
+            const persisted = context.getDb().config.saveEditorTranslation;
+            expect(persisted).toEqual({
+                provider: 'azure',
+                azure: { region: 'eastus' },
+            });
+            expect(JSON.stringify(persisted)).not.toContain('SECRET_AZ');
+        });
+
+        it('never logs secret values on saveFn failure and includes [REDACTED] marker', async () => {
+            const context = createTestContext({}, { saveShouldFail: true });
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                await expect(
+                    updateLibraryConfig(
+                        context,
+                        {
+                            saveEditorTranslation: {
+                                provider: 'azure',
+                                apiKey: 'SECRET_AZ',
+                            } as any,
+                        },
+                        'linux'
+                    )
+                ).rejects.toThrow('Simulated write failure');
+
+                const serialized = JSON.stringify(errorSpy.mock.calls);
+                expect(serialized).not.toContain('SECRET_AZ');
+                expect(serialized).toContain('[REDACTED]');
+            } finally {
+                errorSpy.mockRestore();
+            }
+        });
     });
 
     it('forwards targetPlatform through createLibraryState facade', async () => {

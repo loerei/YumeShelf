@@ -123,16 +123,20 @@ describe('SettingsSaveEditorTab', () => {
     expect(document.getElementById('save-editor-azure-region')).not.toBeNull();
     expect(document.getElementById('save-editor-azure-endpoint')).not.toBeNull();
     expect(document.getElementById('save-editor-deepl-key')).toBeNull();
+    expect(screen.getByText(/2M characters\/month/i)).toBeTruthy();
 
     fireEvent.change(providerSelect, { target: { value: 'deepl' } });
     expect(document.getElementById('save-editor-deepl-key')).not.toBeNull();
     expect(document.getElementById('save-editor-deepl-tier')).not.toBeNull();
     expect(document.getElementById('save-editor-azure-key')).toBeNull();
+    expect(screen.getByText(/1M characters lifetime/i)).toBeTruthy();
 
     fireEvent.change(providerSelect, { target: { value: 'openai' } });
     expect(document.getElementById('save-editor-openai-base-url')).not.toBeNull();
     expect(document.getElementById('save-editor-openai-model')).not.toBeNull();
     expect(document.getElementById('save-editor-openai-key')).not.toBeNull();
+    expect(screen.queryByText(/2M characters\/month/i)).toBeNull();
+    expect(screen.queryByText(/1M characters lifetime/i)).toBeNull();
     expect(document.getElementById('save-editor-deepl-key')).toBeNull();
   });
 
@@ -476,5 +480,58 @@ describe('SettingsSaveEditorTab', () => {
 
     fireEvent.change(baseUrlInput, { target: { value: 'https://openrouter.ai/api/v1' } });
     expect(baseUrlInput.value).toBe('https://openrouter.ai/api/v1');
+  });
+
+  it('preserves per-provider apiKey drafts across provider switches without cross-provider leakage and clears all on close', () => {
+    const initialStatus = {
+      config: { provider: 'openai' as const, openai: { baseUrl: '', model: '' } },
+      persistenceMode: 'os-keychain' as const,
+      configured: { azure: false, deepl: false, openai: false },
+    };
+    const { rerender } = renderTab({
+      translationConfigStatus: initialStatus,
+    });
+
+    const providerSelect = screen.getByLabelText('Translation Provider') as HTMLSelectElement;
+    const openaiKeyInput = document.getElementById('save-editor-openai-key') as HTMLInputElement;
+    fireEvent.change(openaiKeyInput, { target: { value: 'sk-openai-draft' } });
+    expect(openaiKeyInput.value).toBe('sk-openai-draft');
+
+    // Switch to Azure: must not leak OpenAI draft
+    fireEvent.change(providerSelect, { target: { value: 'azure' } });
+    const azureKeyInput = document.getElementById('save-editor-azure-key') as HTMLInputElement;
+    expect(azureKeyInput.value).toBe('');
+    fireEvent.change(azureKeyInput, { target: { value: 'az-draft-key' } });
+
+    // Switch back to OpenAI: OpenAI draft is preserved
+    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+    expect((document.getElementById('save-editor-openai-key') as HTMLInputElement).value).toBe(
+      'sk-openai-draft'
+    );
+
+    // Switch back to Azure: Azure draft is preserved
+    fireEvent.change(providerSelect, { target: { value: 'azure' } });
+    expect((document.getElementById('save-editor-azure-key') as HTMLInputElement).value).toBe(
+      'az-draft-key'
+    );
+
+    // Closing modal clears all provider drafts
+    const baseProps = {
+      strings: DEFAULT_STRINGS,
+      autoAllowLargeSaves: false,
+      isUpdatingConfig: false,
+      translationConfigStatus: initialStatus,
+      cacheStats: { totalEntries: 0, totalBytes: 0, languages: {} },
+      onUpdateDisplayConfig: vi.fn(),
+      onSaveTranslationConfig: vi.fn(),
+      onTestTranslationProvider: vi.fn(),
+      onClearTranslationCache: vi.fn(),
+      onShowToast: vi.fn(),
+    };
+    rerender(<SettingsSaveEditorTab {...baseProps} isOpen={false} />);
+    rerender(<SettingsSaveEditorTab {...baseProps} isOpen={true} />);
+    expect((document.getElementById('save-editor-azure-key') as HTMLInputElement).value).toBe('');
+    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+    expect((document.getElementById('save-editor-openai-key') as HTMLInputElement).value).toBe('');
   });
 });

@@ -29,6 +29,13 @@ export interface SettingsSaveEditorTabProps {
 }
 
 type SaveStatus = 'idle' | 'submitting' | 'success' | 'error';
+type ByokProviderId = 'azure' | 'deepl' | 'openai';
+
+const EMPTY_API_KEY_DRAFTS: Record<ByokProviderId, string> = {
+  azure: '',
+  deepl: '',
+  openai: '',
+};
 
 type TestResultState =
   | { ok: true; latencyMs: number }
@@ -71,7 +78,13 @@ export function SettingsSaveEditorTab({
   const [openaiModel, setOpenaiModel] = useState(
     translationConfigStatus?.config.openai?.model ?? ''
   );
-  const [apiKey, setApiKey] = useState('');
+  const [apiKeyDrafts, setApiKeyDrafts] =
+    useState<Record<ByokProviderId, string>>(EMPTY_API_KEY_DRAFTS);
+  const apiKey = provider === 'google-gtx' ? '' : apiKeyDrafts[provider];
+  const setCurrentApiKey = (nextValue: string) => {
+    if (provider === 'google-gtx') return;
+    setApiKeyDrafts((prev) => ({ ...prev, [provider]: nextValue }));
+  };
   const [baseUrlMenuOpen, setBaseUrlMenuOpen] = useState(false);
   const [baseUrlActiveIdx, setBaseUrlActiveIdx] = useState(-1);
 
@@ -108,7 +121,7 @@ export function SettingsSaveEditorTab({
   useEffect(() => {
     if (!isOpen) {
       testSeqRef.current += 1;
-      setApiKey('');
+      setApiKeyDrafts(EMPTY_API_KEY_DRAFTS);
       setBaseUrlMenuOpen(false);
       setBaseUrlActiveIdx(-1);
       setTestResult(null);
@@ -161,7 +174,8 @@ export function SettingsSaveEditorTab({
   const handleProviderChange = (nextProvider: TranslationProviderId) => {
     testSeqRef.current += 1;
     setProvider(nextProvider);
-    setApiKey('');
+    setBaseUrlMenuOpen(false);
+    setBaseUrlActiveIdx(-1);
     setTestResult(null);
     setIsTesting(false);
     setSaveStatus('idle');
@@ -175,7 +189,7 @@ export function SettingsSaveEditorTab({
     try {
       await onSaveTranslationConfig(buildPayload(false));
       setSaveStatus('success');
-      setApiKey('');
+      setCurrentApiKey('');
       onShowToast(
         strings.setting_save_editor_saved_toast || 'Save Editor translation settings saved'
       );
@@ -196,7 +210,7 @@ export function SettingsSaveEditorTab({
     try {
       await onSaveTranslationConfig(buildPayload(true));
       setSaveStatus('success');
-      setApiKey('');
+      setCurrentApiKey('');
       onShowToast(strings.setting_save_editor_key_cleared_toast || 'API key cleared');
       queueMicrotask(() => apiKeyInputRef.current?.focus());
     } catch (err) {
@@ -346,7 +360,7 @@ export function SettingsSaveEditorTab({
           <SettingInfoTooltip
             text={
               strings.setting_save_editor_provider_info ||
-              'Choose the translation service used for Save Editor field labels.'
+              'Choose the translation service used for Save Editor field labels. Azure: 2M chars/month free (card required). DeepL: 1M chars lifetime free (no card required).'
             }
           />
         </div>
@@ -374,6 +388,16 @@ export function SettingsSaveEditorTab({
         </div>
       </div>
 
+      {(provider === 'azure' || provider === 'deepl') && (
+        <p className="settings-save-editor-provider-hint">
+          {provider === 'azure'
+            ? strings.setting_save_editor_provider_azure_hint ||
+              'Free tier: 2M characters/month (card required).'
+            : strings.setting_save_editor_provider_deepl_hint ||
+              'Free tier: 1M characters lifetime (no card required).'}
+        </p>
+      )}
+
       {showSessionMemoryWarning && (
         <div className="settings-save-editor-banner" role="status">
           {strings.setting_save_editor_session_memory_warning ||
@@ -396,7 +420,7 @@ export function SettingsSaveEditorTab({
                 value={apiKey}
                 placeholder={keyPlaceholder}
                 autoComplete="off"
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => setCurrentApiKey(e.target.value)}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
@@ -483,7 +507,7 @@ export function SettingsSaveEditorTab({
                 value={apiKey}
                 placeholder={keyPlaceholder}
                 autoComplete="off"
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => setCurrentApiKey(e.target.value)}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
@@ -673,7 +697,7 @@ export function SettingsSaveEditorTab({
                 value={apiKey}
                 placeholder={keyPlaceholder}
                 autoComplete="off"
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => setCurrentApiKey(e.target.value)}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}

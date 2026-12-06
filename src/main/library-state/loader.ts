@@ -2,9 +2,10 @@ import {
     normalizeLibraryConfigShape,
     normalizePathForComparison,
     getLeafFolderName,
-    collectGameCandidates,
+    collectGameCandidatesDetailed,
     dedupeCandidates,
     isPlainObject,
+    isSafeRecordKey,
     adaptFileSystem,
     LibraryConfig
 } from './scanner';
@@ -16,12 +17,18 @@ import {
     isSubsumedBy,
     buildGameKey
 } from '../../shared/path-subsumption';
+import {
+    sanitizeUserPaths,
+    extractSanitizedCauseChain
+} from '../../shared/path-sanitizer';
 import { resolveGameTitle } from './title-resolver';
 import { YumeEngine } from '@yumeshelf/engine';
+import type { ArchivedGameReason, ArchivedGameRecord } from './migrations';
 
 import {
     mapStoredGamesByFolderPath,
     buildMoveMigrationMap,
+    buildArchiveRestoreMap,
     normalizeGameRecord,
     buildLogicalGames
 } from './continuity';
@@ -63,30 +70,49 @@ export async function loadGamesForConfig(
             try {
                 categorySnapshot = (await categoryState.loadCategoryState()) || { assignments: {} };
             } catch (err) {
-                console.warn('[LOADER][CATEGORY_LOAD_FAIL] Failed to load category state during library scan:', { error: err });
+                console.warn('[LOADER][CATEGORY_LOAD_FAIL] Failed to load category state during library scan:', {
+                    errorChain: extractSanitizedCauseChain(err)
+                });
             }
         }
         return buildLogicalGames(normalizedGamesDegraded, categorySnapshot.assignments || {});
     }
 
     const storedGames = db.games && typeof db.games === 'object' && !Array.isArray(db.games) ? db.games : {};
+    const archivedGames = isPlainObject(db.archivedGames) ? db.archivedGames : {};
 
-    if (activePaths.length === 0 && Object.keys(storedGames).length === 0) {
+    if (activePaths.length === 0 && Object.keys(storedGames).length === 0 && Object.keys(archivedGames).length === 0) {
         return [];
     }
 
     let candidates: any[] = [];
+    const erroredRoots: string[] = [];
+    const unreadableDirs: string[] = [];
     const moveMigrationMap = new Map<string, any>();
     const canonicalActiveRoots = subsumeLibraryPaths(activePaths, resolvedPlatform);
 
     if (activePaths.length > 0) {
         // Collect candidates from all active library paths and merge
-        const allCandidatesNested = await Promise.all(
-            activePaths.map((libraryPath: string) =>
-                collectGameCandidates(fs, libraryPath, libraryPath, 0, normalizedConfig.maxDepth, resolvedPlatform)
-            )
+        const scanResults = await Promise.all(
+            activePaths.map(async (libPath: string) => {
+                const scanResult = await collectGameCandidatesDetailed(fs, libPath, libPath, 0, normalizedConfig.maxDepth, resolvedPlatform);
+                if (scanResult.hadRootError) {
+                    erroredRoots.push(libPath);
+                }
+                if (scanResult.unreadableDirs.length > 0) {
+                    unreadableDirs.push(...scanResult.unreadableDirs);
+                }
+                if (scanResult.hadRootError || scanResult.unreadableDirs.length > 0) {
+                    console.warn('[LOADER][SCAN_IO_ERROR] Directory scan encountered unreadable paths; retaining existing records under affected directories:', {
+                        libraryPath: sanitizeUserPaths(libPath),
+                        hadRootError: scanResult.hadRootError,
+                        unreadableDirs: scanResult.unreadableDirs.map(sanitizeUserPaths)
+                    });
+                }
+                return scanResult;
+            })
         );
-        candidates = dedupeCandidates(allCandidatesNested.flat(), resolvedPlatform);
+        candidates = dedupeCandidates(scanResults.flatMap((r) => r.candidates), resolvedPlatform);
 
         // Build move migration map from all library paths
         const moveMigrationMaps = activePaths.map((libraryPath: string) =>
@@ -98,6 +124,25 @@ export async function loadGamesForConfig(
     }
 
     const storedGamesByFolderPath = mapStoredGamesByFolderPath(storedGames, resolvedPlatform);
+
+    const unmatchedCandidates = candidates.filter((candidate) => {
+        const owningLibPath = canonicalActiveRoots.find((root: string) =>
+            isSubsumedBy(candidate.folderPath, root, resolvedPlatform)
+        ) || canonicalActiveRoots[0] || activePaths[0];
+        const gameKey = buildGameKey(owningLibPath, candidate.folderPath, resolvedPlatform);
+        const folderPathKey = normalizePathForComparison(candidate.folderPath, resolvedPlatform);
+        return !(
+            (isSafeRecordKey(gameKey) && Object.prototype.hasOwnProperty.call(storedGames, gameKey))
+            || storedGamesByFolderPath.has(folderPathKey)
+            || moveMigrationMap.has(folderPathKey)
+        );
+    });
+    const archiveRestoreMap = buildArchiveRestoreMap({
+        candidates: unmatchedCandidates,
+        archivedGames,
+        targetPlatform: resolvedPlatform
+    });
+    const statFailedFolderPaths = new Set<string>();
 
     // Check if title display configuration has changed since last resolution
     const lastTitleConfig = isPlainObject(db.titleResolutionConfig) ? db.titleResolutionConfig : {};
@@ -115,28 +160,53 @@ export async function loadGamesForConfig(
             ) || canonicalActiveRoots[0] || activePaths[0];
 
             const gameKey = buildGameKey(owningLibPath, candidate.folderPath, resolvedPlatform);
-            if (!gameKey || gameKey === '__proto__' || gameKey === 'constructor' || gameKey === 'prototype') {
+            if (!isSafeRecordKey(gameKey)) {
                 console.warn('[LOADER][UNSAFE_SCANNED_KEY] Skipping scanned candidate with unsafe canonical game key:', {
                     gameKey,
-                    folderPath: candidate.folderPath
+                    folderPath: sanitizeUserPaths(candidate.folderPath)
                 });
                 return null;
             }
 
             const folderPathKey = normalizePathForComparison(candidate.folderPath, resolvedPlatform);
-            const existingRecord = storedGames[gameKey]
-                || storedGamesByFolderPath.get(folderPathKey)
-                || moveMigrationMap.get(folderPathKey)
-                || null;
+            let existingRecord: any = null;
+            let sourceGameKey: string | undefined;
+            let restoredFromArchiveKey: string | undefined;
+
+            if (Object.prototype.hasOwnProperty.call(storedGames, gameKey)) {
+                existingRecord = storedGames[gameKey];
+                sourceGameKey = gameKey;
+            } else if (storedGamesByFolderPath.has(folderPathKey)) {
+                const matched = storedGamesByFolderPath.get(folderPathKey);
+                existingRecord = matched;
+                if (isSafeRecordKey(matched?.gameKey)) {
+                    sourceGameKey = matched.gameKey;
+                }
+            } else if (moveMigrationMap.has(folderPathKey)) {
+                const matched = moveMigrationMap.get(folderPathKey);
+                existingRecord = matched;
+                if (isSafeRecordKey(matched?.gameKey)) {
+                    sourceGameKey = matched.gameKey;
+                }
+            } else if (Object.prototype.hasOwnProperty.call(archivedGames, gameKey) && isPlainObject(archivedGames[gameKey])) {
+                existingRecord = archivedGames[gameKey];
+                restoredFromArchiveKey = gameKey;
+            } else if (archiveRestoreMap.has(folderPathKey)) {
+                const matched = archiveRestoreMap.get(folderPathKey)!;
+                existingRecord = matched.record;
+                restoredFromArchiveKey = matched.archiveKey;
+            }
+
             const folderName = getLeafFolderName(candidate.folderPath);
 
             let stats: any;
             try {
                 stats = await fs.stat(candidate.folderPath);
             } catch (err) {
+                statFailedFolderPaths.add(normalizePathForPlatform(candidate.folderPath, resolvedPlatform));
                 console.warn('[LOADER][STAT_FAIL] Failed to stat candidate folder:', {
-                    folderPath: candidate.folderPath,
-                    error: err
+                    folderPath: sanitizeUserPaths(candidate.folderPath),
+                    errorChain: extractSanitizedCauseChain(err)
                 });
                 return null;
             }
@@ -164,9 +234,9 @@ export async function loadGamesForConfig(
                     });
                 } catch (err) {
                     console.warn('[LOADER][TITLE_RESOLVE] Failed to resolve title for game:', {
-                        exePath: candidate.exePath,
-                        folderPath: candidate.folderPath,
-                        error: err
+                        exePath: sanitizeUserPaths(candidate.exePath),
+                        folderPath: sanitizeUserPaths(candidate.folderPath),
+                        errorChain: extractSanitizedCauseChain(err)
                     });
                     resolvedTitle = folderName;
                 }
@@ -184,8 +254,8 @@ export async function loadGamesForConfig(
                     engine = YumeEngine.formatEngineName(profile) ?? null;
                 } catch (err) {
                     console.warn('[LOADER][ENGINE_INSPECT] Failed to inspect executable for engine profile:', {
-                        exePath: candidate.exePath,
-                        error: err
+                        exePath: sanitizeUserPaths(candidate.exePath),
+                        errorChain: extractSanitizedCauseChain(err)
                     });
                     engine = null;
                 }
@@ -209,15 +279,15 @@ export async function loadGamesForConfig(
                     sizeMtime = currentMtimeMs || sizeResult.mtimeMs;
                 } catch (err) {
                     console.warn('[LOADER][DIR_SIZE] Failed to calculate directory size:', {
-                        folderPath: candidate.folderPath,
-                        error: err
+                        folderPath: sanitizeUserPaths(candidate.folderPath),
+                        errorChain: extractSanitizedCauseChain(err)
                     });
                     sizeBytes = existingRecord?.sizeBytes || 0;
                     sizeMtime = currentMtimeMs;
                 }
             }
 
-            const record = {
+            const record: Record<string, any> = {
                 dateAdded: existingRecord?.dateAdded || stats?.birthtimeMs || Date.now(),
                 engine,
                 exePath: candidate.exePath,
@@ -236,18 +306,24 @@ export async function loadGamesForConfig(
                 ...(typeof existingRecord?.es3Password === 'string' && existingRecord.es3Password.trim()
                     ? { es3Password: existingRecord.es3Password.trim() }
                     : {}),
+                ...(existingRecord?.runnerConfig !== undefined ? { runnerConfig: existingRecord.runnerConfig } : {}),
                 sizeBytes,
                 sizeMtime
             };
 
-            return { gameKey, record };
+            return { gameKey, record, sourceGameKey, restoredFromArchiveKey };
         })
     );
 
     const scannedGames: Record<string, any> = {};
+    const scannedMetaByKey = new Map<string, { sourceGameKey?: string; restoredFromArchiveKey?: string }>();
     for (const item of candidateResults) {
         if (item) {
             scannedGames[item.gameKey] = item.record;
+            scannedMetaByKey.set(item.gameKey, {
+                sourceGameKey: item.sourceGameKey,
+                restoredFromArchiveKey: item.restoredFromArchiveKey
+            });
         }
     }
 
@@ -256,7 +332,16 @@ export async function loadGamesForConfig(
         const latestStoredGames = latestDb.games && typeof latestDb.games === 'object' && !Array.isArray(latestDb.games)
             ? latestDb.games
             : {};
+        const latestArchivedGames = isPlainObject(latestDb.archivedGames) ? latestDb.archivedGames : {};
         const nextGames: Record<string, any> = {};
+        const nextArchivedGames: Record<string, ArchivedGameRecord> = {};
+        for (const [archiveKey, archiveRecord] of Object.entries(latestArchivedGames)) {
+            if (!isSafeRecordKey(archiveKey) || !isPlainObject(archiveRecord)) continue;
+            nextArchivedGames[archiveKey] = archiveRecord as ArchivedGameRecord;
+        }
+
+        const consumedSourceKeys = new Set<string>();
+        const restoredArchiveKeys = new Set<string>();
 
         const authoritativeRoots = (latestDb.config?.libraryPaths && latestDb.config.libraryPaths.length > 0)
             ? latestDb.config.libraryPaths
@@ -273,7 +358,7 @@ export async function loadGamesForConfig(
         const authoritativeCanonicalRoots = subsumeLibraryPaths(authoritativeRoots, resolvedPlatform);
 
         // Stage 1: Scanned Games Overlay
-        for (const scannedRecord of Object.values(scannedGames)) {
+        for (const [scannedKey, scannedRecord] of Object.entries(scannedGames)) {
             const authoritativeOwningLibPath = authoritativeCanonicalRoots.find((root: string) =>
                 isSubsumedBy(scannedRecord.folderPath, root, resolvedPlatform)
             );
@@ -282,18 +367,33 @@ export async function loadGamesForConfig(
             }
 
             const gameKey = buildGameKey(authoritativeOwningLibPath, scannedRecord.folderPath, resolvedPlatform);
-            if (!gameKey || gameKey === '__proto__' || gameKey === 'constructor' || gameKey === 'prototype') {
+            if (!isSafeRecordKey(gameKey)) {
                 console.warn('[LOADER][UNSAFE_SCANNED_KEY] Skipping scanned candidate with unsafe canonical game key:', {
                     gameKey,
-                    folderPath: scannedRecord.folderPath
+                    folderPath: sanitizeUserPaths(scannedRecord.folderPath)
                 });
                 continue;
+            }
+
+            const meta = scannedMetaByKey.get(scannedKey);
+            const sourceGameKey = meta?.sourceGameKey;
+            const restoredFromArchiveKey = meta?.restoredFromArchiveKey;
+
+            consumedSourceKeys.add(gameKey);
+            if (sourceGameKey) {
+                consumedSourceKeys.add(sourceGameKey);
+            }
+            if (restoredFromArchiveKey) {
+                restoredArchiveKeys.add(restoredFromArchiveKey);
             }
 
             scannedRecord.gameKey = gameKey;
             scannedRecord.relativePath = gameKey;
 
-            const latest = latestStoredGames[gameKey];
+            const latest = (Object.prototype.hasOwnProperty.call(latestStoredGames, gameKey) ? latestStoredGames[gameKey] : undefined)
+                ?? (sourceGameKey && Object.prototype.hasOwnProperty.call(latestStoredGames, sourceGameKey) ? latestStoredGames[sourceGameKey] : undefined)
+                ?? (restoredFromArchiveKey && Object.prototype.hasOwnProperty.call(latestArchivedGames, restoredFromArchiveKey) ? latestArchivedGames[restoredFromArchiveKey] : undefined);
+
             if (latest?.manual === true) {
                 const isValidExeString = typeof latest.exePath === 'string' && latest.exePath.trim().length > 0;
                 const normExe = isValidExeString ? normalizePathForPlatform(latest.exePath, resolvedPlatform) : '';
@@ -311,9 +411,9 @@ export async function loadGamesForConfig(
                     scannedRecord.manual = false;
                     console.warn('[LOADER][MANUAL_EXE_FALLBACK] Stored manual executable invalid, escaping, directory, or missing from disk, falling back to scanned candidate:', {
                         gameKey,
-                        missingExe: latest?.exePath,
-                        fallbackExe: scannedRecord.exePath,
-                        folderPath: scannedRecord.folderPath
+                        missingExe: sanitizeUserPaths(latest?.exePath),
+                        fallbackExe: sanitizeUserPaths(scannedRecord.exePath),
+                        folderPath: sanitizeUserPaths(scannedRecord.folderPath)
                     });
                 }
             }
@@ -330,6 +430,7 @@ export async function loadGamesForConfig(
                 if (typeof latest.autoTranslate === 'boolean') scannedRecord.autoTranslate = latest.autoTranslate;
                 if (latest.dateAdded !== undefined) scannedRecord.dateAdded = latest.dateAdded;
                 if (latest.saveFolderOverride !== undefined) scannedRecord.saveFolderOverride = latest.saveFolderOverride;
+                if (latest.runnerConfig !== undefined) scannedRecord.runnerConfig = latest.runnerConfig;
                 if (typeof latest.es3Password === 'string' && latest.es3Password.trim()) {
                     scannedRecord.es3Password = latest.es3Password.trim();
                 } else {
@@ -337,6 +438,9 @@ export async function loadGamesForConfig(
                 }
             }
 
+            delete scannedRecord.archivedAt;
+            delete scannedRecord.archiveReason;
+            delete scannedRecord.archivedFromKey;
             nextGames[gameKey] = scannedRecord;
         }
 
@@ -348,17 +452,14 @@ export async function loadGamesForConfig(
         if (inactivePaths.length > 0) {
             for (const [storedGameKey, record] of Object.entries(latestStoredGames)) {
                 if (
-                    typeof storedGameKey !== 'string' ||
+                    !isSafeRecordKey(storedGameKey) ||
                     !storedGameKey.trim() ||
-                    storedGameKey === '__proto__' ||
-                    storedGameKey === 'constructor' ||
-                    storedGameKey === 'prototype' ||
                     typeof (record as any)?.folderPath !== 'string' ||
                     !(record as any).folderPath.trim()
                 ) {
                     console.warn('[LOADER][UNSAFE_INACTIVE_KEY] Skipping stored record with unsafe key or malformed folderPath under inactive path:', {
                         storedGameKey,
-                        folderPath: (record as any)?.folderPath
+                        folderPath: sanitizeUserPaths((record as any)?.folderPath)
                     });
                     continue;
                 }
@@ -368,6 +469,7 @@ export async function loadGamesForConfig(
                 );
                 if (matchesInactive && !Object.prototype.hasOwnProperty.call(nextGames, storedGameKey)) {
                     nextGames[storedGameKey] = record;
+                    consumedSourceKeys.add(storedGameKey);
                 }
             }
         }
@@ -380,6 +482,7 @@ export async function loadGamesForConfig(
         // Stage 4: Active Paths Manual Game Retention Sweep
         const canonicalConfigRoots = authoritativeCanonicalRoots;
         for (const [storedKey, record] of Object.entries(latestStoredGames)) {
+            if (!isSafeRecordKey(storedKey)) continue;
             if ((record as any)?.manual !== true) continue;
 
             // 1. Coordinate validation (FIRST)
@@ -391,8 +494,8 @@ export async function loadGamesForConfig(
             if (!isExeStr || !isFolderStr || !normRecordFolder || !normRecordExe) {
                 console.warn('[LOADER][MANUAL_CORRUPT] Skipping corrupt stored manual game record with invalid filesystem coordinates:', {
                     gameKey: storedKey,
-                    exePath: (record as any)?.exePath,
-                    folderPath: (record as any)?.folderPath
+                    exePath: sanitizeUserPaths((record as any)?.exePath),
+                    folderPath: sanitizeUserPaths((record as any)?.folderPath)
                 });
                 continue;
             }
@@ -409,7 +512,7 @@ export async function loadGamesForConfig(
             if (!canonicalOwningLibPath || normRecordFolder === normalizePathForPlatform(canonicalOwningLibPath, resolvedPlatform)) {
                 console.info('[LOADER][MANUAL_PURGE] Purged stored manual game record failing library root containment:', {
                     gameKey: (record as any).gameKey || storedKey,
-                    folderPath: (record as any).folderPath,
+                    folderPath: sanitizeUserPaths((record as any).folderPath),
                     reason: !canonicalOwningLibPath ? 'outside-library-roots' : 'root-level-executable'
                 });
                 continue;
@@ -419,8 +522,8 @@ export async function loadGamesForConfig(
             if (!isSubsumedBy(normRecordExe, normRecordFolder, resolvedPlatform) || normRecordExe === normRecordFolder) {
                 console.info('[LOADER][MANUAL_PURGE] Purged stored manual game record failing folder containment:', {
                     gameKey: (record as any).gameKey || storedKey,
-                    exePath: (record as any).exePath,
-                    folderPath: (record as any).folderPath,
+                    exePath: sanitizeUserPaths((record as any).exePath),
+                    folderPath: sanitizeUserPaths((record as any).folderPath),
                     reason: normRecordExe === normRecordFolder ? 'executable-is-directory' : 'executable-escapes-folder'
                 });
                 continue;
@@ -432,8 +535,8 @@ export async function loadGamesForConfig(
             if (!folderExists || !isExeFile) {
                 console.info('[LOADER][MANUAL_PURGE] Purged stored manual game record missing from physical disk or executable is not a regular file:', {
                     gameKey: (record as any).gameKey || storedKey,
-                    exePath: (record as any).exePath,
-                    folderPath: (record as any).folderPath,
+                    exePath: sanitizeUserPaths((record as any).exePath),
+                    folderPath: sanitizeUserPaths((record as any).folderPath),
                     folderExists,
                     isExeFile,
                     reason: !folderExists || !Boolean(context.fsSync?.existsSync?.((record as any).exePath)) ? 'missing-from-disk' : 'executable-is-directory'
@@ -443,17 +546,11 @@ export async function loadGamesForConfig(
 
             // 6. Canonical key derivation and prototype guard (SIXTH)
             const canonicalGameKey = buildGameKey(canonicalOwningLibPath, (record as any).folderPath, resolvedPlatform);
-            if (
-                !canonicalGameKey ||
-                !canonicalGameKey.trim() ||
-                canonicalGameKey === '__proto__' ||
-                canonicalGameKey === 'constructor' ||
-                canonicalGameKey === 'prototype'
-            ) {
+            if (!isSafeRecordKey(canonicalGameKey) || !canonicalGameKey.trim()) {
                 console.warn('[LOADER][UNSAFE_MANUAL_KEY] Skipping stored manual game with unsafe canonical game key:', {
                     gameKey: storedKey,
                     canonicalGameKey,
-                    folderPath: (record as any).folderPath
+                    folderPath: sanitizeUserPaths((record as any).folderPath)
                 });
                 continue;
             }
@@ -462,7 +559,107 @@ export async function loadGamesForConfig(
             manualRecord.gameKey = canonicalGameKey;
             manualRecord.relativePath = canonicalGameKey;
             nextGames[canonicalGameKey] = manualRecord;
+            consumedSourceKeys.add(storedKey);
+            consumedSourceKeys.add(canonicalGameKey);
             existingFolderPaths.add(normRecordFolder);
+        }
+
+        // Stage 4.5: I/O Error Retention Sweep (protect records under errored roots, unreadable dirs, or stat-failed paths)
+        if (erroredRoots.length > 0 || unreadableDirs.length > 0 || statFailedFolderPaths.size > 0) {
+            for (const [storedKey, record] of Object.entries(latestStoredGames)) {
+                if (!isSafeRecordKey(storedKey) || !isPlainObject(record)) continue;
+                if (consumedSourceKeys.has(storedKey) || Object.prototype.hasOwnProperty.call(nextGames, storedKey)) continue;
+                if (typeof (record as any).folderPath !== 'string' || !(record as any).folderPath.trim()) continue;
+
+                const recordFolder = (record as any).folderPath as string;
+                const normRecordFolder = normalizePathForPlatform(recordFolder, resolvedPlatform);
+                const underErroredRoot = erroredRoots.some((root) => isSubsumedBy(recordFolder, root, resolvedPlatform));
+                const overlapsUnreadableDir = unreadableDirs.some((dir) =>
+                    isSubsumedBy(recordFolder, dir, resolvedPlatform) || isSubsumedBy(dir, recordFolder, resolvedPlatform)
+                );
+                const isStatFailed = statFailedFolderPaths.has(normRecordFolder);
+
+                if (underErroredRoot || overlapsUnreadableDir || isStatFailed) {
+                    nextGames[storedKey] = record;
+                    consumedSourceKeys.add(storedKey);
+                    existingFolderPaths.add(normRecordFolder);
+                }
+            }
+        }
+
+        // Stage 5: Non-Destructive Soft-Archive for Missing Active Games
+        let archivedCount = 0;
+        let restoredCount = 0;
+        const reasonCounts: Record<string, number> = {};
+
+        for (const [storedKey, record] of Object.entries(latestStoredGames)) {
+            if (!isSafeRecordKey(storedKey) || !isPlainObject(record)) continue;
+            if (consumedSourceKeys.has(storedKey) || Object.prototype.hasOwnProperty.call(nextGames, storedKey)) continue;
+            if (typeof (record as any).folderPath !== 'string' || !(record as any).folderPath.trim()) continue;
+
+            const recordFolder = (record as any).folderPath as string;
+            const normRecordFolder = normalizePathForPlatform(recordFolder, resolvedPlatform);
+            if (existingFolderPaths.has(normRecordFolder)) continue;
+
+            const underActiveRoot = activePaths.some((ap: string) => isSubsumedBy(recordFolder, ap, resolvedPlatform));
+            if (!underActiveRoot) continue;
+
+            const prevArchive = Object.prototype.hasOwnProperty.call(nextArchivedGames, storedKey)
+                ? nextArchivedGames[storedKey]
+                : undefined;
+            const archiveReason: ArchivedGameReason = (record as any).manual === true ? 'manual-exe-missing' : 'missing-on-scan';
+            const mergedRecord: ArchivedGameRecord = {
+                ...prevArchive,
+                ...(record as any),
+                playtime: Math.max(Number((record as any).playtime) || 0, Number(prevArchive?.playtime) || 0),
+                lastPlayed: Math.max(Number((record as any).lastPlayed) || 0, Number(prevArchive?.lastPlayed) || 0),
+                customName: Boolean((record as any).customName || prevArchive?.customName),
+                name: ((record as any).customName && (record as any).name)
+                    ? (record as any).name
+                    : ((prevArchive?.customName && prevArchive?.name) ? prevArchive.name : (record as any).name),
+                favorite: Boolean((record as any).favorite || prevArchive?.favorite),
+                ...(((record as any).runnerConfig ?? prevArchive?.runnerConfig) !== undefined
+                    ? { runnerConfig: (record as any).runnerConfig ?? prevArchive?.runnerConfig }
+                    : {}),
+                ...(((record as any).es3Password ?? prevArchive?.es3Password) !== undefined
+                    ? { es3Password: (record as any).es3Password ?? prevArchive?.es3Password }
+                    : {}),
+                ...(((record as any).saveFolderOverride ?? prevArchive?.saveFolderOverride) !== undefined
+                    ? { saveFolderOverride: (record as any).saveFolderOverride ?? prevArchive?.saveFolderOverride }
+                    : {}),
+                archivedAt: Date.now(),
+                archiveReason,
+                archivedFromKey: storedKey
+            };
+
+            nextArchivedGames[storedKey] = mergedRecord;
+            archivedCount++;
+            reasonCounts[archiveReason] = (reasonCounts[archiveReason] || 0) + 1;
+        }
+
+        // Stage 6: Prune Restored & Active Duplicates from nextArchivedGames in O(M)
+        for (const restoredKey of restoredArchiveKeys) {
+            if (Object.prototype.hasOwnProperty.call(nextArchivedGames, restoredKey)) {
+                delete nextArchivedGames[restoredKey];
+                restoredCount++;
+            }
+        }
+        for (const [archiveKey, archiveRec] of Object.entries(nextArchivedGames)) {
+            if (
+                Object.prototype.hasOwnProperty.call(nextGames, archiveKey) ||
+                (typeof archiveRec?.folderPath === 'string' &&
+                    existingFolderPaths.has(normalizePathForPlatform(archiveRec.folderPath, resolvedPlatform)))
+            ) {
+                delete nextArchivedGames[archiveKey];
+            }
+        }
+
+        if (archivedCount > 0 || restoredCount > 0) {
+            console.info('[LOADER][ARCHIVE_SYNC] Synchronized archived games:', {
+                archivedCount,
+                restoredCount,
+                reasons: reasonCounts
+            });
         }
 
         // Degraded check strictly prior to persistence:
@@ -473,6 +670,7 @@ export async function loadGamesForConfig(
 
         const gamesSnapshot = latestDb.games;
         const configSnapshot = latestDb.config;
+        const archivedGamesSnapshot = latestDb.archivedGames;
 
         const mergedConfig = normalizeLibraryConfigShape(latestDb.config || normalizedConfig, resolvedPlatform);
         mergedConfig.libraryPaths = authoritativeRoots;
@@ -485,15 +683,17 @@ export async function loadGamesForConfig(
             preferredLocale: normalizedConfig.preferredLocale
         };
         latestDb.games = nextGames;
+        latestDb.archivedGames = nextArchivedGames;
 
         try {
             await (context.persistDbDirectly || saveDB)(latestDb);
         } catch (err) {
             latestDb.games = gamesSnapshot;
             latestDb.config = configSnapshot;
+            latestDb.archivedGames = archivedGamesSnapshot;
             console.error('[LOADER][PERSIST_FAIL] Failed to persist database in loader persistPhase:', {
-                dbFilePath: context.dbFilePath,
-                error: err
+                dbFilePath: sanitizeUserPaths(context.dbFilePath),
+                errorChain: extractSanitizedCauseChain(err)
             });
             throw err;
         }
@@ -513,7 +713,9 @@ export async function loadGamesForConfig(
         try {
             categorySnapshot = (await categoryState.loadCategoryState()) || { assignments: {} };
         } catch (err) {
-            console.warn('[LOADER][CATEGORY_LOAD_FAIL] Failed to load category state during library scan:', { error: err });
+            console.warn('[LOADER][CATEGORY_LOAD_FAIL] Failed to load category state during library scan:', {
+                errorChain: extractSanitizedCauseChain(err)
+            });
         }
     }
     return buildLogicalGames(normalizedGames, categorySnapshot.assignments || {});

@@ -152,6 +152,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 1rem;
     margin-bottom: 25px;
 }
 
@@ -915,10 +916,17 @@
     margin: 0 0 8px 0;
 }
 
+.setting-item-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+}
+
 .settings-save-editor-input-row {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    width: 100%;
     flex: 1 1 auto;
     min-width: 0;
 }

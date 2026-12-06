@@ -374,7 +374,7 @@ export function SettingsSaveEditorTab({
 
       {provider === 'azure' && (
         <>
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-azure-key">
               {strings.setting_save_editor_azure_key_label || 'Subscription Key'}
             </label>
@@ -409,7 +409,7 @@ export function SettingsSaveEditorTab({
             </div>
           </div>
 
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-azure-region">
               {strings.setting_save_editor_azure_region_label || 'Region'}
             </label>
@@ -434,7 +434,7 @@ export function SettingsSaveEditorTab({
             </div>
           </div>
 
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-azure-endpoint">
               {strings.setting_save_editor_azure_endpoint_label || 'Custom Endpoint (Optional)'}
             </label>
@@ -461,7 +461,7 @@ export function SettingsSaveEditorTab({
 
       {provider === 'deepl' && (
         <>
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-deepl-key">
               {strings.setting_save_editor_deepl_key_label || 'API Key'}
             </label>
@@ -523,7 +523,7 @@ export function SettingsSaveEditorTab({
 
       {provider === 'openai' && (
         <>
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-openai-base-url">
               {strings.setting_save_editor_openai_base_url_label || 'Base URL'}
             </label>
@@ -549,7 +549,7 @@ export function SettingsSaveEditorTab({
             </div>
           </div>
 
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-openai-model">
               {strings.setting_save_editor_openai_model_label || 'Model'}
             </label>
@@ -574,7 +574,7 @@ export function SettingsSaveEditorTab({
             </div>
           </div>
 
-          <div className="setting-item">
+          <div className="setting-item setting-item-field">
             <label htmlFor="save-editor-openai-key">
               {strings.setting_save_editor_openai_key_label || 'API Key (Optional)'}
             </label>

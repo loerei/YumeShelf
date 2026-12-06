@@ -1,4 +1,5 @@
 import { App, IpcMain, Shell } from 'electron';
+import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export interface RegisterIpcOptions {
     app: App;
@@ -14,6 +15,7 @@ export interface RegisterIpcOptions {
     playtimeSessionManager: any;
     saveFolderResolver: any;
     saveEditorService: any;
+    saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
     translationService: any;
     startupServices: any;
     defaultGamesDir: string;

@@ -1,3 +1,5 @@
+import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
+
 export function attachProcessDiagnostics(app: any): void {
     app.on('ready', () => {
         console.log(`[MAIN][LIFECYCLE] ready fired pid=${process.pid}`);
@@ -26,6 +28,7 @@ export interface MainRuntimeConfig {
     registerMainIpc: any;
     saveFolderResolver: any;
     saveEditorService: any;
+    saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
     translationService: any;
     shell: any;
     startupServices: any;
@@ -46,6 +49,7 @@ export async function startMainRuntime({
     registerMainIpc,
     saveFolderResolver,
     saveEditorService,
+    saveEditorTranslationOrchestrator,
     translationService,
     shell,
     startupServices,
@@ -65,6 +69,7 @@ export async function startMainRuntime({
         playtimeSessionManager,
         saveFolderResolver,
         saveEditorService,
+        saveEditorTranslationOrchestrator,
         translationService,
         startupServices,
         defaultGamesDir: paths.defaultGamesDir,

@@ -9,7 +9,13 @@ import {
   useActiveTabFields,
 } from '../store/save-editor-store';
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
-import type { ElectronAPI } from '../../../shared/types/ipc';
+import type {
+  ElectronAPI,
+  SaveEditorTranslateProgressPayload,
+  SaveEditorTranslationConfigStatus,
+  TestSaveEditorTranslationResult,
+  TranslationCacheStats,
+} from '../../../shared/types/ipc';
 
 const flushPromises = async () => {
   for (let i = 0; i < 6; i++) {
@@ -52,8 +58,22 @@ function createMockDto(
 
 function createMockElectronAPI(
   overrides: Partial<ElectronAPI> = {}
-): ElectronAPI {
-  return {
+): ElectronAPI & {
+  emitProgress: (payload: SaveEditorTranslateProgressPayload) => void;
+} {
+  const progressListeners = new Set<(payload: SaveEditorTranslateProgressPayload) => void>();
+  const defaultConfigStatus: SaveEditorTranslationConfigStatus = {
+    config: { provider: 'google-gtx' },
+    persistenceMode: 'os-keychain',
+    configured: { azure: false, deepl: false, openai: false },
+  };
+  const defaultCacheStats: TranslationCacheStats = {
+    totalEntries: 0,
+    totalBytes: 0,
+    languages: {},
+  };
+
+  const baseMock = {
     loadTranslations: vi.fn().mockResolvedValue({}),
     saveTranslations: vi.fn().mockResolvedValue({ ok: true }),
     translateBatch: vi.fn().mockImplementation(async (texts: string[]) => {
@@ -64,9 +84,31 @@ function createMockElectronAPI(
       return out;
     }),
     cancelTranslateBatch: vi.fn().mockResolvedValue({ cancelled: true }),
+    onTranslateProgress: vi.fn((cb: (payload: SaveEditorTranslateProgressPayload) => void) => {
+      progressListeners.add(cb);
+      return () => {
+        progressListeners.delete(cb);
+      };
+    }),
+    getTranslationConfig: vi.fn().mockResolvedValue(defaultConfigStatus),
+    updateTranslationConfig: vi.fn().mockResolvedValue(defaultConfigStatus),
+    testTranslationProvider: vi.fn().mockResolvedValue({ ok: true, latencyMs: 10 } satisfies TestSaveEditorTranslationResult),
+    getTranslationCacheStats: vi.fn().mockResolvedValue(defaultCacheStats),
+    clearTranslationCache: vi.fn().mockResolvedValue({ ok: true, clearedEntries: 0 }),
     clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
+  } satisfies Partial<ElectronAPI>;
+
+  return {
+    ...baseMock,
     ...overrides,
-  } as unknown as ElectronAPI;
+    emitProgress: (payload: SaveEditorTranslateProgressPayload) => {
+      for (const cb of [...progressListeners]) {
+        cb(payload);
+      }
+    },
+  } as ElectronAPI & {
+    emitProgress: (payload: SaveEditorTranslateProgressPayload) => void;
+  };
 }
 
 function createMemoryStorage(
@@ -109,7 +151,7 @@ describe('SaveEditorSearchBar', () => {
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar interBatchDelayMs={0} />
+        <SaveEditorSearchBar />
         <ActiveFieldsProbe />
       </SaveEditorStoreProvider>
     );
@@ -159,7 +201,7 @@ describe('SaveEditorSearchBar', () => {
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar interBatchDelayMs={0} />
+        <SaveEditorSearchBar />
       </SaveEditorStoreProvider>
     );
 
@@ -306,7 +348,7 @@ describe('SaveEditorSearchBar', () => {
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar interBatchDelayMs={0} />
+        <SaveEditorSearchBar />
       </SaveEditorStoreProvider>
     );
 
@@ -328,8 +370,8 @@ describe('SaveEditorSearchBar', () => {
     expect(translateBtn).not.toBeDisabled();
     expect(document.activeElement).toBe(translateBtn);
 
-    // Immediate progress initialization on Batch 1 (CLS = 0)
-    expect(screen.getByRole('status')).toHaveTextContent('Batch 1 of 1');
+    // Immediate pre-chunk progress initialization (CLS = 0)
+    expect(screen.getByRole('status')).toHaveTextContent('0 / 2');
 
     await act(async () => {
       resolveBatch({
@@ -347,35 +389,31 @@ describe('SaveEditorSearchBar', () => {
     );
   });
 
-  it('partitions labels by batchSize, character length (<= 300), and URL-encoded byte length (<= 1500) with lone surrogate sanitization while skipping cached, numeric, and Object.prototype collisions', async () => {
+  it('sends >100 untranslated labels in a single translateBatch call without choking timeoutMs to watchdogTimeoutMs, skips >500-char labels, and handles {} fallback', async () => {
     const store = createSaveEditorStore('game-1');
-    // Pre-populate cached translation and verify Object.prototype keys like "toString" are NOT falsely treated as cached
     store.setTranslations({ 'Cached Label': 'キャッシュ済み' });
 
-    const cjkLabel1 = 'あ'.repeat(160); // 160 chars, 160 * 9 = 1440 URL-encoded bytes (fits 1 per batch)
-    const cjkLabel2 = 'い'.repeat(160); // 1440 URL-encoded bytes (must partition into batch 2)
-    const oversizedChars = 'A'.repeat(301); // > 300 chars -> skipped
-    const oversizedBytes = 'う'.repeat(170); // 170 chars <= 300, but 1530 encoded bytes > 1500 -> skipped
-    const loneSurrogateLabel = ' Bad\uD800Surrogate ';
+    const manyFields: SaveFieldDto[] = Array.from({ length: 120 }, (_, i) => ({
+      id: `v:${i + 1}`,
+      tabId: 'variables',
+      key: String(i + 1),
+      label: `Field_${i + 1}`,
+      value: i,
+      type: 'number',
+    }));
+    manyFields.push(
+      { id: 'v:num', tabId: 'variables', key: 'num', label: '12345', value: 1, type: 'number' },
+      { id: 'v:cached', tabId: 'variables', key: 'cached', label: 'Cached Label', value: 1, type: 'number' },
+      { id: 'v:proto', tabId: 'variables', key: 'proto', label: 'toString', value: 1, type: 'number' },
+      { id: 'v:over500', tabId: 'variables', key: 'over500', label: 'X'.repeat(501), value: 1, type: 'number' }
+    );
 
-    const fields: SaveFieldDto[] = [
-      { id: 'v:1', tabId: 'variables', key: '1', label: '12345', value: 1, type: 'number' },
-      { id: 'v:2', tabId: 'variables', key: '2', label: '   ', value: 1, type: 'number' },
-      { id: 'v:3', tabId: 'variables', key: '3', label: 'Cached Label', value: 1, type: 'number' },
-      { id: 'v:4', tabId: 'variables', key: '4', label: 'toString', value: 1, type: 'number' },
-      { id: 'v:5', tabId: 'variables', key: '5', label: cjkLabel1, value: 1, type: 'number' },
-      { id: 'v:6', tabId: 'variables', key: '6', label: cjkLabel2, value: 1, type: 'number' },
-      { id: 'v:7', tabId: 'variables', key: '7', label: oversizedChars, value: 1, type: 'number' },
-      { id: 'v:8', tabId: 'variables', key: '8', label: oversizedBytes, value: 1, type: 'number' },
-      { id: 'v:9', tabId: 'variables', key: '9', label: loneSurrogateLabel, value: 1, type: 'number' },
-    ];
-
-    store.setFileLoaded(createMockDto('slot1.sav', fields));
+    store.setFileLoaded(createMockDto('slot1.sav', manyFields));
     const mockApi = createMockElectronAPI();
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar batchSize={15} interBatchDelayMs={0} targetLang="en" />
+        <SaveEditorSearchBar watchdogTimeoutMs={30000} targetLang="en" />
       </SaveEditorStoreProvider>
     );
 
@@ -387,25 +425,34 @@ describe('SaveEditorSearchBar', () => {
       await flushPromises();
     });
 
-    // Batch 1: ['toString'] (8 bytes) + cjkLabel1 (1440 bytes + 3 for \n = 1451 <= 1500)
-    // Batch 2: [cjkLabel2] (1440 bytes) + ['Bad\uD800Surrogate'] (12 + 9 + 3 = 24 bytes -> 1464 <= 1500)
+    // 120 Field_* + 'toString' = 121 labels in 1 call; >500-char label skipped; timeoutMs omitted (not 30000)
+    expect(mockApi.translateBatch).toHaveBeenCalledTimes(1);
+    const [sentLabels, sentLang, sentOpts] = (mockApi.translateBatch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(sentLabels).toHaveLength(121);
+    expect(sentLabels).not.toContain('X'.repeat(501));
+    expect(sentLang).toBe('en');
+    expect(sentOpts).toEqual({ jobId: expect.stringContaining('slot1.sav_') });
+    expect(sentOpts.timeoutMs).toBeUndefined();
+    expect(mockApi.saveTranslations).not.toHaveBeenCalled();
+
+    // When all labels are >300 chars (e.g. 305) and active provider returns {}, show no_translatable notice
+    act(() => {
+      store.setFileLoaded(
+        createMockDto('slot305.sav', [
+          { id: 'v:305', tabId: 'variables', key: '305', label: 'X'.repeat(305), value: 1, type: 'number' },
+        ])
+      );
+    });
+    (mockApi.translateBatch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({});
+    await act(async () => {
+      fireEvent.click(translateBtn);
+      await flushPromises();
+    });
     expect(mockApi.translateBatch).toHaveBeenCalledTimes(2);
-    expect(mockApi.translateBatch).toHaveBeenNthCalledWith(
-      1,
-      ['toString', cjkLabel1],
-      'en',
-      expect.objectContaining({ timeoutMs: 30000 })
-    );
-    expect(mockApi.translateBatch).toHaveBeenNthCalledWith(
-      2,
-      [cjkLabel2, 'Bad\uD800Surrogate'],
-      'en',
-      expect.objectContaining({ timeoutMs: 30000 })
-    );
-    expect(mockApi.saveTranslations).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('status')).toHaveTextContent('No translatable labels (oversized fields skipped)');
   });
 
-  it('displays transient "All labels translated" when all labels are already cached, and "No translatable labels (oversized fields skipped)" when all candidates exceed size ceilings', async () => {
+  it('displays transient "All labels translated" when all labels are already cached, and "No translatable labels (oversized fields skipped)" when all candidates exceed 500 chars', async () => {
     vi.useFakeTimers();
     const store = createSaveEditorStore('game-1');
     store.setTranslations({ 'Hero HP/MP': '勇者 HP/MP', 'Yes/No Flag': 'フラグ' });
@@ -435,7 +482,7 @@ describe('SaveEditorSearchBar', () => {
     });
     expect(screen.getByRole('status')).toHaveTextContent('');
 
-    // Now load a file with only oversized labels
+    // Now load a file with only >500-char oversized labels
     act(() => {
       store.setFileLoaded(
         createMockDto('oversized.sav', [
@@ -443,7 +490,7 @@ describe('SaveEditorSearchBar', () => {
             id: 'v:1',
             tabId: 'variables',
             key: '1',
-            label: 'X'.repeat(305),
+            label: 'X'.repeat(501),
             value: 1,
             type: 'number',
           },
@@ -477,7 +524,7 @@ describe('SaveEditorSearchBar', () => {
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar interBatchDelayMs={0} />
+        <SaveEditorSearchBar />
       </SaveEditorStoreProvider>
     );
 
@@ -486,8 +533,10 @@ describe('SaveEditorSearchBar', () => {
     });
     fireEvent.click(translateBtn);
 
+    // Immediate pre-chunk 0 / N progress and cancel button render before first IPC progress event
+    expect(screen.getByRole('status')).toHaveTextContent('0 / 2');
     const cancelBtn = screen.getByRole('button', {
-      name: /cancel batch translation/i,
+      name: /cancel.*translation/i,
     });
     cancelBtn.focus();
     expect(document.activeElement).toBe(cancelBtn);
@@ -513,7 +562,7 @@ describe('SaveEditorSearchBar', () => {
     expect(store.getSnapshot().translations['Hero HP/MP']).toBeUndefined();
   });
 
-  it('enforces progressive staleness watchdog timeout with fake timers and microtask draining, displaying retry alert and restoring focus when owned or evicted', async () => {
+  it('enforces inactivity watchdog timeout, invokes cancelTranslateBatch once, ignores mismatched jobId heartbeats, and restores focus', async () => {
     vi.useFakeTimers();
     const store = createSaveEditorStore('game-1');
     store.setFileLoaded(createMockDto());
@@ -526,25 +575,42 @@ describe('SaveEditorSearchBar', () => {
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar watchdogTimeoutMs={30000} interBatchDelayMs={0} />
+        <SaveEditorSearchBar watchdogTimeoutMs={30000} />
       </SaveEditorStoreProvider>
     );
 
     const translateBtn = screen.getByRole('button', {
       name: /translate save fields/i,
     });
-    // Simulate evicted focus (document.body)
     (document.activeElement as HTMLElement | null)?.blur?.();
     expect(document.activeElement).toBe(document.body);
 
     fireEvent.click(translateBtn);
     expect(translateBtn).toHaveAttribute('aria-disabled', 'true');
 
-    vi.advanceTimersByTime(30000);
+    // Emit mismatched/stale jobId progress at 20s -> must NOT mutate store or reset watchdog
+    act(() => {
+      vi.advanceTimersByTime(20000);
+      mockApi.emitProgress({
+        jobId: 'stale-other-job',
+        completed: 1,
+        total: 2,
+        status: 'translating',
+        partialTranslations: { 'Hero HP/MP': 'Stale' },
+      });
+    });
+    expect(store.getSnapshot().translations['Hero HP/MP']).toBeUndefined();
+
+    // Advance remaining 10s (total 30s) -> watchdog expires and cancels on Main
+    vi.advanceTimersByTime(10000);
     await act(async () => {
       await vi.runAllTimersAsync();
     });
 
+    expect(mockApi.cancelTranslateBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.cancelTranslateBatch).toHaveBeenCalledWith({
+      jobId: expect.stringContaining('file1.rpgsave_'),
+    });
     expect(screen.getByRole('status')).toHaveTextContent(
       /translation timed out/i
     );
@@ -580,7 +646,7 @@ describe('SaveEditorSearchBar', () => {
         <button type="button" data-testid="file-list-btn">
           slot2.sav
         </button>
-        <SaveEditorSearchBar watchdogTimeoutMs={5000} interBatchDelayMs={0} />
+        <SaveEditorSearchBar watchdogTimeoutMs={5000} />
       </SaveEditorStoreProvider>
     );
 
@@ -633,11 +699,11 @@ describe('SaveEditorSearchBar', () => {
     });
 
     expect(document.activeElement).toBe(fileListBtn);
-    expect(mockApi.cancelTranslateBatch).toHaveBeenCalledTimes(1);
+    expect(mockApi.cancelTranslateBatch).toHaveBeenCalledTimes(2);
     expect(store.getSnapshot().isTranslating).toBe(false);
   });
 
-  it('updates progress from Batch 1 of N to Batch N of N across multi-batch delays, resets watchdog per batch delta, and removes abort listeners on delay completion (AC-EDGE-2)', async () => {
+  it('streams incremental progress, renders rate-limited state with Cancel mounted, and resets watchdog on matching heartbeats', async () => {
     vi.useFakeTimers();
     const store = createSaveEditorStore('game-1');
     store.setFileLoaded(
@@ -647,28 +713,20 @@ describe('SaveEditorSearchBar', () => {
       ])
     );
 
-    const resolvers: Array<(res: Record<string, string>) => void> = [];
+    let resolveBatch!: (res: Record<string, string>) => void;
+    let activeJobId = '';
     const mockApi = createMockElectronAPI({
-      translateBatch: vi.fn().mockImplementation(
-        () =>
-          new Promise<Record<string, string>>((r) => {
-            resolvers.push(r);
-          })
-      ),
+      translateBatch: vi.fn().mockImplementation((_texts: string[], _lang: string, opts?: { jobId?: string }) => {
+        activeJobId = opts?.jobId ?? '';
+        return new Promise<Record<string, string>>((r) => {
+          resolveBatch = r;
+        });
+      }),
     });
-
-    const removeListenerSpy = vi.spyOn(
-      AbortSignal.prototype,
-      'removeEventListener'
-    );
 
     render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar
-          batchSize={1}
-          interBatchDelayMs={200}
-          watchdogTimeoutMs={1000}
-        />
+        <SaveEditorSearchBar watchdogTimeoutMs={1000} jobTimeoutMs={120000} />
       </SaveEditorStoreProvider>
     );
 
@@ -681,53 +739,54 @@ describe('SaveEditorSearchBar', () => {
 
     fireEvent.click(translateBtn);
 
-    // Zero delay before batch index 0: called immediately
     expect(mockApi.translateBatch).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('status')).toHaveTextContent('Batch 1 of 2');
+    expect(mockApi.translateBatch).toHaveBeenCalledWith(
+      ['Label One', 'Label Two'],
+      'en',
+      expect.objectContaining({ jobId: activeJobId, timeoutMs: 120000 })
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('0 / 2');
 
-    // Move focus to search input during in-flight translation to verify normal completion does not steal focus
     searchInput.focus();
     expect(document.activeElement).toBe(searchInput);
 
-    // Advance 700ms (< 1000ms watchdog) then resolve Batch 1
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
-      resolvers[0]({ 'Label One': 'ラベル1' });
-      await flushPromises();
+    // Advance 700ms (< 1000ms watchdog) then emit rate-limited heartbeat with retryAfterMs=500
+    act(() => {
+      vi.advanceTimersByTime(700);
+      mockApi.emitProgress({
+        jobId: activeJobId,
+        completed: 1,
+        total: 2,
+        status: 'rate-limited',
+        partialTranslations: { 'Label One': 'ラベル1' },
+        retryAfterMs: 500,
+      });
     });
 
-    // Now in 200ms inter-batch delay; batch 2 not started yet
-    expect(mockApi.translateBatch).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().translations['Label One']).toBe('ラベル1');
+    expect(screen.getByRole('status')).toHaveTextContent('Rate limited, retrying...');
+    expect(screen.getByRole('button', { name: /cancel.*translation/i })).toBeInTheDocument();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
-      await flushPromises();
+    // Advance 1200ms (< 1000 + 500 watchdog window) then emit translating progress
+    act(() => {
+      vi.advanceTimersByTime(1200);
+      mockApi.emitProgress({
+        jobId: activeJobId,
+        completed: 1,
+        total: 2,
+        status: 'translating',
+      });
     });
-
-    // Batch 2 started, progress updated to Batch 2 of 2, and delayWithSignal cleaned up its abort listener
-    expect(mockApi.translateBatch).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('status')).toHaveTextContent('Batch 2 of 2');
-    expect(removeListenerSpy).toHaveBeenCalledWith(
-      'abort',
-      expect.any(Function)
-    );
-
-    // Advance another 700ms (total elapsed 1600ms > 1000ms single watchdog window, proving watchdog reset on batch 2)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(700);
-    });
-    expect(store.getSnapshot().isTranslating).toBe(true);
+    expect(screen.getByRole('status')).toHaveTextContent('1 / 2');
 
     await act(async () => {
-      resolvers[1]({ 'Label Two': 'ラベル2' });
+      resolveBatch({ 'Label One': 'ラベル1', 'Label Two': 'ラベル2' });
       await flushPromises();
     });
 
     expect(store.getSnapshot().isTranslating).toBe(false);
     expect(document.activeElement).toBe(searchInput);
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'All labels translated'
-    );
+    expect(screen.getByRole('status')).toHaveTextContent('All labels translated');
   });
 
   it('invokes api.cancelTranslateBatch strictly once when unmounting during an active translation batch', async () => {
@@ -742,7 +801,7 @@ describe('SaveEditorSearchBar', () => {
 
     const { unmount } = render(
       <SaveEditorStoreProvider store={store} electronAPI={mockApi}>
-        <SaveEditorSearchBar interBatchDelayMs={0} />
+        <SaveEditorSearchBar />
       </SaveEditorStoreProvider>
     );
 

@@ -9,7 +9,14 @@ import type {
   SaveFieldDto,
   SaveUpdatesPayload,
 } from '@yumeshelf/engine/types';
-import type { ElectronAPI, SaveFolderInfo } from '../../../shared/types/ipc';
+import type {
+  ElectronAPI,
+  SaveEditorTranslateProgressPayload,
+  SaveEditorTranslationConfigStatus,
+  SaveFolderInfo,
+  TestSaveEditorTranslationResult,
+  TranslationCacheStats,
+} from '../../../shared/types/ipc';
 import { bootstrapStandaloneSaveEditor, mountStandaloneSaveEditor } from '../../../save-editor';
 import { resetLocaleCacheForTests } from '../../i18n/locale-strings';
 import { SaveEditorApp } from '../SaveEditorApp';
@@ -66,7 +73,19 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     source: 'deterministic',
   };
 
-  return {
+  const progressListeners = new Set<(payload: SaveEditorTranslateProgressPayload) => void>();
+  const defaultConfigStatus: SaveEditorTranslationConfigStatus = {
+    config: { provider: 'google-gtx' },
+    persistenceMode: 'os-keychain',
+    configured: { azure: false, deepl: false, openai: false },
+  };
+  const defaultCacheStats: TranslationCacheStats = {
+    totalEntries: 0,
+    totalBytes: 0,
+    languages: {},
+  };
+
+  const baseMock = {
     getAppVersion: vi.fn().mockResolvedValue('2.2.9'),
     getSaveFolder: vi.fn().mockResolvedValue(folderInfo),
     selectSaveFolder: vi.fn().mockResolvedValue({ canceled: false, folderPath: '/saves/override' }),
@@ -91,16 +110,47 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     deleteSaveFile: vi.fn().mockResolvedValue({ ok: true }),
     loadTranslations: vi.fn().mockResolvedValue({}),
     saveTranslations: vi.fn().mockResolvedValue({ ok: true }),
-    translateBatch: vi.fn().mockImplementation(async (texts: string[]) => {
+    translateBatch: vi.fn().mockImplementation(async (texts: string[], _lang: string, options?: { jobId?: string }) => {
       const translated: Record<string, string> = {};
       for (const text of texts) {
         translated[text] = `[TL] ${text}`;
       }
+      if (options?.jobId) {
+        const half = Math.ceil(texts.length / 2);
+        const firstHalf: Record<string, string> = {};
+        for (const t of texts.slice(0, half)) {
+          firstHalf[t] = translated[t];
+        }
+        for (const listener of progressListeners) {
+          listener({
+            jobId: options.jobId,
+            completed: half,
+            total: texts.length,
+            status: 'translating',
+            partialTranslations: firstHalf,
+          });
+        }
+      }
       return translated;
     }),
     cancelTranslateBatch: vi.fn().mockResolvedValue({ cancelled: true }),
+    onTranslateProgress: vi.fn((cb: (payload: SaveEditorTranslateProgressPayload) => void) => {
+      progressListeners.add(cb);
+      return () => {
+        progressListeners.delete(cb);
+      };
+    }),
+    getTranslationConfig: vi.fn().mockResolvedValue(defaultConfigStatus),
+    updateTranslationConfig: vi.fn().mockResolvedValue(defaultConfigStatus),
+    testTranslationProvider: vi.fn().mockResolvedValue({ ok: true, latencyMs: 12 } satisfies TestSaveEditorTranslationResult),
+    getTranslationCacheStats: vi.fn().mockResolvedValue(defaultCacheStats),
+    clearTranslationCache: vi.fn().mockResolvedValue({ ok: true, clearedEntries: 0 }),
+  } satisfies Partial<ElectronAPI>;
+
+  return {
+    ...baseMock,
     ...overrides,
-  } as unknown as ElectronAPI;
+  } as ElectronAPI;
 }
 
 describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', () => {
@@ -538,28 +588,20 @@ describe('Standalone Save Editor Window Cutover & Integration (Ticket 10.1)', ()
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     expect(screen.getByRole('textbox', { name: 'Gold' })).toBeInTheDocument();
 
-    // 6. Execute chunked (BATCH_SIZE = 15) batch translation with fake timers
-    vi.useFakeTimers();
+    // 6. Execute single-call batch translation with incremental IPC progress streaming
     const translateBtn = screen.getByRole('button', { name: /translate save fields/i });
-    fireEvent.click(translateBtn);
-
-    // 25 variables + 2 switches = 27 unique labels -> Batch 1 (15), Batch 2 (12)
-    expect(mockApi.translateBatch).toHaveBeenCalledTimes(1);
-    expect((mockApi.translateBatch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toHaveLength(15);
-    expect(screen.getByText('Batch 1 of 2')).toBeInTheDocument();
-
     await act(async () => {
-      await flushPromises();
-      await vi.advanceTimersByTimeAsync(600);
+      fireEvent.click(translateBtn);
       await flushPromises();
     });
 
-    expect(mockApi.translateBatch).toHaveBeenCalledTimes(2);
-    expect((mockApi.translateBatch as ReturnType<typeof vi.fn>).mock.calls[1][0]).toHaveLength(12);
-    expect(mockApi.saveTranslations).toHaveBeenCalledTimes(2);
+    // 25 variables + 2 switches = 27 unique labels sent in 1 translateBatch call; Main persists cache directly
+    expect(mockApi.translateBatch).toHaveBeenCalledTimes(1);
+    expect((mockApi.translateBatch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toHaveLength(27);
+    expect(mockApi.onTranslateProgress).toHaveBeenCalledTimes(1);
+    expect(mockApi.saveTranslations).not.toHaveBeenCalled();
     expect(screen.getByText('All labels translated')).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '[TL] Gold' })).toBeInTheDocument();
-    vi.useRealTimers();
 
     // 7. Commit modified save data via persistent footer
     const saveBtn = screen.getByRole('button', { name: /save changes/i });

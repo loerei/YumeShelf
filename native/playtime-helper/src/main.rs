@@ -1,6 +1,5 @@
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -9,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::mem::{size_of, zeroed};
@@ -32,6 +31,8 @@ use windows_sys::Win32::System::Threading::{
 const HEARTBEAT_INTERVAL_MS: u64 = 30_000;
 const POLL_INTERVAL_MS: u64 = 1_000;
 const SESSION_SCHEMA_VERSION: u32 = 1;
+const MAX_HELPER_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_RENAME_ATTEMPTS: u32 = 5;
 
 #[derive(Clone, Debug)]
 enum HelperMode {
@@ -43,7 +44,6 @@ enum HelperMode {
 struct HelperConfig {
     mode: HelperMode,
     journal_path: PathBuf,
-    db_path: PathBuf,
     log_path: PathBuf,
 }
 
@@ -81,8 +81,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn parse_args() -> Result<HelperConfig> {
-    let args: Vec<String> = env::args().skip(1).collect();
+fn parse_args_from(args: &[String]) -> Result<HelperConfig> {
     let mode = match args.first().map(|value| value.as_str()) {
         Some("launch") => HelperMode::Launch,
         Some("attach") => HelperMode::Attach,
@@ -101,15 +100,20 @@ fn parse_args() -> Result<HelperConfig> {
             .get("--journal")
             .ok_or_else(|| anyhow!("missing --journal"))?,
     );
-    let db_path = PathBuf::from(values.get("--db").ok_or_else(|| anyhow!("missing --db"))?);
+    // --db is accepted as an optional ignored argument for legacy caller compatibility.
+    let _ignored_db = values.get("--db");
     let log_path = PathBuf::from(values.get("--log").ok_or_else(|| anyhow!("missing --log"))?);
 
     Ok(HelperConfig {
         mode,
         journal_path,
-        db_path,
         log_path,
     })
+}
+
+fn parse_args() -> Result<HelperConfig> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    parse_args_from(&args)
 }
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -123,15 +127,34 @@ fn default_temp_path_generator(dest_path: &Path, _attempt: u32) -> PathBuf {
     PathBuf::from(temp_name)
 }
 
+fn default_retry_backoff(attempt: u32) -> Duration {
+    let base_ms = 40u64.saturating_mul(attempt as u64 + 1);
+    let jitter_ms = (now_ms() ^ (attempt as u64)) % 20;
+    Duration::from_millis((base_ms + jitter_ms).min(200))
+}
+
+fn is_transient_rename_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(err.raw_os_error(), Some(16)) {
+        return true;
+    }
+    false
+}
+
 pub fn write_atomic(dest_path: &Path, content: &str) -> Result<()> {
     write_atomic_impl(
         dest_path,
         content,
         default_temp_path_generator,
-        |attempt| {
-            let delay_ms = ((now_ms() ^ (attempt as u64)) % 5 + 1) * (attempt as u64 + 1);
-            Duration::from_millis(delay_ms)
-        },
+        default_retry_backoff,
+        |src, dst| fs::rename(src, dst),
     )
 }
 
@@ -146,18 +169,42 @@ where
     G: FnMut(&Path, u32) -> PathBuf,
     D: FnMut(u32) -> Duration,
 {
-    write_atomic_impl(dest_path, content, temp_path_gen, backoff)
+    write_atomic_impl(
+        dest_path,
+        content,
+        temp_path_gen,
+        backoff,
+        |src, dst| fs::rename(src, dst),
+    )
 }
 
-fn write_atomic_impl<G, D>(
+#[cfg(test)]
+pub fn write_atomic_with_rename_and_retry<G, D, R>(
     dest_path: &Path,
     content: &str,
-    mut temp_path_gen: G,
-    mut backoff: D,
+    temp_path_gen: G,
+    backoff: D,
+    rename_fn: R,
 ) -> Result<()>
 where
     G: FnMut(&Path, u32) -> PathBuf,
     D: FnMut(u32) -> Duration,
+    R: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    write_atomic_impl(dest_path, content, temp_path_gen, backoff, rename_fn)
+}
+
+fn write_atomic_impl<G, D, R>(
+    dest_path: &Path,
+    content: &str,
+    mut temp_path_gen: G,
+    mut backoff: D,
+    mut rename_fn: R,
+) -> Result<()>
+where
+    G: FnMut(&Path, u32) -> PathBuf,
+    D: FnMut(u32) -> Duration,
+    R: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
     if let Some(parent) = dest_path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -230,7 +277,28 @@ where
         return Err(err);
     }
 
-    if let Err(err) = fs::rename(&temp_path, dest_path) {
+    let mut last_rename_err: Option<std::io::Error> = None;
+    for attempt in 0..MAX_RENAME_ATTEMPTS {
+        match rename_fn(&temp_path, dest_path) {
+            Ok(()) => {
+                last_rename_err = None;
+                break;
+            }
+            Err(err) if is_transient_rename_error(&err) && attempt + 1 < MAX_RENAME_ATTEMPTS => {
+                let delay = backoff(attempt);
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                last_rename_err = Some(err);
+            }
+            Err(err) => {
+                last_rename_err = Some(err);
+                break;
+            }
+        }
+    }
+
+    if let Some(err) = last_rename_err {
         let _ = fs::remove_file(&temp_path);
         return Err(anyhow::Error::from(err).context(format!(
             "failed to rename temp file {} to {}",
@@ -242,13 +310,130 @@ where
     Ok(())
 }
 
-fn append_log(log_path: &Path, message: impl AsRef<str>) {
+fn match_sep_prefix(s: &str) -> Option<usize> {
+    if s.starts_with("\\\\") {
+        Some(2)
+    } else if s.starts_with('\\') || s.starts_with('/') {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn is_user_dir_boundary(rest: &str, allow_backslash: bool) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    if allow_backslash && (rest.starts_with('\\') || rest.starts_with("\\\\")) {
+        return true;
+    }
+    matches!(
+        rest.chars().next(),
+        Some('/' | '"' | '\'' | '`' | ')' | ']' | ':' | ',' | ';' | '\r' | '\n')
+    )
+}
+
+fn scan_username_end(s: &str, allow_backslash: bool) -> usize {
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let disallowed = matches!(
+            ch,
+            '/' | '"' | ':' | ',' | ';' | '*' | '?' | '<' | '>' | '|' | '\r' | '\n'
+        ) || (allow_backslash && ch == '\\');
+        if disallowed {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    end
+}
+
+fn sanitize_user_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+
+    while i < raw.len() {
+        let rest = &raw[i..];
+
+        // Windows: <drive>:<sep>(Users|Documents and Settings)<sep><username>
+        if rest.len() >= 2 && bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' {
+            if let Some(sep1_len) = match_sep_prefix(&rest[2..]) {
+                let after_sep1 = &rest[2 + sep1_len..];
+                let dir_len = if starts_with_ignore_ascii_case(after_sep1, "Users") {
+                    Some(5)
+                } else if starts_with_ignore_ascii_case(after_sep1, "Documents and Settings") {
+                    Some(22)
+                } else {
+                    None
+                };
+                if let Some(d_len) = dir_len {
+                    if let Some(sep2_len) = match_sep_prefix(&after_sep1[d_len..]) {
+                        let user_slice = &after_sep1[d_len + sep2_len..];
+                        let user_end = scan_username_end(user_slice, true);
+                        if user_end > 0 && is_user_dir_boundary(&user_slice[user_end..], true) {
+                            out.push_str("<USER_DIR>");
+                            i += 2 + sep1_len + d_len + sep2_len + user_end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // macOS: /Users/<username> (case-insensitive)
+        if starts_with_ignore_ascii_case(rest, "/Users/") {
+            let user_slice = &rest[7..];
+            let user_end = scan_username_end(user_slice, false);
+            if user_end > 0 && is_user_dir_boundary(&user_slice[user_end..], false) {
+                out.push_str("<USER_DIR>");
+                i += 7 + user_end;
+                continue;
+            }
+        }
+
+        // Linux: /home/<username>
+        if rest.starts_with("/home/") {
+            let user_slice = &rest[6..];
+            let user_end = scan_username_end(user_slice, false);
+            if user_end > 0 && is_user_dir_boundary(&user_slice[user_end..], false) {
+                out.push_str("<USER_DIR>");
+                i += 6 + user_end;
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn append_log_with_limit(log_path: &Path, message: impl AsRef<str>, max_bytes: u64) {
     if let Some(parent) = log_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
-        let _ = writeln!(file, "[{}][helper:{}] {}", now_ms(), std::process::id(), message.as_ref());
+    if fs::metadata(log_path).map(|m| m.len() >= max_bytes).unwrap_or(false) {
+        let mut rotated = log_path.as_os_str().to_os_string();
+        rotated.push(".1");
+        let _ = fs::rename(log_path, &rotated);
     }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let sanitized = sanitize_user_path(message.as_ref());
+        let _ = writeln!(file, "[{}][helper:{}] {}", now_ms(), std::process::id(), sanitized);
+    }
+}
+
+fn append_log(log_path: &Path, message: impl AsRef<str>) {
+    append_log_with_limit(log_path, message, MAX_HELPER_LOG_BYTES);
 }
 
 fn read_journal(journal_path: &Path) -> Result<SessionJournal> {
@@ -263,41 +448,6 @@ fn write_journal(journal_path: &Path, journal: &SessionJournal) -> Result<()> {
     let payload = serde_json::to_string_pretty(journal)?;
     write_atomic(journal_path, &format!("{payload}\n"))
         .with_context(|| format!("failed to write journal {}", journal_path.display()))?;
-    Ok(())
-}
-
-fn update_db_finalize(db_path: &Path, game_key: &str, accrued_ms: u64, ended_at: u64) -> Result<()> {
-    let content = fs::read_to_string(db_path)
-        .with_context(|| format!("failed to read db {}", db_path.display()))?;
-    let mut db_value: Value = serde_json::from_str(&content)
-        .with_context(|| format!("failed to parse db {}", db_path.display()))?;
-
-    let db_object = db_value
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("library db root is not an object"))?;
-    let games_value = db_object
-        .entry("games".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let games_object = games_value
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("library db games field is not an object"))?;
-    let game_value = games_object
-        .get_mut(game_key)
-        .ok_or_else(|| anyhow!("gameKey {} missing in library db", game_key))?;
-    let game_object = game_value
-        .as_object_mut()
-        .ok_or_else(|| anyhow!("game record is not an object"))?;
-
-    let existing_playtime = game_object
-        .get("playtime")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    game_object.insert("playtime".to_string(), Value::from(existing_playtime.saturating_add(accrued_ms)));
-    game_object.insert("lastPlayed".to_string(), Value::from(ended_at));
-
-    let payload = serde_json::to_string_pretty(&db_value)?;
-    write_atomic(db_path, &format!("{payload}\n"))
-        .with_context(|| format!("failed to persist db {}", db_path.display()))?;
     Ok(())
 }
 
@@ -773,28 +923,38 @@ fn mark_failed(mut journal: SessionJournal, journal_path: &Path, reason: impl In
     write_journal(journal_path, &journal)
 }
 
-fn heartbeat_until_exit<F>(
+fn compute_accrued_ms(base_accrued_ms: u64, elapsed_ms: u64) -> u64 {
+    base_accrued_ms.saturating_add(elapsed_ms)
+}
+
+fn heartbeat_until_exit_impl<F, E, S>(
     mut journal: SessionJournal,
     journal_path: &Path,
     log_path: &Path,
+    base_accrued_ms: u64,
+    heartbeat_interval_ms: u64,
     mut activity_check: F,
+    mut elapsed_ms_fn: E,
+    mut sleep_fn: S,
 ) -> Result<SessionJournal>
 where
     F: FnMut() -> Result<bool>,
+    E: FnMut() -> u64,
+    S: FnMut(Duration),
 {
-    let started_at = journal.started_at;
-    let mut last_flush_at = journal.last_heartbeat_at.max(started_at);
+    let mut last_flush_elapsed_ms = 0u64;
 
     loop {
         if !activity_check()? {
             break;
         }
 
-        let now = now_ms();
-        if now.saturating_sub(last_flush_at) >= HEARTBEAT_INTERVAL_MS {
+        let elapsed_ms = elapsed_ms_fn();
+        if elapsed_ms.saturating_sub(last_flush_elapsed_ms) >= heartbeat_interval_ms {
+            let now = now_ms();
             journal.status = "running".to_string();
             journal.last_heartbeat_at = now;
-            journal.accrued_ms = now.saturating_sub(started_at);
+            journal.accrued_ms = compute_accrued_ms(base_accrued_ms, elapsed_ms);
             write_journal(journal_path, &journal)?;
             append_log(
                 log_path,
@@ -803,36 +963,56 @@ where
                     journal.session_id, journal.game_key, journal.accrued_ms
                 ),
             );
-            last_flush_at = now;
+            last_flush_elapsed_ms = elapsed_ms;
         }
-        thread::sleep(Duration::from_millis(POLL_INTERVAL_MS));
+        sleep_fn(Duration::from_millis(POLL_INTERVAL_MS));
     }
 
     Ok(journal)
 }
 
-fn finalize_session(mut journal: SessionJournal, journal_path: &Path, db_path: &Path, log_path: &Path) -> Result<()> {
+fn heartbeat_until_exit<F>(
+    journal: SessionJournal,
+    journal_path: &Path,
+    log_path: &Path,
+    base_accrued_ms: u64,
+    session_start: Instant,
+    activity_check: F,
+) -> Result<SessionJournal>
+where
+    F: FnMut() -> Result<bool>,
+{
+    heartbeat_until_exit_impl(
+        journal,
+        journal_path,
+        log_path,
+        base_accrued_ms,
+        HEARTBEAT_INTERVAL_MS,
+        activity_check,
+        || session_start.elapsed().as_millis() as u64,
+        |duration| thread::sleep(duration),
+    )
+}
+
+fn finalize_session(
+    mut journal: SessionJournal,
+    journal_path: &Path,
+    log_path: &Path,
+    base_accrued_ms: u64,
+    elapsed_ms: u64,
+) -> Result<()> {
     let ended_at = now_ms();
-    journal.status = "finalizing".to_string();
+    journal.status = "pending_commit".to_string();
     journal.ended_at = Some(ended_at);
     journal.last_heartbeat_at = ended_at;
-    journal.accrued_ms = ended_at.saturating_sub(journal.started_at);
+    journal.accrued_ms = compute_accrued_ms(base_accrued_ms, elapsed_ms);
     write_journal(journal_path, &journal)?;
     append_log(
         log_path,
         format!(
-            "finalizing sessionId={} gameKey={} accruedMs={} endedAt={}",
+            "pending_commit sessionId={} gameKey={} accruedMs={} endedAt={}",
             journal.session_id, journal.game_key, journal.accrued_ms, ended_at
         ),
-    );
-
-    update_db_finalize(db_path, &journal.game_key, journal.accrued_ms, ended_at)?;
-
-    journal.status = "completed".to_string();
-    write_journal(journal_path, &journal)?;
-    append_log(
-        log_path,
-        format!("completed sessionId={} gameKey={}", journal.session_id, journal.game_key),
     );
     Ok(())
 }
@@ -874,24 +1054,36 @@ fn run_launch_mode(config: &HelperConfig) -> Result<()> {
         CloseHandle(process_handle);
     }
 
+    let session_start = Instant::now();
     journal.root_pid = root_pid;
     journal.status = "running".to_string();
     journal.last_heartbeat_at = now_ms();
-    journal.accrued_ms = journal.last_heartbeat_at.saturating_sub(journal.started_at);
+    journal.accrued_ms = 0;
     write_journal(&config.journal_path, &journal)?;
     append_log(
         &config.log_path,
         format!("launch mode running sessionId={} rootPid={}", journal.session_id, root_pid),
     );
 
-    let monitored = heartbeat_until_exit(journal, &config.journal_path, &config.log_path, || {
-        job_has_processes(job_handle).or_else(|_| pid_tree_has_live_members(root_pid))
-    })?;
+    let monitored = heartbeat_until_exit(
+        journal,
+        &config.journal_path,
+        &config.log_path,
+        0,
+        session_start,
+        || job_has_processes(job_handle).or_else(|_| pid_tree_has_live_members(root_pid)),
+    )?;
     unsafe {
         CloseHandle(job_handle);
     }
 
-    finalize_session(monitored, &config.journal_path, &config.db_path, &config.log_path)
+    finalize_session(
+        monitored,
+        &config.journal_path,
+        &config.log_path,
+        0,
+        session_start.elapsed().as_millis() as u64,
+    )
 }
 
 #[cfg(not(windows))]
@@ -917,31 +1109,45 @@ fn run_launch_mode(config: &HelperConfig) -> Result<()> {
 
     bring_game_to_foreground_async(root_pid);
 
+    let session_start = Instant::now();
     journal.root_pid = root_pid;
     journal.status = "running".to_string();
     journal.last_heartbeat_at = now_ms();
-    journal.accrued_ms = journal.last_heartbeat_at.saturating_sub(journal.started_at);
+    journal.accrued_ms = 0;
     write_journal(&config.journal_path, &journal)?;
     append_log(
         &config.log_path,
         format!("launch mode running sessionId={} rootPid={}", journal.session_id, root_pid),
     );
 
-    let monitored = heartbeat_until_exit(journal, &config.journal_path, &config.log_path, || {
-        pid_tree_has_live_members(root_pid)
-    })?;
+    let monitored = heartbeat_until_exit(
+        journal,
+        &config.journal_path,
+        &config.log_path,
+        0,
+        session_start,
+        || pid_tree_has_live_members(root_pid),
+    )?;
 
-    finalize_session(monitored, &config.journal_path, &config.db_path, &config.log_path)
+    finalize_session(
+        monitored,
+        &config.journal_path,
+        &config.log_path,
+        0,
+        session_start.elapsed().as_millis() as u64,
+    )
 }
 
 fn run_attach_mode(config: &HelperConfig) -> Result<()> {
     let mut journal = read_journal(&config.journal_path)?;
+    let base_accrued_ms = journal.accrued_ms;
+    let session_start = Instant::now();
     journal.schema_version = SESSION_SCHEMA_VERSION;
     journal.helper_pid = std::process::id();
     journal.mode = "attach".to_string();
     journal.status = "running".to_string();
     journal.last_heartbeat_at = now_ms();
-    journal.accrued_ms = journal.last_heartbeat_at.saturating_sub(journal.started_at);
+    journal.accrued_ms = base_accrued_ms;
     write_journal(&config.journal_path, &journal)?;
     append_log(
         &config.log_path,
@@ -955,11 +1161,22 @@ fn run_attach_mode(config: &HelperConfig) -> Result<()> {
     }
 
     let root_pid = journal.root_pid;
-    let monitored = heartbeat_until_exit(journal, &config.journal_path, &config.log_path, || {
-        pid_tree_has_live_members(root_pid)
-    })?;
+    let monitored = heartbeat_until_exit(
+        journal,
+        &config.journal_path,
+        &config.log_path,
+        base_accrued_ms,
+        session_start,
+        || pid_tree_has_live_members(root_pid),
+    )?;
 
-    finalize_session(monitored, &config.journal_path, &config.db_path, &config.log_path)
+    finalize_session(
+        monitored,
+        &config.journal_path,
+        &config.log_path,
+        base_accrued_ms,
+        session_start.elapsed().as_millis() as u64,
+    )
 }
 
 fn main() -> Result<()> {
@@ -974,13 +1191,12 @@ fn main() -> Result<()> {
     append_log(
         &config.log_path,
         format!(
-            "helper start mode={} journal={} db={}",
+            "helper start mode={} journal={}",
             match config.mode {
                 HelperMode::Launch => "launch",
                 HelperMode::Attach => "attach",
             },
-            config.journal_path.display(),
-            config.db_path.display()
+            config.journal_path.display()
         ),
     );
 
@@ -1203,33 +1419,14 @@ mod tests {
     }
 
     #[test]
-    fn test_write_journal_and_update_db_finalize_use_write_atomic() {
+    fn test_write_journal_uses_write_atomic() {
         let temp_dir = std::env::temp_dir().join(format!(
-            "yumeshelf_test_db_{}_{}",
+            "yumeshelf_test_journal_{}_{}",
             now_ms(),
             TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&temp_dir).unwrap();
-        let db_path = temp_dir.join("library.json");
         let journal_path = temp_dir.join("session.journal.json");
-
-        let initial_db = r#"{
-            "games": {
-                "game-123": {
-                    "title": "Test Game",
-                    "playtime": 1000,
-                    "lastPlayed": 500
-                }
-            }
-        }"#;
-        write_atomic(&db_path, initial_db).unwrap();
-
-        update_db_finalize(&db_path, "game-123", 4000, 10000).unwrap();
-
-        let updated_content = fs::read_to_string(&db_path).unwrap();
-        let val: Value = serde_json::from_str(&updated_content).unwrap();
-        assert_eq!(val["games"]["game-123"]["playtime"], 5000);
-        assert_eq!(val["games"]["game-123"]["lastPlayed"], 10000);
 
         let journal = SessionJournal {
             schema_version: 1,
@@ -1256,6 +1453,278 @@ mod tests {
         assert_eq!(read_back.session_id, "sess-1");
         assert_eq!(read_back.game_key, "game-123");
         assert_eq!(read_back.accrued_ms, 1000);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_parse_args_from_legacy_and_omitted_db() {
+        let legacy_args = vec![
+            "launch".to_string(),
+            "--journal".to_string(),
+            "/tmp/j.json".to_string(),
+            "--db".to_string(),
+            "/tmp/library_db.json".to_string(),
+            "--log".to_string(),
+            "/tmp/helper.log".to_string(),
+        ];
+        let legacy_cfg = parse_args_from(&legacy_args).unwrap();
+        assert!(matches!(legacy_cfg.mode, HelperMode::Launch));
+        assert_eq!(legacy_cfg.journal_path, PathBuf::from("/tmp/j.json"));
+        assert_eq!(legacy_cfg.log_path, PathBuf::from("/tmp/helper.log"));
+
+        let modern_args = vec![
+            "attach".to_string(),
+            "--journal".to_string(),
+            "/tmp/j2.json".to_string(),
+            "--log".to_string(),
+            "/tmp/helper2.log".to_string(),
+        ];
+        let modern_cfg = parse_args_from(&modern_args).unwrap();
+        assert!(matches!(modern_cfg.mode, HelperMode::Attach));
+        assert_eq!(modern_cfg.journal_path, PathBuf::from("/tmp/j2.json"));
+        assert_eq!(modern_cfg.log_path, PathBuf::from("/tmp/helper2.log"));
+    }
+
+    #[test]
+    fn test_finalize_session_writes_pending_commit_without_touching_db() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_finalize_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let journal_path = temp_dir.join("session.json");
+        let log_path = temp_dir.join("helper.log");
+        let db_path = temp_dir.join("library_db.json");
+        let initial_db = r#"{"schemaVersion":3,"games":{"g1":{"playtime":1000}}}"#;
+        fs::write(&db_path, initial_db).unwrap();
+
+        let journal = SessionJournal {
+            schema_version: 1,
+            session_id: "sess-finalize".to_string(),
+            game_key: "g1".to_string(),
+            exe_path: "game.exe".to_string(),
+            cwd: ".".to_string(),
+            mode: "launch".to_string(),
+            helper_pid: 111,
+            root_pid: 222,
+            started_at: 1000,
+            last_heartbeat_at: 2000,
+            accrued_ms: 0,
+            status: "running".to_string(),
+            ended_at: None,
+            failure_reason: None,
+            runner: None,
+            runner_args: None,
+            env: None,
+        };
+
+        finalize_session(journal, &journal_path, &log_path, 5_000, 12_500).unwrap();
+        let persisted = read_journal(&journal_path).unwrap();
+        assert_eq!(persisted.status, "pending_commit");
+        assert_eq!(persisted.accrued_ms, 17_500);
+        assert!(persisted.ended_at.is_some());
+        assert_eq!(persisted.last_heartbeat_at, persisted.ended_at.unwrap());
+        assert_eq!(fs::read_to_string(&db_path).unwrap(), initial_db);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_compute_accrued_ms_deterministic() {
+        assert_eq!(compute_accrued_ms(0, 1_500), 1_500);
+        assert_eq!(compute_accrued_ms(5_000, 12_500), 17_500);
+        assert_eq!(compute_accrued_ms(u64::MAX - 10, 100), u64::MAX);
+    }
+
+    #[test]
+    fn test_heartbeat_until_exit_impl_uses_monotonic_duration() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_hb_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let journal_path = temp_dir.join("session.json");
+        let log_path = temp_dir.join("helper.log");
+
+        // Simulate wall-clock jump backward: started_at is 60s in the future
+        let journal = SessionJournal {
+            schema_version: 1,
+            session_id: "sess-hb".to_string(),
+            game_key: "g1".to_string(),
+            exe_path: "game.exe".to_string(),
+            cwd: ".".to_string(),
+            mode: "attach".to_string(),
+            helper_pid: 111,
+            root_pid: 222,
+            started_at: now_ms() + 60_000,
+            last_heartbeat_at: now_ms(),
+            accrued_ms: 5_000,
+            status: "running".to_string(),
+            ended_at: None,
+            failure_reason: None,
+            runner: None,
+            runner_args: None,
+            env: None,
+        };
+
+        let mut checks = 0u32;
+        let out = heartbeat_until_exit_impl(
+            journal,
+            &journal_path,
+            &log_path,
+            5_000,
+            1_000,
+            || {
+                checks += 1;
+                Ok(checks == 1)
+            },
+            || 12_500,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(out.status, "running");
+        assert_eq!(out.accrued_ms, 17_500);
+        let on_disk = read_journal(&journal_path).unwrap();
+        assert_eq!(on_disk.status, "running");
+        assert_eq!(on_disk.accrued_ms, 17_500);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_sanitize_user_path_variants() {
+        assert_eq!(
+            sanitize_user_path(r"C:\Users\田中\Games\game.exe"),
+            r"<USER_DIR>\Games\game.exe"
+        );
+        assert_eq!(
+            sanitize_user_path("c:/Users/田中/Games/game.exe"),
+            "<USER_DIR>/Games/game.exe"
+        );
+        assert_eq!(
+            sanitize_user_path("/Users/Alice/Library/Application Support/game"),
+            "<USER_DIR>/Library/Application Support/game"
+        );
+        assert_eq!(
+            sanitize_user_path("/home/alice/Games/game.sh"),
+            "<USER_DIR>/Games/game.sh"
+        );
+        assert_eq!(
+            sanitize_user_path(
+                r"helper start mode=launch journal=C:\Users\田中\AppData\session.json exePath=/home/alice/Games/game.sh"
+            ),
+            r"helper start mode=launch journal=<USER_DIR>\AppData\session.json exePath=<USER_DIR>/Games/game.sh"
+        );
+    }
+
+    #[test]
+    fn test_append_log_with_limit_rotates_and_sanitizes() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_logrot_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let log_path = temp_dir.join("playtime-helper.log");
+        let rotated_path = temp_dir.join("playtime-helper.log.1");
+
+        append_log_with_limit(
+            &log_path,
+            r"helper start mode=launch journal=C:\Users\田中\AppData\session.json exePath=/home/alice/Games/game.sh",
+            64,
+        );
+        let first_content = fs::read_to_string(&log_path).unwrap();
+        assert!(first_content.contains(r"journal=<USER_DIR>\AppData\session.json"));
+        assert!(first_content.contains("exePath=<USER_DIR>/Games/game.sh"));
+        assert!(!first_content.contains("田中"));
+        assert!(!first_content.contains("alice"));
+
+        append_log_with_limit(&log_path, "second line after rotation", 64);
+        assert!(rotated_path.exists());
+        let rotated_content = fs::read_to_string(&rotated_path).unwrap();
+        assert!(rotated_content.contains("<USER_DIR>"));
+        let current_content = fs::read_to_string(&log_path).unwrap();
+        assert!(current_content.contains("second line after rotation"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_write_atomic_rename_retry_succeeds_after_transient_errors() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_rename_ok_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let dest_path = temp_dir.join("journal.json");
+        let tmp_candidate = temp_dir.join("journal.tmp");
+        let tmp_clone = tmp_candidate.clone();
+
+        let mut rename_calls = 0u32;
+        let res = write_atomic_with_rename_and_retry(
+            &dest_path,
+            "{\"ok\":true}",
+            move |_dest, _attempt| tmp_clone.clone(),
+            |_attempt| Duration::from_millis(0),
+            |src, dst| {
+                rename_calls += 1;
+                if rename_calls <= 2 {
+                    #[cfg(windows)]
+                    return Err(std::io::Error::from_raw_os_error(32));
+                    #[cfg(not(windows))]
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "transient lock",
+                    ));
+                }
+                fs::rename(src, dst)
+            },
+        );
+
+        assert!(res.is_ok());
+        assert_eq!(rename_calls, 3);
+        assert_eq!(fs::read_to_string(&dest_path).unwrap(), "{\"ok\":true}");
+        assert!(!tmp_candidate.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_write_atomic_rename_retry_exhaustion_cleans_up() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "yumeshelf_test_rename_fail_{}_{}",
+            now_ms(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let dest_path = temp_dir.join("journal.json");
+        let tmp_candidate = temp_dir.join("journal.tmp");
+        let tmp_clone = tmp_candidate.clone();
+
+        let mut rename_calls = 0u32;
+        let res = write_atomic_with_rename_and_retry(
+            &dest_path,
+            "{\"ok\":false}",
+            move |_dest, _attempt| tmp_clone.clone(),
+            |_attempt| Duration::from_millis(0),
+            |_src, _dst| {
+                rename_calls += 1;
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "persistent lock",
+                ))
+            },
+        );
+
+        assert!(res.is_err());
+        assert_eq!(rename_calls, 5);
+        assert!(!tmp_candidate.exists());
+        assert!(!dest_path.exists());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

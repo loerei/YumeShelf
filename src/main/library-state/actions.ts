@@ -1,11 +1,14 @@
 import * as path from 'node:path';
 import {
     isPlainObject,
+    isSafeRecordKey,
+    DANGEROUS_KEYS,
     normalizeLibraryConfigShape,
     WRAPPER_DIRECTORY_NAMES,
     adaptFileSystem,
     type LibraryConfig
 } from './scanner';
+import { MAX_COMMITTED_SESSION_IDS } from './migrations';
 import {
     AppBundleInspector,
     YumeEngine,
@@ -27,36 +30,109 @@ import {
     type LogicalGame
 } from './continuity';
 import { resolveLibraryFolderToOpen } from './config';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
 
 function readStoredGames(db: any): Record<string, any> {
     return isPlainObject(db.games) ? db.games : {};
 }
 
-export async function renameGame(context: any, gameKey: string, newName: string): Promise<boolean> {
-    const { loadDB, saveDB } = context;
-    const db = await loadDB();
-    const games = readStoredGames(db);
-    if (games[gameKey]) {
-        games[gameKey].name = newName;
-        games[gameKey].customName = true;
-        db.games = games;
-        await saveDB(db);
-        return true;
+function isValidGameKey(gameKey: unknown): gameKey is string {
+    return typeof gameKey === 'string' && gameKey.trim().length > 0 && isSafeRecordKey(gameKey);
+}
+
+function resolveLogicalGroupKeys(games: Record<string, any>, gameKey: string): string[] {
+    if (!isValidGameKey(gameKey)) {
+        return [];
+    }
+    const targetRecord = Object.prototype.hasOwnProperty.call(games, gameKey) ? games[gameKey] : undefined;
+    const targetGameId = targetRecord
+        ? buildLogicalGameId({ ...targetRecord, gameKey })
+        : ((gameKey.startsWith('game:') || gameKey.startsWith('path:')) ? gameKey : undefined);
+
+    if (!targetGameId) {
+        return [];
     }
 
-    const normalizedGames = Object.entries(games).map(([storedGameKey, record]) => normalizeGameRecord(storedGameKey, record));
-    const targetGroup = buildLogicalGames(normalizedGames).find((record) => record.gameId === gameKey);
-    if (!targetGroup) return false;
-    targetGroup.instances.forEach((instance: any) => {
-        if (games[instance.gameKey]) {
-            games[instance.gameKey].name = newName;
-            games[instance.gameKey].customName = true;
+    return Object.entries(games)
+        .filter(
+            ([k, record]) =>
+                isSafeRecordKey(k) &&
+                Object.prototype.hasOwnProperty.call(games, k) &&
+                record &&
+                buildLogicalGameId({ ...(record as any), gameKey: k }) === targetGameId
+        )
+        .map(([k]) => k);
+}
+
+function assertNotDegraded(context: any, actionTag: string, gameKey: string): void {
+    if (context.isDegraded?.() === true) {
+        console.warn(`[LIBRARY_STATE][${actionTag}] Operation aborted: database is in DEGRADED state`, {
+            gameKey: sanitizeUserPaths(gameKey)
+        });
+        throw new Error('Database is in degraded state');
+    }
+}
+
+export async function renameGame(context: any, gameKey: string, newName: string): Promise<boolean> {
+    if (!isValidGameKey(gameKey)) {
+        return false;
+    }
+
+    assertNotDegraded(context, 'RENAME_GAME', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+
+    assertNotDegraded(context, 'RENAME_GAME', gameKey);
+
+    const games = readStoredGames(db);
+    const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
+    if (matchedKeys.length === 0) {
+        return false;
+    }
+
+    const previousValues = matchedKeys.map((k) => ({
+        key: k,
+        name: games[k]?.name,
+        hadName: Object.prototype.hasOwnProperty.call(games[k], 'name'),
+        customName: games[k]?.customName,
+        hadCustomName: Object.prototype.hasOwnProperty.call(games[k], 'customName')
+    }));
+
+    matchedKeys.forEach((k) => {
+        if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
+            games[k].name = newName;
+            games[k].customName = true;
         }
     });
+
     db.games = games;
-    await saveDB(db);
-    return true;
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+        return true;
+    } catch (err) {
+        previousValues.forEach(({ key, name, hadName, customName, hadCustomName }) => {
+            if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
+                if (hadName) {
+                    games[key].name = name;
+                } else {
+                    delete games[key].name;
+                }
+                if (hadCustomName) {
+                    games[key].customName = customName;
+                } else {
+                    delete games[key].customName;
+                }
+            }
+        });
+        console.error('[LIBRARY_STATE][RENAME_GAME] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
 }
 
 export async function toggleFavorite(
@@ -64,43 +140,19 @@ export async function toggleFavorite(
     gameKey: string,
     targetFavorite?: boolean
 ): Promise<boolean> {
-    if (
-        typeof gameKey !== 'string' ||
-        !gameKey.trim() ||
-        gameKey === '__proto__' ||
-        gameKey === 'constructor' ||
-        gameKey === 'prototype'
-    ) {
+    if (!isValidGameKey(gameKey)) {
         throw new Error(`Game not found: ${gameKey}`);
     }
 
-    if (context.isDegraded?.() === true) {
-        console.warn('[LIBRARY_STATE][TOGGLE_FAVORITE] Operation aborted: database is in DEGRADED state', { gameKey });
-        throw new Error('Database is in degraded state');
-    }
+    assertNotDegraded(context, 'TOGGLE_FAVORITE', gameKey);
 
     const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
 
-    if (context.isDegraded?.() === true) {
-        console.warn('[LIBRARY_STATE][TOGGLE_FAVORITE] Operation aborted: database is in DEGRADED state', { gameKey });
-        throw new Error('Database is in degraded state');
-    }
+    assertNotDegraded(context, 'TOGGLE_FAVORITE', gameKey);
 
     const games = readStoredGames(db);
-
-    const targetRecord = Object.prototype.hasOwnProperty.call(games, gameKey) ? games[gameKey] : undefined;
-    const targetGameId = targetRecord
-        ? buildLogicalGameId({ ...targetRecord, gameKey })
-        : ((gameKey.startsWith('game:') || gameKey.startsWith('path:')) ? gameKey : undefined);
-
-    if (!targetGameId) {
-        throw new Error(`Game not found: ${gameKey}`);
-    }
-
-    const matchedKeys = Object.entries(games)
-        .filter(([k, record]) => buildLogicalGameId({ ...(record as any), gameKey: k }) === targetGameId)
-        .map(([k]) => k);
+    const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
 
     if (matchedKeys.length === 0) {
         throw new Error(`Game not found: ${gameKey}`);
@@ -115,11 +167,7 @@ export async function toggleFavorite(
     }));
 
     matchedKeys.forEach((k: string) => {
-        const isUnsafe = typeof k !== 'string' ||
-            k === '__proto__' ||
-            k === 'constructor' ||
-            k === 'prototype';
-        if (!isUnsafe && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
+        if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
             games[k].favorite = nextFavorite;
         }
     });
@@ -132,94 +180,267 @@ export async function toggleFavorite(
         return nextFavorite;
     } catch (err) {
         previousFavorites.forEach(({ key, favorite }) => {
-            if (
-                typeof key === 'string' &&
-                !['__proto__', 'constructor', 'prototype'].includes(key) &&
-                Object.prototype.hasOwnProperty.call(games, key) &&
-                games[key]
-            ) {
+            if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
                 games[key].favorite = favorite;
             }
         });
         console.error('[LIBRARY_STATE][TOGGLE_FAVORITE] Failed to persist favorite toggle:', {
-            gameKey,
+            gameKey: sanitizeUserPaths(gameKey),
             targetFavorite,
-            error: err
+            errorChain: extractSanitizedCauseChain(err)
         });
         throw err;
     }
 }
 
 export async function toggleRunInBackground(context: any, gameKey: string): Promise<boolean> {
-    const { loadDB, saveDB } = context;
-    const db = await loadDB();
-    const games = readStoredGames(db);
-    if (games[gameKey]) {
-        games[gameKey].runInBackground = !games[gameKey].runInBackground;
-        db.games = games;
-        await saveDB(db);
-        return games[gameKey].runInBackground;
+    if (!isValidGameKey(gameKey)) {
+        return false;
     }
 
-    const normalizedGames = Object.entries(games).map(([storedGameKey, record]) => normalizeGameRecord(storedGameKey, record));
-    const targetGroup = buildLogicalGames(normalizedGames).find((record) => record.gameId === gameKey);
-    if (!targetGroup) return false;
-    const nextRunInBackground = !targetGroup.runInBackground;
-    targetGroup.instances.forEach((instance: any) => {
-        if (games[instance.gameKey]) {
-            games[instance.gameKey].runInBackground = nextRunInBackground;
+    assertNotDegraded(context, 'TOGGLE_RUN_IN_BACKGROUND', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+
+    assertNotDegraded(context, 'TOGGLE_RUN_IN_BACKGROUND', gameKey);
+
+    const games = readStoredGames(db);
+    const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
+    if (matchedKeys.length === 0) {
+        return false;
+    }
+
+    const currentRunInBackground = matchedKeys.some((k) => Boolean(games[k]?.runInBackground));
+    const nextRunInBackground = !currentRunInBackground;
+
+    const previousValues = matchedKeys.map((k) => ({
+        key: k,
+        value: games[k]?.runInBackground,
+        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'runInBackground')
+    }));
+
+    matchedKeys.forEach((k) => {
+        if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
+            games[k].runInBackground = nextRunInBackground;
         }
     });
+
     db.games = games;
-    await saveDB(db);
-    return nextRunInBackground;
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+        return nextRunInBackground;
+    } catch (err) {
+        previousValues.forEach(({ key, value, hadProp }) => {
+            if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
+                if (hadProp) {
+                    games[key].runInBackground = value;
+                } else {
+                    delete games[key].runInBackground;
+                }
+            }
+        });
+        console.error('[LIBRARY_STATE][TOGGLE_RUN_IN_BACKGROUND] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
 }
 
 export async function toggleAutoTranslate(context: any, gameKey: string): Promise<boolean> {
-    const { loadDB, saveDB } = context;
-    const db = await loadDB();
-    const games = readStoredGames(db);
-    if (games[gameKey]) {
-        games[gameKey].autoTranslate = !games[gameKey].autoTranslate;
-        db.games = games;
-        await saveDB(db);
-        return games[gameKey].autoTranslate;
+    if (!isValidGameKey(gameKey)) {
+        return false;
     }
 
-    const normalizedGames = Object.entries(games).map(([storedGameKey, record]) => normalizeGameRecord(storedGameKey, record));
-    const targetGroup = buildLogicalGames(normalizedGames).find((record) => record.gameId === gameKey);
-    if (!targetGroup) return false;
-    const nextAutoTranslate = !targetGroup.autoTranslate;
-    targetGroup.instances.forEach((instance: any) => {
-        if (games[instance.gameKey]) {
-            games[instance.gameKey].autoTranslate = nextAutoTranslate;
+    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+
+    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
+
+    const games = readStoredGames(db);
+    const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
+    if (matchedKeys.length === 0) {
+        return false;
+    }
+
+    const currentAutoTranslate = matchedKeys.some((k) => Boolean(games[k]?.autoTranslate));
+    const nextAutoTranslate = !currentAutoTranslate;
+
+    const previousValues = matchedKeys.map((k) => ({
+        key: k,
+        value: games[k]?.autoTranslate,
+        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'autoTranslate')
+    }));
+
+    matchedKeys.forEach((k) => {
+        if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
+            games[k].autoTranslate = nextAutoTranslate;
         }
     });
+
     db.games = games;
-    await saveDB(db);
-    return nextAutoTranslate;
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+        return nextAutoTranslate;
+    } catch (err) {
+        previousValues.forEach(({ key, value, hadProp }) => {
+            if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
+                if (hadProp) {
+                    games[key].autoTranslate = value;
+                } else {
+                    delete games[key].autoTranslate;
+                }
+            }
+        });
+        console.error('[LIBRARY_STATE][TOGGLE_AUTO_TRANSLATE] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
 }
 
 function resolveTargetGameKey(games: Record<string, any>, gameKey: string): { targetKey: string | null; targetGroup?: any } {
-    if (games[gameKey]) {
+    if (!isSafeRecordKey(gameKey)) {
+        return { targetKey: null };
+    }
+    if (Object.prototype.hasOwnProperty.call(games, gameKey) && games[gameKey]) {
         return { targetKey: gameKey };
     }
-    const normalizedGames = Object.entries(games).map(([storedGameKey, record]) => normalizeGameRecord(storedGameKey, record));
+    const normalizedGames = Object.entries(games)
+        .filter(([storedGameKey]) => isSafeRecordKey(storedGameKey))
+        .map(([storedGameKey, record]) => normalizeGameRecord(storedGameKey, record));
     const targetGroup = buildLogicalGames(normalizedGames).find((record) => record.gameId === gameKey);
     return { targetKey: targetGroup?.gameKey || null, targetGroup };
 }
 
 export async function addPlaytime(context: any, gameKey: string, durationMs: number): Promise<void> {
-    const { loadDB, saveDB } = context;
+    if (!isValidGameKey(gameKey)) {
+        return;
+    }
+
+    assertNotDegraded(context, 'ADD_PLAYTIME', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
+
+    assertNotDegraded(context, 'ADD_PLAYTIME', gameKey);
+
     const games = readStoredGames(db);
-    
     const { targetKey } = resolveTargetGameKey(games, gameKey);
-    
-    if (!targetKey || !games[targetKey]) return;
-    games[targetKey].playtime = (games[targetKey].playtime || 0) + Math.max(0, durationMs || 0);
+
+    if (!targetKey || !isSafeRecordKey(targetKey) || !Object.prototype.hasOwnProperty.call(games, targetKey) || !games[targetKey]) {
+        return;
+    }
+
+    const safeDurationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    const record = games[targetKey];
+    const prevPlaytime = record.playtime;
+    const hadPrevPlaytime = Object.prototype.hasOwnProperty.call(record, 'playtime');
+    const currentPlaytime = typeof record.playtime === 'number' && Number.isFinite(record.playtime) ? record.playtime : 0;
+
+    record.playtime = currentPlaytime + safeDurationMs;
     db.games = games;
-    await saveDB(db);
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+    } catch (err) {
+        if (hadPrevPlaytime) {
+            record.playtime = prevPlaytime;
+        } else {
+            delete record.playtime;
+        }
+        console.error('[LIBRARY_STATE][ADD_PLAYTIME] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
+}
+
+export interface FinalizeTrackedSessionResult {
+    committed: boolean;
+    alreadyCommitted?: boolean;
+    targetKey?: string;
+    targetBucket?: 'games' | 'archivedGames';
+    reason?: 'degraded' | 'game-not-found';
+}
+
+function resolveSessionTargetInBucket(
+    bucket: unknown,
+    gameKey: string,
+    normGameKey: string,
+    normExePath: string,
+    targetPlatform?: PlatformInput
+): { targetKey: string; record: Record<string, any> } | null {
+    if (!isPlainObject(bucket)) {
+        return null;
+    }
+    const recordBucket = bucket as Record<string, unknown>;
+
+    if (Object.prototype.hasOwnProperty.call(recordBucket, gameKey) && isPlainObject(recordBucket[gameKey])) {
+        return { targetKey: gameKey, record: recordBucket[gameKey] as Record<string, any> };
+    }
+
+    const safeEntries = Object.entries(recordBucket).filter(
+        ([k, record]) => isSafeRecordKey(k) && isPlainObject(record)
+    ) as Array<[string, Record<string, any>]>;
+
+    if (normGameKey) {
+        for (const [k, record] of safeEntries) {
+            const normK = normalizePathForPlatform(k, targetPlatform);
+            if (normK && normK === normGameKey) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
+    if (normExePath) {
+        for (const [k, record] of safeEntries) {
+            const rawRecordExe = typeof record.exePath === 'string' ? record.exePath.trim() : '';
+            const normRecordExe = rawRecordExe ? normalizePathForPlatform(rawRecordExe, targetPlatform) : '';
+            if (normRecordExe && normRecordExe === normExePath) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
+    if (normGameKey) {
+        for (const [k, record] of safeEntries) {
+            const rawFolder = typeof record.folderPath === 'string' ? record.folderPath.trim() : '';
+            const normFolder = rawFolder ? normalizePathForPlatform(rawFolder, targetPlatform) : '';
+            if (normFolder && normFolder === normGameKey) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
+    const logicalMatches = safeEntries.filter(
+        ([k, record]) => buildLogicalGameId({ ...record, gameKey: k }) === gameKey
+    );
+    if (logicalMatches.length > 0) {
+        if (normExePath) {
+            const exeMatched = logicalMatches.find(([, record]) => {
+                const rawRecordExe = typeof record.exePath === 'string' ? record.exePath.trim() : '';
+                const normRecordExe = rawRecordExe ? normalizePathForPlatform(rawRecordExe, targetPlatform) : '';
+                return normRecordExe && normRecordExe === normExePath;
+            });
+            if (exeMatched) {
+                return { targetKey: exeMatched[0], record: exeMatched[1] };
+            }
+        }
+        return { targetKey: logicalMatches[0][0], record: logicalMatches[0][1] };
+    }
+
+    return null;
 }
 
 export async function finalizeTrackedSession(
@@ -227,32 +448,115 @@ export async function finalizeTrackedSession(
     gameKey: string,
     durationMs: number,
     endedAt: number,
-    exePath?: string
-): Promise<void> {
-    const { loadDB, saveDB } = context;
+    exePath?: string,
+    sessionId?: string
+): Promise<FinalizeTrackedSessionResult> {
+    if (!isSafeRecordKey(gameKey) || !gameKey.trim()) {
+        return { committed: false, reason: 'game-not-found' };
+    }
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey)
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
-    const games = readStoredGames(db);
-    
-    let { targetKey, targetGroup } = resolveTargetGameKey(games, gameKey);
-    if (!games[gameKey] && targetGroup) {
-        if (exePath) {
-            const matchedInstance = targetGroup.instances.find(
-                (inst: any) => inst.exePath && path.resolve(inst.exePath) === path.resolve(exePath)
-            );
-            if (matchedInstance) {
-                targetKey = matchedInstance.gameKey;
-            }
-        }
-        if (!targetKey) {
-            targetKey = targetGroup.gameKey;
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey)
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const existingCommittedIds: string[] = Array.isArray(db.committedSessionIds)
+        ? db.committedSessionIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+    const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (normalizedSessionId && existingCommittedIds.includes(normalizedSessionId)) {
+        return { committed: false, alreadyCommitted: true };
+    }
+
+    const targetPlatform: PlatformInput | undefined = context.targetPlatform;
+    const normGameKey = normalizePathForPlatform(gameKey, targetPlatform);
+    const normExePath = typeof exePath === 'string' && exePath.trim()
+        ? normalizePathForPlatform(exePath.trim(), targetPlatform)
+        : '';
+
+    let targetBucket: 'games' | 'archivedGames' = 'games';
+    let resolved = resolveSessionTargetInBucket(db.games, gameKey, normGameKey, normExePath, targetPlatform);
+    if (!resolved) {
+        resolved = resolveSessionTargetInBucket(db.archivedGames, gameKey, normGameKey, normExePath, targetPlatform);
+        if (resolved) {
+            targetBucket = 'archivedGames';
         }
     }
-    
-    if (!targetKey || !games[targetKey]) return;
-    games[targetKey].playtime = (games[targetKey].playtime || 0) + Math.max(0, durationMs || 0);
-    games[targetKey].lastPlayed = endedAt || Date.now();
-    db.games = games;
-    await saveDB(db);
+
+    if (!resolved) {
+        return { committed: false, reason: 'game-not-found' };
+    }
+
+    const { targetKey, record: targetRecord } = resolved;
+    const prevPlaytime = targetRecord.playtime;
+    const hadPrevPlaytime = Object.prototype.hasOwnProperty.call(targetRecord, 'playtime');
+    const prevLastPlayed = targetRecord.lastPlayed;
+    const hadPrevLastPlayed = Object.prototype.hasOwnProperty.call(targetRecord, 'lastPlayed');
+    const prevCommittedSessionIds = Array.isArray(db.committedSessionIds) ? [...db.committedSessionIds] : undefined;
+
+    const safeDurationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    const safeEndedAt = typeof endedAt === 'number' && Number.isFinite(endedAt) && endedAt > 0 ? endedAt : Date.now();
+
+    const currentPlaytime = typeof targetRecord.playtime === 'number' && Number.isFinite(targetRecord.playtime)
+        ? targetRecord.playtime
+        : 0;
+    const currentLastPlayed = typeof targetRecord.lastPlayed === 'number' && Number.isFinite(targetRecord.lastPlayed)
+        ? targetRecord.lastPlayed
+        : 0;
+
+    targetRecord.playtime = currentPlaytime + safeDurationMs;
+    targetRecord.lastPlayed = Math.max(currentLastPlayed, safeEndedAt);
+
+    if (normalizedSessionId) {
+        const nextCommittedIds = [...existingCommittedIds, normalizedSessionId];
+        db.committedSessionIds = nextCommittedIds.length > MAX_COMMITTED_SESSION_IDS
+            ? nextCommittedIds.slice(-MAX_COMMITTED_SESSION_IDS)
+            : nextCommittedIds;
+    }
+
+    const persist = persistDbDirectly || saveDB;
+    try {
+        await persist(db);
+    } catch (err: unknown) {
+        if (hadPrevPlaytime) {
+            targetRecord.playtime = prevPlaytime;
+        } else {
+            delete targetRecord.playtime;
+        }
+        if (hadPrevLastPlayed) {
+            targetRecord.lastPlayed = prevLastPlayed;
+        } else {
+            delete targetRecord.lastPlayed;
+        }
+        if (prevCommittedSessionIds !== undefined) {
+            db.committedSessionIds = prevCommittedSessionIds;
+        } else {
+            delete db.committedSessionIds;
+        }
+        console.error('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
+
+    return {
+        committed: true,
+        targetKey,
+        targetBucket
+    };
 }
 
 export async function getGameRecord(context: any, gameKey: string): Promise<Record<string, any> | null> {
@@ -273,13 +577,23 @@ export async function getGameRecord(context: any, gameKey: string): Promise<Reco
 }
 
 export async function setSaveFolderOverride(context: any, gameKey: string, folderPath: string): Promise<any> {
-    const { loadDB, saveDB } = context;
+    if (!isValidGameKey(gameKey)) {
+        return null;
+    }
+
+    assertNotDegraded(context, 'SET_SAVE_FOLDER_OVERRIDE', gameKey);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
+
+    assertNotDegraded(context, 'SET_SAVE_FOLDER_OVERRIDE', gameKey);
+
     const games = readStoredGames(db);
-    
+
     let targetKey = gameKey;
     if (!Object.prototype.hasOwnProperty.call(games, gameKey)) {
         for (const [internalKey, record] of Object.entries(games)) {
+            if (!isSafeRecordKey(internalKey)) continue;
             const logicalId = buildLogicalGameId({ ...record, gameKey: internalKey });
             if (logicalId === gameKey) {
                 targetKey = internalKey;
@@ -288,14 +602,35 @@ export async function setSaveFolderOverride(context: any, gameKey: string, folde
         }
     }
 
-    if (!Object.prototype.hasOwnProperty.call(games, targetKey)) return null;
-    games[targetKey].saveFolderOverride = folderPath || undefined;
-    db.games = games;
-    await saveDB(db);
-    return { ok: true, saveFolderOverride: games[targetKey].saveFolderOverride || null };
-}
+    if (!isSafeRecordKey(targetKey) || !Object.prototype.hasOwnProperty.call(games, targetKey) || !games[targetKey]) {
+        return null;
+    }
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const record = games[targetKey];
+    const prevOverride = record.saveFolderOverride;
+    const hadPrevOverride = Object.prototype.hasOwnProperty.call(record, 'saveFolderOverride');
+
+    record.saveFolderOverride = folderPath || undefined;
+    db.games = games;
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+        return { ok: true, saveFolderOverride: record.saveFolderOverride || null };
+    } catch (err) {
+        if (hadPrevOverride) {
+            record.saveFolderOverride = prevOverride;
+        } else {
+            delete record.saveFolderOverride;
+        }
+        console.error('[LIBRARY_STATE][SET_SAVE_FOLDER_OVERRIDE] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            ...(folderPath ? { folderPath: sanitizeUserPaths(folderPath) } : {}),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
+}
 
 export async function getGameEs3Password(context: any, gameKey: string): Promise<string | null> {
     if (typeof gameKey !== 'string' || !gameKey.trim() || DANGEROUS_KEYS.has(gameKey)) {

@@ -8,6 +8,7 @@ import {
     writeSessionJournal,
     removeSessionJournal,
     aggregateActiveGameState,
+    resolveSafeSessionId,
     delay,
     SessionJournal,
     ActiveGameState
@@ -17,6 +18,8 @@ import {
     spawnHelper,
     injectRunInBackgroundDll
 } from './playtime-session-manager/injector';
+import { createSerializedQueue } from './core/shared-io';
+import { sanitizeUserPaths, extractSanitizedCauseChain } from '../shared/path-sanitizer';
 import { ResolvedLaunchParameters } from './game-runner/types';
 
 const SESSION_REFRESH_INTERVAL_MS = 5000;
@@ -27,6 +30,10 @@ export interface PlaytimeSessionManagerOptions {
     BrowserWindow: any;
     libraryState: any;
     refreshIntervalMs?: number;
+    fs?: Pick<typeof fs, 'mkdir' | 'readdir' | 'rename'>;
+    retryDelayMs?: number;
+    spawnHelper?: typeof spawnHelper;
+    writeSessionJournal?: typeof writeSessionJournal;
 }
 
 export interface PlaytimeSessionManager {
@@ -44,34 +51,43 @@ export interface PlaytimeSessionManager {
 }
 
 function log(message: string): void {
-    console.log(`[PLAYTIME][SESSIONS] ${message}`);
+    console.log(`[PLAYTIME][SESSIONS] ${sanitizeUserPaths(message)}`);
 }
 
 export function createPlaytimeSessionManager({
     app,
     BrowserWindow,
     libraryState,
-    refreshIntervalMs = SESSION_REFRESH_INTERVAL_MS
+    refreshIntervalMs = SESSION_REFRESH_INTERVAL_MS,
+    fs: fsOverride,
+    retryDelayMs,
+    spawnHelper: spawnHelperOverride,
+    writeSessionJournal: writeSessionJournalOverride
 }: PlaytimeSessionManagerOptions): PlaytimeSessionManager {
     const dbFilePath = libraryState.getDbFilePath();
     const sessionsDir = path.join(app.getPath('userData'), 'playtime-sessions');
     const helperLogPath = path.join(app.getPath('userData'), 'playtime-helper.log');
+    const fsImpl = fsOverride || fs;
+    const retryDelayMsImpl = typeof retryDelayMs === 'number' && retryDelayMs >= 0 ? retryDelayMs : 40;
+    const spawnHelperImpl = spawnHelperOverride || spawnHelper;
+    const writeSessionJournalImpl = writeSessionJournalOverride || writeSessionJournal;
+    const sessionQueue = createSerializedQueue();
     let refreshTimer: NodeJS.Timeout | null = null;
     let currentJournals: SessionJournal[] = [];
     let currentGameState = new Map<string, ActiveGameState>();
     const pendingAttachRetries = new Map<string, number>();
 
     async function ensureSessionInfrastructure(): Promise<void> {
-        await fs.mkdir(sessionsDir, { recursive: true });
+        await fsImpl.mkdir(sessionsDir, { recursive: true });
     }
 
     function getSessionJournalPath(sessionId: string): string {
-        return path.join(sessionsDir, `${sessionId}.json`);
+        return path.join(sessionsDir, `${resolveSafeSessionId(sessionId)}.json`);
     }
 
     async function listSessionJournalPaths(): Promise<string[]> {
         await ensureSessionInfrastructure();
-        const entries = await fs.readdir(sessionsDir, { withFileTypes: true });
+        const entries = await fsImpl.readdir(sessionsDir, { withFileTypes: true });
         return entries
             .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.json'))
             .map((entry) => path.join(sessionsDir, entry.name));
@@ -84,17 +100,77 @@ export function createPlaytimeSessionManager({
             try {
                 journals.push(await readSessionJournal(filePath));
             } catch (error) {
-                console.error(`[PLAYTIME][SESSIONS] Failed to read session journal ${filePath}:`, error);
+                console.error(`[PLAYTIME][SESSIONS] Failed to read session journal ${sanitizeUserPaths(filePath)}:`, {
+                    errorChain: extractSanitizedCauseChain(error)
+                });
             }
         }
         return journals;
     }
 
-    async function finalizeStaleJournal(journal: SessionJournal, reason = 'stale-session-finalized'): Promise<void> {
-        const endedAt = journal.lastHeartbeatAt || journal.startedAt || Date.now();
-        log(`finalizing stale session gameKey=${journal.gameKey} sessionId=${journal.sessionId} accruedMs=${journal.accruedMs} endedAt=${endedAt} reason=${reason}`);
-        await libraryState.finalizeTrackedSession(journal.gameKey, journal.accruedMs, endedAt, journal.exePath);
-        await removeSessionJournal(journal.filePath);
+    async function retryRename(src: string, dest: string, maxRetries = 3): Promise<void> {
+        for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+            try {
+                await fsImpl.rename(src, dest);
+                return;
+            } catch (err: any) {
+                const isRetryable = err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES');
+                if (!isRetryable || attempt === maxRetries) {
+                    throw err;
+                }
+                await delay(retryDelayMsImpl);
+            }
+        }
+    }
+
+    async function commitJournalToLibrary(journal: SessionJournal, reason: string): Promise<{ changed: boolean }> {
+        const endedAt = journal.endedAt || journal.lastHeartbeatAt || journal.startedAt || Date.now();
+        log(`committing session gameKey=${journal.gameKey} sessionId=${journal.sessionId} accruedMs=${journal.accruedMs} endedAt=${endedAt} reason=${reason}`);
+        try {
+            const result = await libraryState.finalizeTrackedSession(
+                journal.gameKey,
+                journal.accruedMs,
+                endedAt,
+                journal.exePath,
+                journal.sessionId
+            );
+            if (result?.committed === true || result?.alreadyCommitted === true) {
+                await removeSessionJournal(journal.filePath);
+                pendingAttachRetries.delete(journal.sessionId);
+                return { changed: true };
+            }
+            if (result?.committed === false && result?.reason === 'game-not-found') {
+                try {
+                    const unmatchedDir = path.resolve(sessionsDir, 'unmatched');
+                    const safeSessionId = resolveSafeSessionId(journal.sessionId, journal.filePath);
+                    const destPath = path.resolve(unmatchedDir, `${safeSessionId}.json`);
+                    if (!destPath.startsWith(unmatchedDir + path.sep)) {
+                        throw new Error(`Unsafe unmatched journal destination path for sessionId: ${safeSessionId}`);
+                    }
+                    await fsImpl.mkdir(unmatchedDir, { recursive: true });
+                    await retryRename(journal.filePath, destPath);
+                    pendingAttachRetries.delete(journal.sessionId);
+                    return { changed: true };
+                } catch (quarantineErr) {
+                    console.error('[PLAYTIME][SESSIONS] Failed to quarantine unmatched session journal:', {
+                        sessionId: journal.sessionId,
+                        gameKey: sanitizeUserPaths(journal.gameKey),
+                        reason,
+                        errorChain: extractSanitizedCauseChain(quarantineErr)
+                    });
+                    return { changed: false };
+                }
+            }
+            return { changed: false };
+        } catch (error) {
+            console.error('[PLAYTIME][SESSIONS] Failed to commit session journal:', {
+                sessionId: journal.sessionId,
+                gameKey: sanitizeUserPaths(journal.gameKey),
+                reason,
+                errorChain: extractSanitizedCauseChain(error)
+            });
+            return { changed: false };
+        }
     }
 
     function shouldRetryAttach(sessionId: string): boolean {
@@ -108,17 +184,22 @@ export function createPlaytimeSessionManager({
     }
 
     async function recoverJournal(journal: SessionJournal): Promise<{ changed: boolean }> {
+        if (journal.status === 'pending_commit') {
+            return commitJournalToLibrary(journal, 'pending-commit-finalized');
+        }
+
         if (journal.status === 'completed') {
             await removeSessionJournal(journal.filePath);
+            pendingAttachRetries.delete(journal.sessionId);
             return { changed: true };
         }
 
         if (journal.status === 'failed') {
             if ((journal.accruedMs || 0) > 0) {
-                await finalizeStaleJournal(journal, journal.failureReason || 'failed-session-finalized');
-            } else {
-                await removeSessionJournal(journal.filePath);
+                return commitJournalToLibrary(journal, journal.failureReason || 'failed-session-finalized');
             }
+            await removeSessionJournal(journal.filePath);
+            pendingAttachRetries.delete(journal.sessionId);
             return { changed: true };
         }
 
@@ -131,15 +212,18 @@ export function createPlaytimeSessionManager({
         if (!helperAlive && rootAlive) {
             if (shouldRetryAttach(journal.sessionId)) {
                 log(`helper missing for sessionId=${journal.sessionId}; spawning attach helper for rootPid=${journal.rootPid}`);
-                spawnHelper({ app, dbFilePath, helperLogPath, log }, 'attach', journal.filePath);
+                spawnHelperImpl({ app, dbFilePath, helperLogPath, log }, 'attach', journal.filePath);
                 return { changed: true };
             }
             return { changed: false };
         }
 
         if (!helperAlive && !rootAlive) {
-            await finalizeStaleJournal(journal, 'helper-and-root-missing');
-            return { changed: true };
+            if (journal.status === 'launching' && journal.helperPid === 0 && isActiveJournal(journal)) {
+                return { changed: false };
+            }
+            const result = await commitJournalToLibrary(journal, 'helper-and-root-missing');
+            return { changed: result.changed };
         }
 
         return { changed: false };
@@ -175,27 +259,29 @@ export function createPlaytimeSessionManager({
     }
 
     async function refreshSessions({ recover = false, emit = true } = {}): Promise<SessionJournal[]> {
-        await ensureSessionInfrastructure();
-        let journals = await loadAllSessionJournals();
+        return sessionQueue(async () => {
+            await ensureSessionInfrastructure();
+            let journals = await loadAllSessionJournals();
 
-        if (recover) {
-            let changed = false;
-            for (const journal of journals) {
-                const result = await recoverJournal(journal);
-                changed = changed || !!result.changed;
+            if (recover) {
+                let changed = false;
+                for (const journal of journals) {
+                    const result = await recoverJournal(journal);
+                    changed = changed || !!result.changed;
+                }
+                if (changed) {
+                    journals = await loadAllSessionJournals();
+                }
             }
-            if (changed) {
-                journals = await loadAllSessionJournals();
-            }
-        }
 
-        const nextGameState = aggregateActiveGameState(journals);
-        if (emit) {
-            emitSessionEvents(nextGameState);
-        }
-        currentJournals = journals;
-        currentGameState = nextGameState;
-        return journals;
+            const nextGameState = aggregateActiveGameState(journals);
+            if (emit) {
+                emitSessionEvents(nextGameState);
+            }
+            currentJournals = journals;
+            currentGameState = nextGameState;
+            return journals;
+        });
     }
 
     async function initialize(): Promise<void> {
@@ -203,7 +289,9 @@ export function createPlaytimeSessionManager({
         if (!refreshTimer) {
             refreshTimer = setInterval(() => {
                 refreshSessions({ recover: true, emit: true }).catch((error) => {
-                    console.error('[PLAYTIME][SESSIONS] periodic refresh failed:', error);
+                    console.error('[PLAYTIME][SESSIONS] periodic refresh failed:', {
+                        errorChain: extractSanitizedCauseChain(error)
+                    });
                 });
             }, refreshIntervalMs);
             if (typeof refreshTimer.unref === 'function') {
@@ -246,30 +334,35 @@ export function createPlaytimeSessionManager({
             targetPlatform: launchParams?.targetPlatform
         };
 
-        await ensureSessionInfrastructure();
-        await writeSessionJournal(journalPath, initialJournal);
-        try {
-            const helperPid = spawnHelper({ app, dbFilePath, helperLogPath, log }, 'launch', journalPath);
-            if (helperPid > 0) {
-                await writeSessionJournal(journalPath, {
-                    ...initialJournal,
-                    helperPid
-                });
-                
-                if (runInBackground) {
-                    injectRunInBackgroundDll({ app, log, readSessionJournal, delay }, journalPath).catch(err => {
-                        console.error('[PLAYTIME][SESSIONS] Failed to inject background DLL:', err);
+        await sessionQueue(async () => {
+            await ensureSessionInfrastructure();
+            await writeSessionJournalImpl(journalPath, initialJournal);
+            try {
+                const helperPid = spawnHelperImpl({ app, dbFilePath, helperLogPath, log }, 'launch', journalPath);
+                if (helperPid > 0) {
+                    await writeSessionJournalImpl(journalPath, {
+                        ...initialJournal,
+                        helperPid
                     });
+
+                    if (runInBackground) {
+                        injectRunInBackgroundDll({ app, log, readSessionJournal, delay }, journalPath).catch(err => {
+                            console.error('[PLAYTIME][SESSIONS] Failed to inject background DLL:', {
+                                sessionId,
+                                errorChain: extractSanitizedCauseChain(err)
+                            });
+                        });
+                    }
                 }
+            } catch (error: any) {
+                await writeSessionJournalImpl(journalPath, {
+                    ...initialJournal,
+                    status: 'failed',
+                    failureReason: String(error?.message || error || 'failed-to-spawn-helper')
+                });
+                throw error;
             }
-        } catch (error: any) {
-            await writeSessionJournal(journalPath, {
-                ...initialJournal,
-                status: 'failed',
-                failureReason: String(error?.message || error || 'failed-to-spawn-helper')
-            });
-            throw error;
-        }
+        });
 
         await refreshSessions({ recover: false, emit: true });
         return sessionId;

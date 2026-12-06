@@ -3,17 +3,21 @@ import {
     getLeafFolderName, 
     isDescendantPath, 
     buildGameKey, 
-    normalizeRelativeGameKey 
+    normalizeRelativeGameKey,
+    isPlainObject,
+    isSafeRecordKey
 } from './scanner';
+import type { ArchivedGameRecord } from './migrations';
 
 export function normalizeComparableText(value: any): string {
     return String(value || '')
+        .normalize('NFC')
         .toLowerCase()
         .replace(/\[[^\]]*\]/g, ' ')
         .replace(/\b(rj\d{6,8}|\d{6,8})\b/gi, ' ')
         .replace(/\bv?\d+(?:\.\d+)+(?:\s*[a-z]+)?\b/gi, ' ')
         .replace(/[_-]+/g, ' ')
-        .replace(/[^a-z0-9]+/g, ' ')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
         .trim()
         .replace(/\s+/g, ' ');
 }
@@ -34,7 +38,9 @@ export function buildContinuitySignature(record: any): string | null {
 
     const normalizedFolderName = normalizeComparableText(record.folderName || getLeafFolderName(record.folderPath));
     const normalizedExeStem = normalizeComparableText(getExecutableStem(record.exePath));
-    if (!normalizedFolderName || normalizedFolderName.length < 4 || !normalizedExeStem || normalizedExeStem.length < 3) {
+    const minFolderLength = /\P{ASCII}/u.test(normalizedFolderName) ? 2 : 4;
+    const minExeLength = /\P{ASCII}/u.test(normalizedExeStem) ? 2 : 3;
+    if (!normalizedFolderName || normalizedFolderName.length < minFolderLength || !normalizedExeStem || normalizedExeStem.length < minExeLength) {
         return null;
     }
 
@@ -113,6 +119,75 @@ export function buildMoveMigrationMap({ candidates, libraryPath, storedGames, ta
     }
 
     return migrationMap;
+}
+
+export interface ArchiveRestoreOptions {
+    candidates: any[];
+    archivedGames: Record<string, ArchivedGameRecord> | undefined | null;
+    targetPlatform?: NodeJS.Platform;
+}
+
+export function buildArchiveRestoreMap({
+    candidates,
+    archivedGames,
+    targetPlatform = process.platform
+}: ArchiveRestoreOptions): Map<string, { archiveKey: string; record: ArchivedGameRecord }> {
+    if (!isPlainObject(archivedGames) || !Array.isArray(candidates) || candidates.length === 0) {
+        return new Map();
+    }
+
+    const archivedByFolderPath = new Map<string, { archiveKey: string; record: ArchivedGameRecord }>();
+    const archivedBySignature = new Map<string, Array<{ archiveKey: string; record: ArchivedGameRecord }>>();
+
+    for (const [archiveKey, record] of Object.entries(archivedGames as Record<string, ArchivedGameRecord>)) {
+        if (!isSafeRecordKey(archiveKey) || !isPlainObject(record)) continue;
+        const entry = { archiveKey, record };
+        if (typeof record.folderPath === 'string' && record.folderPath.trim()) {
+            archivedByFolderPath.set(normalizePathForComparison(record.folderPath, targetPlatform), entry);
+        }
+        const signature = buildContinuitySignature({ gameKey: archiveKey, ...record });
+        if (signature) {
+            const group = archivedBySignature.get(signature) || [];
+            group.push(entry);
+            archivedBySignature.set(signature, group);
+        }
+    }
+
+    const restoreMap = new Map<string, { archiveKey: string; record: ArchivedGameRecord }>();
+    const matchedArchiveKeys = new Set<string>();
+    const unmatchedCandidatesBySignature = new Map<string, Array<{ normFolder: string; candidate: any }>>();
+
+    for (const candidate of candidates) {
+        if (!candidate || typeof candidate.folderPath !== 'string') continue;
+        const normFolder = normalizePathForComparison(candidate.folderPath, targetPlatform);
+        const exactFolderMatch = archivedByFolderPath.get(normFolder);
+        if (exactFolderMatch) {
+            restoreMap.set(normFolder, exactFolderMatch);
+            matchedArchiveKeys.add(exactFolderMatch.archiveKey);
+            continue;
+        }
+
+        const signature = buildContinuitySignature({
+            exePath: candidate.exePath,
+            folderName: getLeafFolderName(candidate.folderPath),
+            folderPath: candidate.folderPath
+        });
+        if (!signature) continue;
+        const group = unmatchedCandidatesBySignature.get(signature) || [];
+        group.push({ normFolder, candidate });
+        unmatchedCandidatesBySignature.set(signature, group);
+    }
+
+    for (const [signature, candidateGroup] of unmatchedCandidatesBySignature.entries()) {
+        if (candidateGroup.length !== 1) continue;
+        const archiveGroup = (archivedBySignature.get(signature) || []).filter(
+            (item) => !matchedArchiveKeys.has(item.archiveKey)
+        );
+        if (archiveGroup.length !== 1) continue;
+        restoreMap.set(candidateGroup[0].normFolder, archiveGroup[0]);
+    }
+
+    return restoreMap;
 }
 
 export function normalizeGameRecord(gameKey: string, record: any): any {

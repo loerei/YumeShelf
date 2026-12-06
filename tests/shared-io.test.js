@@ -6,6 +6,9 @@ const path = require('path');
 
 const {
     writeAtomicJson,
+    writeAtomicJsonWithBackup,
+    quarantineCorruptFile,
+    readJsonWithBackupRecovery,
     readJsonWithRetry,
     createSerializedQueue
 } = require('../dist/main/core/shared-io');
@@ -181,4 +184,276 @@ test('createSerializedQueue executes tasks in strict FIFO order and isolates err
     assert.equal(r3, 3);
 
     assert.deepEqual(executionOrder, ['task1', 'task2-error', 'task3']);
+});
+
+test('writeAtomicJson calls handle.sync() and handle.close() before rename', async () => {
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'fsync-order.json');
+    const order = [];
+
+    const mockFs = {
+        async mkdir(p, opts) {
+            await fs.mkdir(p, opts);
+        },
+        async writeFile() {
+            throw new Error('Should use open() handle instead of writeFile()');
+        },
+        async open(p, flags) {
+            order.push(`open:${flags}`);
+            const realHandle = await fs.open(p, flags);
+            return {
+                async writeFile(data, encoding) {
+                    order.push('handle.writeFile');
+                    await realHandle.writeFile(data, encoding);
+                },
+                async sync() {
+                    order.push('handle.sync');
+                    await realHandle.sync();
+                },
+                async close() {
+                    order.push('handle.close');
+                    await realHandle.close();
+                }
+            };
+        },
+        async rename(oldP, newP) {
+            order.push('rename');
+            await fs.rename(oldP, newP);
+        },
+        async unlink(p) {
+            order.push('unlink');
+            await fs.unlink(p);
+        }
+    };
+
+    await writeAtomicJson(targetFile, { synced: true }, { fs: mockFs });
+
+    assert.deepEqual(order, [
+        'open:w',
+        'handle.writeFile',
+        'handle.sync',
+        'handle.close',
+        'rename'
+    ]);
+    assert.deepEqual(JSON.parse(await fs.readFile(targetFile, 'utf8')), { synced: true });
+});
+
+test('writeAtomicJson closes handle and unlinks tmpPath when sync() throws', async () => {
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'sync-fail.json');
+    const events = [];
+    let createdTmpPath = null;
+
+    const mockFs = {
+        async mkdir(p, opts) {
+            await fs.mkdir(p, opts);
+        },
+        async writeFile() {},
+        async open(p, flags) {
+            createdTmpPath = p;
+            events.push('open');
+            const realHandle = await fs.open(p, flags);
+            return {
+                async writeFile(data, encoding) {
+                    events.push('handle.writeFile');
+                    await realHandle.writeFile(data, encoding);
+                },
+                async sync() {
+                    events.push('handle.sync-throw');
+                    const err = new Error('disk full during sync');
+                    err.code = 'ENOSPC';
+                    throw err;
+                },
+                async close() {
+                    events.push('handle.close');
+                    await realHandle.close();
+                }
+            };
+        },
+        async rename() {
+            events.push('rename');
+        },
+        async unlink(p) {
+            events.push('unlink');
+            await fs.unlink(p);
+        }
+    };
+
+    await assert.rejects(
+        () => writeAtomicJson(targetFile, { a: 1 }, { fs: mockFs }),
+        /disk full during sync/
+    );
+
+    assert.deepEqual(events, [
+        'open',
+        'handle.writeFile',
+        'handle.sync-throw',
+        'handle.close',
+        'unlink'
+    ]);
+    assert.ok(createdTmpPath);
+    await assert.rejects(() => fs.stat(createdTmpPath), { code: 'ENOENT' });
+});
+
+test('writeAtomicJsonWithBackup maintains .bak and logs sanitized warning without failing primary write on backup failure', async (t) => {
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'state.json');
+
+    await writeAtomicJsonWithBackup(targetFile, { v: 1 });
+    assert.deepEqual(JSON.parse(await fs.readFile(targetFile, 'utf8')), { v: 1 });
+    assert.deepEqual(JSON.parse(await fs.readFile(`${targetFile}.bak`, 'utf8')), { v: 1 });
+
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => {
+        warnings.push(args);
+    });
+
+    const userPathTarget = 'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\state.json';
+    const mockFs = {
+        async mkdir() {},
+        async writeFile() {},
+        async unlink() {},
+        async rename(_oldP, newP) {
+            if (newP.endsWith('.bak')) {
+                const err = new Error('Backup disk error at C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\state.json.bak');
+                err.code = 'EIO';
+                throw err;
+            }
+        }
+    };
+
+    await writeAtomicJsonWithBackup(userPathTarget, { v: 2 }, { fs: mockFs, retryCount: 0 });
+
+    const backupWarn = warnings.find(w => w[0] === '[SHARED_IO][BACKUP_WRITE_FAIL] Failed to update rolling .bak snapshot:');
+    assert.ok(backupWarn, 'Expected [SHARED_IO][BACKUP_WRITE_FAIL] warning');
+    assert.equal(backupWarn[1].filePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\state.json');
+    assert.ok(Array.isArray(backupWarn[1].errorChain) && backupWarn[1].errorChain.length > 0);
+    assert.equal(backupWarn[1].errorChain[0].message.includes('alice'), false);
+});
+
+test('quarantineCorruptFile renames corrupt file and logs sanitized warning without throwing on failure', async (t) => {
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'corrupt.json');
+    await fs.writeFile(targetFile, '{bad');
+
+    const quarantinedPath = await quarantineCorruptFile(targetFile);
+    assert.ok(quarantinedPath && quarantinedPath.startsWith(`${targetFile}.corrupt.`));
+    assert.equal(await fs.readFile(quarantinedPath, 'utf8'), '{bad');
+    await assert.rejects(() => fs.stat(targetFile), { code: 'ENOENT' });
+
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => {
+        warnings.push(args);
+    });
+
+    const userPathTarget = 'C:\\Users\\bob\\Documents\\corrupt.json';
+    const failFs = {
+        async writeFile() {},
+        async rename() {
+            const err = new Error('Permission denied on C:\\Users\\bob\\Documents\\corrupt.json');
+            err.code = 'EPERM';
+            throw err;
+        }
+    };
+
+    const res = await quarantineCorruptFile(userPathTarget, { fs: failFs });
+    assert.equal(res, null);
+
+    const qWarn = warnings.find(w => w[0] === '[SHARED_IO][QUARANTINE_FAIL] Failed to quarantine corrupt file:');
+    assert.ok(qWarn, 'Expected [SHARED_IO][QUARANTINE_FAIL] warning');
+    assert.equal(qWarn[1].filePath, '<USER_DIR>\\Documents\\corrupt.json');
+    assert.ok(Array.isArray(qWarn[1].errorChain) && qWarn[1].errorChain.length > 0);
+    assert.equal(qWarn[1].errorChain[0].message.includes('bob'), false);
+});
+
+test('readJsonWithBackupRecovery handles cold-start, ENOENT with .bak, corrupt .bak, and corrupt primary quarantine', async () => {
+    const isPlainObject = (raw) => raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'db.json');
+
+    // 1. Both primary and .bak missing -> cold-start
+    const coldRes = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: false,
+        validate: isPlainObject
+    });
+    assert.deepEqual(coldRes, { status: 'cold-start' });
+
+    // 2. Primary missing (ENOENT) with hasLoadedBefore: false, but .bak exists -> restored
+    await fs.writeFile(`${targetFile}.bak`, JSON.stringify({ ok: 1 }));
+    const restoredOnColdEnoent = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: false,
+        validate: isPlainObject
+    });
+    assert.equal(restoredOnColdEnoent.status, 'restored');
+    assert.deepEqual(restoredOnColdEnoent.data, { ok: 1 });
+    assert.deepEqual(JSON.parse(await fs.readFile(targetFile, 'utf8')), { ok: 1 });
+
+    // 3. Primary missing (ENOENT) with hasLoadedBefore: false, .bak corrupt -> degraded
+    await fs.unlink(targetFile);
+    await fs.writeFile(`${targetFile}.bak`, '{corrupt-bak');
+    const degradedColdCorruptBak = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: false,
+        validate: isPlainObject,
+        retryCount: 0
+    });
+    assert.equal(degradedColdCorruptBak.status, 'degraded');
+
+    // 4. Primary 0-byte, truncated JSON, and non-object ([]) quarantined and restored from .bak
+    await fs.writeFile(`${targetFile}.bak`, JSON.stringify({ restoredFromBak: true }));
+    for (const corruptContent of ['', '{"truncated":', '[]', 'null']) {
+        await fs.writeFile(targetFile, corruptContent);
+        const res = await readJsonWithBackupRecovery(targetFile, {
+            hasLoadedBefore: true,
+            validate: isPlainObject,
+            retryCount: 0
+        });
+        assert.equal(res.status, 'restored');
+        assert.deepEqual(res.data, { restoredFromBak: true });
+    }
+    const entries = await fs.readdir(tmpDir);
+    const corruptFiles = entries.filter(name => name.startsWith('db.json.corrupt.'));
+    assert.equal(corruptFiles.length, 4);
+});
+
+test('readJsonWithBackupRecovery cleans up .tmp and returns degraded when writing recovered .bak back to primary fails', async () => {
+    const tmpDir = await makeTempDir();
+    const targetFile = path.join(tmpDir, 'restore-fail.json');
+    await fs.writeFile(targetFile, '{bad');
+    await fs.writeFile(`${targetFile}.bak`, JSON.stringify({ good: true }));
+
+    let createdTmpPath = null;
+    const mockFs = {
+        stat: (p) => fs.stat(p),
+        readFile: (p, opts) => fs.readFile(p, opts),
+        mkdir: (p, opts) => fs.mkdir(p, opts),
+        unlink: (p) => fs.unlink(p),
+        async writeFile(p, d) {
+            if (p.includes('.tmp.')) {
+                createdTmpPath = p;
+            }
+            await fs.writeFile(p, d);
+        },
+        async rename(oldP, newP) {
+            if (newP === targetFile && oldP.includes('.tmp.')) {
+                const err = new Error('No space left on device');
+                err.code = 'ENOSPC';
+                throw err;
+            }
+            await fs.rename(oldP, newP);
+        }
+    };
+
+    const res = await readJsonWithBackupRecovery(targetFile, {
+        fs: mockFs,
+        retryCount: 0,
+        validate: (raw) => raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    });
+
+    assert.equal(res.status, 'degraded');
+    assert.equal(res.reason, 'read-error');
+    assert.ok(res.error);
+    assert.ok(res.backupError);
+    assert.equal(res.backupError.code, 'ENOSPC');
+    assert.ok(createdTmpPath);
+    await assert.rejects(() => fs.stat(createdTmpPath), { code: 'ENOENT' });
 });

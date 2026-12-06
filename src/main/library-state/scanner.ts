@@ -70,6 +70,12 @@ export interface LibraryConfig {
     folderAliases?: Record<string, string>;
 }
 
+export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isSafeRecordKey(key: unknown): key is string {
+    return typeof key === 'string' && key.length > 0 && !DANGEROUS_KEYS.has(key);
+}
+
 export function isPlainObject(value: any): boolean {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -489,29 +495,40 @@ export interface CandidateGame {
     platform: PlatformType;
 }
 
-export async function collectGameCandidates(
+export interface DetailedScanResult {
+    candidates: CandidateGame[];
+    hadRootError: boolean;
+    unreadableDirs: string[];
+}
+
+export async function collectGameCandidatesDetailed(
     fs: any,
     libraryPath: string,
     currentPath: string,
     depth: number,
     maxDepth: number,
     targetPlatform: NodeJS.Platform = process.platform
-): Promise<CandidateGame[]> {
+): Promise<DetailedScanResult> {
     if (currentPath.length > 4 && currentPath.toLowerCase().endsWith('.app')) {
-        return [];
+        return { candidates: [], hadRootError: false, unreadableDirs: [] };
     }
+
+    const isRoot = depth === 0 || normalizePathForComparison(currentPath, targetPlatform) === normalizePathForComparison(libraryPath, targetPlatform);
 
     let entries: any[];
     try {
         entries = await fs.readdir(currentPath, { withFileTypes: true });
     } catch {
-        return [];
+        return {
+            candidates: [],
+            hadRootError: isRoot,
+            unreadableDirs: [currentPath]
+        };
     }
-
-    const isRoot = depth === 0 || normalizePathForComparison(currentPath, targetPlatform) === normalizePathForComparison(libraryPath, targetPlatform);
 
     // 1. Recurse into child directories first up to maxDepth
     let nestedCandidates: CandidateGame[] = [];
+    let nestedUnreadableDirs: string[] = [];
     if (depth < maxDepth) {
         const childDirectories = entries.filter((entry) => typeof entry.isDirectory === 'function' ? entry.isDirectory() : !!entry.isDirectory);
         const appBundles: any[] = [];
@@ -559,10 +576,11 @@ export async function collectGameCandidates(
             }
         }
 
-        const nestedGroups = await Promise.all(
-            normalDirs.map((entry) => collectGameCandidates(fs, libraryPath, path.join(currentPath, entry.name), depth + 1, maxDepth, targetPlatform))
+        const nestedResults = await Promise.all(
+            normalDirs.map((entry) => collectGameCandidatesDetailed(fs, libraryPath, path.join(currentPath, entry.name), depth + 1, maxDepth, targetPlatform))
         );
-        nestedCandidates = [...nestedGroups.flat(), ...bundleCandidates];
+        nestedCandidates = [...nestedResults.flatMap(r => r.candidates), ...bundleCandidates];
+        nestedUnreadableDirs = nestedResults.flatMap(r => r.unreadableDirs);
     }
 
     // 2. Check direct executables in the current directory (filtering out .app bundles to avoid duplicate I/O)
@@ -606,7 +624,7 @@ export async function collectGameCandidates(
     // -> Current directory is a Container / Category folder!
     // -> Return all child games (ignoring any loose parent installer/tool).
     if (nestedCandidates.length >= 2) {
-        return nestedCandidates;
+        return { candidates: nestedCandidates, hadRootError: false, unreadableDirs: nestedUnreadableDirs };
     }
 
     // Case B: Exactly 1 child candidate (N = 1)
@@ -617,28 +635,43 @@ export async function collectGameCandidates(
         if (directCandidate) {
             const isNativeMacPreserved = targetPlatform === 'darwin' && nestedCandidates[0].platform === 'macos' && directCandidate.platform !== 'macos';
             if (!isNativeMacPreserved) {
-                return [directCandidate];
+                return { candidates: [directCandidate], hadRootError: false, unreadableDirs: nestedUnreadableDirs };
             }
-            return nestedCandidates;
+            return { candidates: nestedCandidates, hadRootError: false, unreadableDirs: nestedUnreadableDirs };
         }
         // If current directory has NO executable, promote wrapper (e.g. Game/bin -> Game)
         if (!isRoot && shouldPromoteWrapperDirectory(currentPath, nestedCandidates[0].folderPath, libraryPath, targetPlatform)) {
-            return [{
-                folderPath: currentPath,
-                exePath: nestedCandidates[0].exePath,
-                platform: nestedCandidates[0].platform
-            }];
+            return {
+                candidates: [{
+                    folderPath: currentPath,
+                    exePath: nestedCandidates[0].exePath,
+                    platform: nestedCandidates[0].platform
+                }],
+                hadRootError: false,
+                unreadableDirs: nestedUnreadableDirs
+            };
         }
-        return nestedCandidates;
+        return { candidates: nestedCandidates, hadRootError: false, unreadableDirs: nestedUnreadableDirs };
     }
 
     // Case C: No child games (N = 0)
     // -> If current directory has an executable, it is a leaf game!
     if (directCandidate) {
-        return [directCandidate];
+        return { candidates: [directCandidate], hadRootError: false, unreadableDirs: nestedUnreadableDirs };
     }
 
-    return [];
+    return { candidates: [], hadRootError: false, unreadableDirs: nestedUnreadableDirs };
+}
+
+export async function collectGameCandidates(
+    fs: any,
+    libraryPath: string,
+    currentPath: string,
+    depth: number,
+    maxDepth: number,
+    targetPlatform: NodeJS.Platform = process.platform
+): Promise<CandidateGame[]> {
+    return (await collectGameCandidatesDetailed(fs, libraryPath, currentPath, depth, maxDepth, targetPlatform)).candidates;
 }
 
 export function dedupeCandidates(candidates: CandidateGame[], targetPlatform: NodeJS.Platform = process.platform): CandidateGame[] {

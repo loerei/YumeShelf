@@ -337,7 +337,9 @@ describe('LibraryState Actions - toggleFavorite', () => {
                 expect.objectContaining({
                     gameKey: 'inst-1',
                     targetFavorite: true,
-                    error: persistError
+                    errorChain: expect.arrayContaining([
+                        expect.objectContaining({ message: 'Disk write failed' })
+                    ])
                 })
             );
 
@@ -383,6 +385,42 @@ describe('LibraryState Actions - toggleFavorite', () => {
             const res = await state.toggleFavorite('game-1', true);
             expect(res).toBe(true);
             expect(mockDb.games['game-1'].favorite).toBe(true);
+        });
+    });
+
+    describe('Path Sanitization in Logs', () => {
+        it('sanitizes user-directory paths in gameKey for degraded warn and persist error logs', async () => {
+            const userGameKey = 'C:\\Users\\Alice\\Games\\RJ123456\\Game.exe';
+            mockDb.games = {
+                [userGameKey]: {
+                    gameKey: userGameKey,
+                    folderPath: 'C:\\Users\\Alice\\Games\\RJ123456',
+                    folderName: 'RJ123456',
+                    exePath: userGameKey,
+                    favorite: false
+                }
+            };
+
+            mockContext.isDegraded.mockReturnValueOnce(true);
+            await expect(toggleFavorite(mockContext, userGameKey, true)).rejects.toThrow('Database is in degraded state');
+            expect(warnSpy).toHaveBeenCalledWith(
+                '[LIBRARY_STATE][TOGGLE_FAVORITE] Operation aborted: database is in DEGRADED state',
+                { gameKey: '<USER_DIR>\\Games\\RJ123456\\Game.exe' }
+            );
+
+            const err = new Error('Write failed at C:\\Users\\Alice\\db.json');
+            mockContext.persistDbDirectly.mockRejectedValueOnce(err);
+            await expect(toggleFavorite(mockContext, userGameKey, true)).rejects.toThrow('Write failed');
+            expect(errorSpy).toHaveBeenCalledWith(
+                '[LIBRARY_STATE][TOGGLE_FAVORITE] Failed to persist favorite toggle:',
+                expect.objectContaining({
+                    gameKey: '<USER_DIR>\\Games\\RJ123456\\Game.exe',
+                    targetFavorite: true,
+                    errorChain: expect.arrayContaining([
+                        expect.objectContaining({ message: 'Write failed at <USER_DIR>\\db.json' })
+                    ])
+                })
+            );
         });
     });
 });

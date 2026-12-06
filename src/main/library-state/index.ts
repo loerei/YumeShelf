@@ -5,17 +5,24 @@ import * as loader from './loader';
 import * as actions from './actions';
 import {
     CURRENT_SCHEMA_VERSION,
+    MAX_COMMITTED_SESSION_IDS,
     runStorageMigrations,
     registerMigrationForTest,
     resetMigrationsForTest,
+    type ArchivedGameRecord,
+    type ArchivedGameReason,
     type LibraryDatabase,
     type StoredGameRecord
 } from './migrations';
 import { normalizeLibraryConfigShape } from './scanner';
 import type { PlatformInput } from '../../shared/path-subsumption';
 import {
-    writeAtomicJson,
-    readJsonWithRetry,
+    sanitizeUserPaths,
+    extractSanitizedCauseChain
+} from '../../shared/path-sanitizer';
+import {
+    writeAtomicJsonWithBackup,
+    readJsonWithBackupRecovery,
     createSerializedQueue
 } from '../core/shared-io';
 
@@ -27,8 +34,11 @@ export const {
     isRecognizedExecutable,
     pickPreferredExecutable,
     collectGameCandidates,
+    collectGameCandidatesDetailed,
     dedupeCandidates
 } = scanner;
+
+export type { DetailedScanResult } from './scanner';
 
 export const {
     buildLogicalGameId
@@ -36,9 +46,12 @@ export const {
 
 export {
     CURRENT_SCHEMA_VERSION,
+    MAX_COMMITTED_SESSION_IDS,
     runStorageMigrations,
     registerMigrationForTest,
     resetMigrationsForTest,
+    type ArchivedGameRecord,
+    type ArchivedGameReason,
     type LibraryDatabase,
     type StoredGameRecord
 };
@@ -73,7 +86,7 @@ export const {
     addManualGame
 } = actions;
 
-export type { AddManualGameOptions } from './actions';
+export type { AddManualGameOptions, FinalizeTrackedSessionResult } from './actions';
 
 /**
  * Shared context interface for library state operations
@@ -95,11 +108,15 @@ export interface LibraryContext {
 
 export function createLibraryState(options: LibraryContext) {
     let cachedDb: Record<string, any> | null = null;
+    let hasLoadedPersistentState = false;
     let isDegradedState = false;
     let migrationFailureEpoch = 0;
     let inFlightMigration: Promise<LibraryDatabase> | null = null;
     const targetPlatform = options.targetPlatform || (process.platform as PlatformInput);
     const serializedQueue = createSerializedQueue();
+
+    const isPlainRecord = (raw: unknown): raw is Record<string, any> =>
+        raw !== null && typeof raw === 'object' && !Array.isArray(raw);
 
     const isDegraded = (): boolean => {
         if (!options.dbFilePath && !options.loadDB) return false;
@@ -108,21 +125,25 @@ export function createLibraryState(options: LibraryContext) {
 
     const persistDbDirectly = async (db: any): Promise<void> => {
         if (isDegraded()) {
-            console.warn('[LIBRARY_STATE] Persistence aborted: database is in DEGRADED state.', { dbFilePath: options.dbFilePath });
+            console.warn('[LIBRARY_STATE] Persistence aborted: database is in DEGRADED state.', {
+                dbFilePath: sanitizeUserPaths(options.dbFilePath)
+            });
             throw new Error('Database is in degraded state');
         }
         if (typeof (options as any).saveDB === 'function') {
             await (options as any).saveDB(db);
             cachedDb = db;
+            hasLoadedPersistentState = true;
             return;
         }
         if (options.dbFilePath) {
-            await writeAtomicJson(options.dbFilePath, db, {
+            await writeAtomicJsonWithBackup(options.dbFilePath, db, {
                 fs: options.fs,
                 retryCount: options.retryCount,
                 retryDelayMs: options.retryDelayMs
             });
             cachedDb = db;
+            hasLoadedPersistentState = true;
         }
     };
 
@@ -133,79 +154,88 @@ export function createLibraryState(options: LibraryContext) {
         if (typeof options.loadDB === 'function') {
             try {
                 data = await options.loadDB();
+                if (isPlainRecord(data)) {
+                    hasLoadedPersistentState = true;
+                }
             } catch (err: any) {
                 if (err?.code === 'ENOENT') {
+                    if (hasLoadedPersistentState) {
+                        isDegradedState = true;
+                        console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
+                            dbFilePath: sanitizeUserPaths(options.dbFilePath),
+                            reason: 'missing-after-load',
+                            errorChain: extractSanitizedCauseChain(err)
+                        });
+                        return (cachedDb || {}) as LibraryDatabase;
+                    }
                     isDegradedState = false;
                     return {
                         schemaVersion: CURRENT_SCHEMA_VERSION,
                         config: normalizeLibraryConfigShape({}, targetPlatform),
-                        games: {}
+                        games: {},
+                        archivedGames: {},
+                        committedSessionIds: []
                     };
                 }
                 isDegradedState = true;
                 console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
-                    dbFilePath: options.dbFilePath,
+                    dbFilePath: sanitizeUserPaths(options.dbFilePath),
                     reason: 'read-error',
-                    error: err
+                    errorChain: extractSanitizedCauseChain(err)
                 });
                 return (cachedDb || {}) as LibraryDatabase;
             }
         } else if (options.dbFilePath) {
-            try {
-                if (typeof options.fs?.stat === 'function') {
-                    try {
-                        const stats = await options.fs.stat(options.dbFilePath);
-                        if (stats?.size === 0) {
-                            isDegradedState = true;
-                            console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
-                                dbFilePath: options.dbFilePath,
-                                reason: 'zero-byte-file',
-                                error: null
-                            });
-                            return (cachedDb || {}) as LibraryDatabase;
-                        }
-                    } catch (statErr: any) {
-                        if (statErr?.code === 'ENOENT') {
-                            isDegradedState = false;
-                            return {
-                                schemaVersion: CURRENT_SCHEMA_VERSION,
-                                config: normalizeLibraryConfigShape({}, targetPlatform),
-                                games: {}
-                            };
-                        }
-                    }
-                }
+            const recovery = await readJsonWithBackupRecovery<Record<string, any>>(options.dbFilePath, {
+                fs: options.fs,
+                retryCount: options.retryCount,
+                retryDelayMs: options.retryDelayMs,
+                hasLoadedBefore: hasLoadedPersistentState,
+                validate: isPlainRecord
+            });
 
-                data = await readJsonWithRetry<Record<string, any>>(options.dbFilePath, {
-                    fs: options.fs,
-                    retryCount: options.retryCount,
-                    retryDelayMs: options.retryDelayMs
-                });
-            } catch (err: any) {
-                if (err?.code === 'ENOENT') {
-                    isDegradedState = false;
-                    return {
-                        schemaVersion: CURRENT_SCHEMA_VERSION,
-                        config: normalizeLibraryConfigShape({}, targetPlatform),
-                        games: {}
-                    };
-                }
+            if (recovery.status === 'cold-start') {
+                isDegradedState = false;
+                return {
+                    schemaVersion: CURRENT_SCHEMA_VERSION,
+                    config: normalizeLibraryConfigShape({}, targetPlatform),
+                    games: {},
+                    archivedGames: {},
+                    committedSessionIds: []
+                };
+            }
+
+            if (recovery.status === 'degraded') {
                 isDegradedState = true;
                 console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
-                    dbFilePath: options.dbFilePath,
-                    reason: 'read-error',
-                    error: err
+                    dbFilePath: sanitizeUserPaths(options.dbFilePath),
+                    reason: recovery.reason,
+                    errorChain: recovery.error !== undefined ? extractSanitizedCauseChain(recovery.error) : [],
+                    backupErrorChain: recovery.backupError !== undefined ? extractSanitizedCauseChain(recovery.backupError) : undefined
                 });
                 return (cachedDb || {}) as LibraryDatabase;
+            }
+
+            if (recovery.status === 'restored') {
+                hasLoadedPersistentState = true;
+                data = recovery.data;
+                console.warn('[LIBRARY_STATE][BACKUP_RESTORED] Recovered library database from rolling .bak snapshot:', {
+                    dbFilePath: sanitizeUserPaths(options.dbFilePath)
+                });
+            } else {
+                hasLoadedPersistentState = true;
+                data = recovery.data;
             }
         } else {
             return (cachedDb || {}) as LibraryDatabase;
         }
 
-        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        if (!isPlainRecord(data)) {
             isDegradedState = true;
-            console.error('[LIBRARY_STATE] Storage load failed, entering degraded state: invalid root database structure: expected plain object', {
-                dbFilePath: options.dbFilePath
+            console.error('[LIBRARY_STATE] Storage load failed, entering degraded state:', {
+                dbFilePath: sanitizeUserPaths(options.dbFilePath),
+                reason: 'invalid-shape',
+                errorChain: extractSanitizedCauseChain(new Error('Invalid root database structure: expected plain object'))
             });
             return (cachedDb || {}) as LibraryDatabase;
         }
@@ -214,7 +244,7 @@ export function createLibraryState(options: LibraryContext) {
 
         if (initialVersion > CURRENT_SCHEMA_VERSION) {
             console.error('[STORAGE_MIGRATIONS] Database schema version is newer than supported version, entering degraded state:', {
-                dbFilePath: options.dbFilePath,
+                dbFilePath: sanitizeUserPaths(options.dbFilePath),
                 databaseVersion: initialVersion,
                 maxSupportedVersion: CURRENT_SCHEMA_VERSION
             });
@@ -265,15 +295,17 @@ export function createLibraryState(options: LibraryContext) {
                         await context.categoryState.saveCategoryState(catStateSnapshot);
                     } catch (rollbackErr: any) {
                         console.error('[STORAGE_MIGRATIONS] Secondary category rollback failed:', {
-                            rollbackErr,
-                            originalError: err
+                            dbFilePath: sanitizeUserPaths(options.dbFilePath),
+                            rollbackErrorChain: extractSanitizedCauseChain(rollbackErr),
+                            originalErrorChain: extractSanitizedCauseChain(err)
                         });
                     }
                 }
                 console.error('[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:', {
+                    dbFilePath: sanitizeUserPaths(options.dbFilePath),
                     initialVersion,
                     targetVersion: CURRENT_SCHEMA_VERSION,
-                    error: err
+                    errorChain: extractSanitizedCauseChain(err)
                 });
                 isDegradedState = true;
                 migrationFailureEpoch++;
@@ -313,7 +345,7 @@ export function createLibraryState(options: LibraryContext) {
 
     return {
         addPlaytime: (gameKey: string, durationMs: number) => serializedQueue(() => addPlaytime(context, gameKey, durationMs)),
-        finalizeTrackedSession: (gameKey: string, durationMs: number, endedAt: number, exePath?: string) => serializedQueue(() => finalizeTrackedSession(context, gameKey, durationMs, endedAt, exePath)),
+        finalizeTrackedSession: (gameKey: string, durationMs: number, endedAt: number, exePath?: string, sessionId?: string) => serializedQueue(() => finalizeTrackedSession(context, gameKey, durationMs, endedAt, exePath, sessionId)),
         getGameRecord: (gameKey: string) => getGameRecord(context, gameKey),
         loadGamesForConfig: (config: any, targetPlatform?: PlatformInput) => loadGamesForConfig(context, config, targetPlatform || context.targetPlatform),
         renameGame: (gameKey: string, newName: string) => serializedQueue(() => renameGame(context, gameKey, newName)),
@@ -328,7 +360,7 @@ export function createLibraryState(options: LibraryContext) {
         changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
         toggleRunInBackground: (gameKey: string) => serializedQueue(() => toggleRunInBackground(context, gameKey)),
-        toggleAutoTranslate: (gameKey: string) => toggleAutoTranslate(context, gameKey),
+        toggleAutoTranslate: (gameKey: string) => serializedQueue(() => toggleAutoTranslate(context, gameKey)),
         setFolderAlias: (folderPath: string, alias: string, targetPlatform?: PlatformInput) => serializedQueue(() => setFolderAlias(context, folderPath, alias, targetPlatform || context.targetPlatform)),
         updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(context, updates, targetPlatform)),
         addManualGameCore: (targetPath: string, options?: actions.AddManualGameOptions) =>

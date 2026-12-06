@@ -91,6 +91,10 @@ test('loadCategoryState is a pure read and never writes to disk', async () => {
         async writeFile(p, d, opts) {
             writeCalls++;
             return fs.writeFile(p, d, opts);
+        },
+        async open(p, flags) {
+            writeCalls++;
+            return fs.open(p, flags);
         }
     };
 
@@ -132,15 +136,21 @@ test('category-state: degraded state protects 0-byte or corrupted files and reco
     });
     assert.equal(categoryState.isDegraded(), false);
 
-    // Simulate 0-byte truncated file
+    // Simulate 0-byte truncated file with no .bak available
+    await fs.unlink(`${stateFile}.bak`);
     await fs.writeFile(stateFile, '');
     assert.equal((await fs.stat(stateFile)).size, 0);
 
-    // loadCategoryState detects 0-byte truncated file, transitions to degraded
+    // loadCategoryState quarantines 0-byte file and transitions to degraded when .bak is missing
     const degradedResult = await categoryState.loadCategoryState();
     assert.equal(categoryState.isDegraded(), true);
     // Returns cached valid state
     assert.equal(degradedResult.tree.length, 1);
+
+    const corruptEntries = (await fs.readdir(rootPath)).filter((name) => name.startsWith('category_state.json.corrupt.'));
+    assert.equal(corruptEntries.length, 1);
+    assert.equal((await fs.stat(path.join(rootPath, corruptEntries[0]))).size, 0);
+    await assert.rejects(() => fs.stat(stateFile), { code: 'ENOENT' });
 
     // Mutator must reject and persistCategoryStateDirectly must abort
     const createRes = await categoryState.createCategory({ name: 'Should Fail' });
@@ -148,8 +158,8 @@ test('category-state: degraded state protects 0-byte or corrupted files and reco
     assert.equal(createRes.reason, 'degraded-state');
 
     await categoryState.saveCategoryState({ version: 1, tree: [], assignments: {} });
-    // On-disk file must still be 0 bytes and untouched
-    assert.equal((await fs.stat(stateFile)).size, 0);
+    // No primary file was rewritten while degraded
+    await assert.rejects(() => fs.stat(stateFile), { code: 'ENOENT' });
 
     // Simulate restoring valid JSON file
     const validData = {
@@ -166,4 +176,68 @@ test('category-state: degraded state protects 0-byte or corrupted files and reco
     // Mutator now succeeds
     const addRes = await categoryState.createCategory({ name: 'New Cat' });
     assert.equal(addRes.ok, true);
+});
+
+test('category-state: quarantines corrupt primary and restores from .bak, enters degraded when .bak is corrupt, and guards post-load ENOENT', async () => {
+    const rootPath = await makeTempDir();
+    const stateFile = path.join(rootPath, 'category_state.json');
+
+    const categoryState = createCategoryState({ fs, stateFile, retryCount: 0 });
+
+    // Calling loadCategoryState twice on fresh install remains cold-start (not degraded)
+    await categoryState.loadCategoryState();
+    await categoryState.loadCategoryState();
+    assert.equal(categoryState.isDegraded(), false);
+
+    // Save valid state (creates primary + .bak)
+    await categoryState.saveCategoryState({
+        version: 1,
+        tree: [{ id: 'rpg', name: 'RPG', children: [] }],
+        assignments: { g1: ['rpg'] }
+    });
+
+    // Corrupt primary with truncated JSON and non-object array -> quarantined and restored from .bak
+    for (const badPayload of ['', '{"broken":', '[]']) {
+        await fs.writeFile(stateFile, badPayload);
+        const restored = await categoryState.loadCategoryState();
+        assert.equal(categoryState.isDegraded(), false);
+        assert.equal(restored.tree[0].id, 'rpg');
+        assert.deepEqual(restored.assignments, { g1: ['rpg'] });
+    }
+    const corruptFiles = (await fs.readdir(rootPath)).filter((f) => f.startsWith('category_state.json.corrupt.'));
+    assert.equal(corruptFiles.length, 3);
+
+    // Corrupt primary AND corrupt .bak -> enters degraded mode
+    await fs.writeFile(stateFile, '{bad');
+    await fs.writeFile(`${stateFile}.bak`, '[]');
+    const degradedFromCorruptBak = await categoryState.loadCategoryState();
+    assert.equal(categoryState.isDegraded(), true);
+    assert.equal(degradedFromCorruptBak.tree[0].id, 'rpg');
+
+    // Recover by restoring valid primary
+    await fs.writeFile(stateFile, JSON.stringify({
+        version: 1,
+        tree: [{ id: 'rpg', name: 'RPG', children: [] }],
+        assignments: { g1: ['rpg'] }
+    }));
+    await fs.writeFile(`${stateFile}.bak`, JSON.stringify({
+        version: 1,
+        tree: [{ id: 'rpg', name: 'RPG', children: [] }],
+        assignments: { g1: ['rpg'] }
+    }));
+    await categoryState.loadCategoryState();
+    assert.equal(categoryState.isDegraded(), false);
+
+    // Transient ENOENT after prior load with .bak present -> recovers from .bak
+    await fs.unlink(stateFile);
+    const recoveredAfterEnoent = await categoryState.loadCategoryState();
+    assert.equal(categoryState.isDegraded(), false);
+    assert.equal(recoveredAfterEnoent.tree[0].id, 'rpg');
+
+    // Transient ENOENT after prior load with .bak absent -> enters degraded mode
+    await fs.unlink(stateFile);
+    await fs.unlink(`${stateFile}.bak`);
+    const degradedAfterEnoent = await categoryState.loadCategoryState();
+    assert.equal(categoryState.isDegraded(), true);
+    assert.equal(degradedAfterEnoent.tree[0].id, 'rpg');
 });

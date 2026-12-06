@@ -2,6 +2,8 @@
 // @ts-ignore
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { loadGamesForConfig } from './loader';
+import { normalizeComparableText, buildContinuitySignature, buildArchiveRestoreMap } from './continuity';
+import * as titleResolver from './title-resolver';
 import { YumeEngine } from '@yumeshelf/engine';
 
 function makeConfig(libraryPaths: string[], libraryPath = libraryPaths[0] || ''): any {
@@ -1142,5 +1144,550 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
                 }
             }
         }
+    });
+
+    it('25. retains all stored games untouched when active root readdir fails with EACCES/EBUSY/EIO', async () => {
+        for (const code of ['EACCES', 'EBUSY', 'EIO']) {
+            const { fs, fsSync } = createVirtualFs({
+                'C:/Users/Alice/Games': { isDir: true },
+            });
+            fs.readdir = vi.fn(async () => {
+                throw Object.assign(new Error(`${code}: root unreadable`), { code });
+            });
+
+            const initialDb = {
+                schemaVersion: 3,
+                config: { libraryPaths: ['C:/Users/Alice/Games'] },
+                games: {
+                    'GameA': {
+                        folderPath: 'C:/Users/Alice/Games/GameA',
+                        exePath: 'C:/Users/Alice/Games/GameA/Game.exe',
+                        folderName: 'GameA',
+                        name: 'Game A',
+                        playtime: 1200,
+                        lastPlayed: 5000,
+                        favorite: true,
+                        gameKey: 'GameA',
+                        relativePath: 'GameA',
+                    }
+                },
+                archivedGames: {}
+            };
+
+            let savedDb: any = null;
+            const context = {
+                fs,
+                fsSync,
+                targetPlatform: 'win32',
+                loadDB: vi.fn(async () => JSON.parse(JSON.stringify(initialDb))),
+                saveDB: vi.fn(async (db: any) => { savedDb = db; }),
+                categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+            };
+
+            const games = await loadGamesForConfig(context, makeConfig(['C:/Users/Alice/Games']), 'win32');
+            expect(games).toHaveLength(1);
+            expect(games[0].playtime).toBe(1200);
+            expect(savedDb.games['GameA']).toBeDefined();
+            expect(Object.keys(savedDb.archivedGames)).toHaveLength(0);
+            expect(warnSpy).toHaveBeenCalledWith(
+                expect.stringContaining('[LOADER][SCAN_IO_ERROR]'),
+                expect.objectContaining({
+                    libraryPath: '<USER_DIR>/Games',
+                    hadRootError: true,
+                    unreadableDirs: ['<USER_DIR>/Games']
+                })
+            );
+        }
+    });
+
+    it('26. retains games under unreadable nested wrapper subdir (Game/bin EACCES) and stat-failed candidates, sanitizing warning logs', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'C:/Users/Bob/Games': { isDir: true },
+            'C:/Users/Bob/Games/WrappedGame': { isDir: true },
+            'C:/Users/Bob/Games/WrappedGame/bin': { isDir: true },
+            'C:/Users/Bob/Games/StatFailGame': { isDir: true },
+            'C:/Users/Bob/Games/StatFailGame/Game.exe': { isDir: false, content: 'exe' },
+        });
+
+        const origReaddir = fs.readdir;
+        fs.readdir = vi.fn(async (dir: string, opts?: any) => {
+            if (dir.replace(/\\/g, '/').endsWith('/WrappedGame/bin')) {
+                throw Object.assign(new Error('EACCES: C:/Users/Bob/Games/WrappedGame/bin'), { code: 'EACCES' });
+            }
+            return origReaddir(dir, opts);
+        });
+
+        const origStat = fs.stat;
+        fs.stat = vi.fn(async (p: string) => {
+            if (p.replace(/\\/g, '/').endsWith('/StatFailGame')) {
+                throw Object.assign(new Error('EIO: C:/Users/Bob/Games/StatFailGame'), { code: 'EIO' });
+            }
+            return origStat(p);
+        });
+
+        const initialDb = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['C:/Users/Bob/Games'] },
+            games: {
+                'WrappedGame': {
+                    folderPath: 'C:/Users/Bob/Games/WrappedGame',
+                    exePath: 'C:/Users/Bob/Games/WrappedGame/bin/Game.exe',
+                    folderName: 'WrappedGame',
+                    name: 'Wrapped Game',
+                    playtime: 300,
+                    gameKey: 'WrappedGame',
+                    relativePath: 'WrappedGame',
+                },
+                'StatFailGame': {
+                    folderPath: 'C:/Users/Bob/Games/StatFailGame',
+                    exePath: 'C:/Users/Bob/Games/StatFailGame/Game.exe',
+                    folderName: 'StatFailGame',
+                    name: 'Stat Fail Game',
+                    playtime: 400,
+                    gameKey: 'StatFailGame',
+                    relativePath: 'StatFailGame',
+                }
+            },
+            archivedGames: {}
+        };
+
+        let savedDb: any = null;
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => JSON.parse(JSON.stringify(initialDb))),
+            saveDB: vi.fn(async (db: any) => { savedDb = db; }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        const games = await loadGamesForConfig(context, makeConfig(['C:/Users/Bob/Games']), 'win32');
+        expect(games).toHaveLength(2);
+        expect(savedDb.games['WrappedGame']).toBeDefined();
+        expect(savedDb.games['StatFailGame']).toBeDefined();
+        expect(Object.keys(savedDb.archivedGames)).toHaveLength(0);
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.stringContaining('[LOADER][STAT_FAIL]'),
+            expect.objectContaining({
+                folderPath: expect.stringMatching(/^<USER_DIR>[\\/]Games[\\/]StatFailGame$/),
+                errorChain: expect.arrayContaining([
+                    expect.objectContaining({
+                        message: expect.stringContaining('<USER_DIR>/Games/StatFailGame')
+                    })
+                ])
+            })
+        );
+    });
+
+    it('27. sanitizes <USER_DIR> and emits errorChain in CATEGORY_LOAD_FAIL, TITLE_RESOLVE, ENGINE_INSPECT, and DIR_SIZE warnings', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'C:/Users/Charlie/Games': { isDir: true },
+            'C:/Users/Charlie/Games/MyGame': { isDir: true },
+            'C:/Users/Charlie/Games/MyGame/Game.exe': { isDir: false, content: 'exe' },
+        });
+
+        vi.spyOn(titleResolver, 'resolveGameTitle').mockRejectedValueOnce(new Error('title fail C:/Users/Charlie/Games/MyGame'));
+        vi.spyOn(YumeEngine, 'inspectExecutable').mockRejectedValueOnce(new Error('inspect fail C:/Users/Charlie/Games/MyGame/Game.exe'));
+        vi.spyOn(YumeEngine, 'calculateDirectorySize').mockRejectedValueOnce(new Error('size fail C:/Users/Charlie/Games/MyGame'));
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => ({ schemaVersion: 3, config: { libraryPaths: ['C:/Users/Charlie/Games'] }, games: {}, archivedGames: {} })),
+            saveDB: vi.fn(async () => {}),
+            categoryState: {
+                loadCategoryState: vi.fn(async () => {
+                    throw new Error('cat fail C:/Users/Charlie/AppData/cat.json');
+                })
+            }
+        };
+
+        await loadGamesForConfig(context, makeConfig(['C:/Users/Charlie/Games']), 'win32');
+
+        const findWarn = (tag: string) => warnSpy.mock.calls.find((c: any[]) => String(c[0]).includes(tag))?.[1];
+
+        const catWarn = findWarn('[LOADER][CATEGORY_LOAD_FAIL]');
+        expect(catWarn.errorChain[0].message).toContain('<USER_DIR>');
+        expect(catWarn.error).toBeUndefined();
+
+        const titleWarn = findWarn('[LOADER][TITLE_RESOLVE]');
+        expect(titleWarn.exePath).toContain('<USER_DIR>');
+        expect(titleWarn.folderPath).toContain('<USER_DIR>');
+        expect(titleWarn.errorChain[0].message).toContain('<USER_DIR>');
+        expect(titleWarn.error).toBeUndefined();
+
+        const inspectWarn = findWarn('[LOADER][ENGINE_INSPECT]');
+        expect(inspectWarn.exePath).toContain('<USER_DIR>');
+        expect(inspectWarn.errorChain[0].message).toContain('<USER_DIR>');
+        expect(inspectWarn.error).toBeUndefined();
+
+        const dirSizeWarn = findWarn('[LOADER][DIR_SIZE]');
+        expect(dirSizeWarn.folderPath).toContain('<USER_DIR>');
+        expect(dirSizeWarn.errorChain[0].message).toContain('<USER_DIR>');
+        expect(dirSizeWarn.error).toBeUndefined();
+    });
+
+    it('28. soft-archives missing games (quarantined exe / lowered maxDepth) and restores full metadata including runnerConfig when they reappear', async () => {
+        const files: Record<string, any> = {
+            'D:/Games': { isDir: true },
+            'D:/Games/Sub': { isDir: true },
+            'D:/Games/Sub/Alpha': { isDir: true },
+            'D:/Games/Sub/Alpha/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/CopyA': { isDir: true },
+            'D:/Games/CopyA/TwinGame.exe': { isDir: false, content: 'exe' },
+        };
+
+        let exePresent = true;
+        const { fs, fsSync } = createVirtualFs(files);
+        const origReaddir = fs.readdir;
+        fs.readdir = vi.fn(async (dir: string, opts?: any) => {
+            const list = await origReaddir(dir, opts);
+            if (!exePresent && dir.replace(/\\/g, '/').endsWith('/Sub/Alpha')) {
+                return (list as any[]).filter((e: any) => (typeof e === 'string' ? e : e.name) !== 'Game.exe');
+            }
+            return list;
+        });
+
+        let dbState: any = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                'Sub/Alpha': {
+                    folderPath: 'D:/Games/Sub/Alpha',
+                    exePath: 'D:/Games/Sub/Alpha/Game.exe',
+                    folderName: 'Alpha',
+                    name: 'Custom Alpha',
+                    customName: true,
+                    favorite: true,
+                    playtime: 7200,
+                    lastPlayed: 99999,
+                    es3Password: 'pw-123',
+                    saveFolderOverride: 'D:/Saves/Alpha',
+                    runnerConfig: { localeEmulator: true, profile: 'ja-JP' },
+                    gameKey: 'Sub/Alpha',
+                    relativePath: 'Sub/Alpha',
+                },
+                'CopyA': {
+                    folderPath: 'D:/Games/CopyA',
+                    exePath: 'D:/Games/CopyA/TwinGame.exe',
+                    folderName: 'TwinGame v1.0',
+                    name: 'Copy A',
+                    gameKey: 'CopyA',
+                    relativePath: 'CopyA',
+                }
+            },
+            archivedGames: {
+                'ArchivedCopyB': {
+                    folderPath: 'D:/Games/OldTwinFolder',
+                    exePath: 'D:/Games/OldTwinFolder/TwinGame.exe',
+                    folderName: 'TwinGame v1.0',
+                    name: 'Copy B Custom',
+                    customName: true,
+                    playtime: 500,
+                    lastPlayed: 12345,
+                    runnerConfig: { customArg: '--copy-b' },
+                    archivedAt: 1000,
+                    archiveReason: 'missing-on-scan',
+                    archivedFromKey: 'ArchivedCopyB',
+                }
+            }
+        };
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => dbState),
+            saveDB: vi.fn(async (db: any) => { dbState = db; }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        // Scan 1: Alpha's exe quarantined -> archived, hidden from active grid
+        exePresent = false;
+        const activeAfterMissing = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        expect(activeAfterMissing.some((g: any) => g.gameKey === 'Sub/Alpha')).toBe(false);
+        expect(dbState.games['Sub/Alpha']).toBeUndefined();
+        expect(dbState.archivedGames['Sub/Alpha']).toBeDefined();
+        expect(dbState.archivedGames['Sub/Alpha'].archiveReason).toBe('missing-on-scan');
+        expect(dbState.archivedGames['Sub/Alpha'].runnerConfig).toEqual({ localeEmulator: true, profile: 'ja-JP' });
+
+        // Scan 2: Alpha's exe restored AND Copy B reappears at renamed path while Copy A is active
+        exePresent = true;
+        files['D:/Games/TwinGame v1.0'] = { isDir: true };
+        files['D:/Games/TwinGame v1.0/TwinGame.exe'] = { isDir: false, content: 'exe' };
+        const { fs: fs2, fsSync: fsSync2 } = createVirtualFs(files);
+        context.fs = fs2;
+        context.fsSync = fsSync2;
+
+        const activeAfterRestore = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        const restoredAlpha = activeAfterRestore.find((g: any) => g.gameKey === 'Sub/Alpha');
+        expect(restoredAlpha).toBeDefined();
+        expect(restoredAlpha.name).toBe('Custom Alpha');
+        expect(restoredAlpha.playtime).toBe(7200);
+        expect(restoredAlpha.lastPlayed).toBe(99999);
+        expect(restoredAlpha.favorite).toBe(true);
+        expect(dbState.games['Sub/Alpha'].es3Password).toBe('pw-123');
+        expect(dbState.games['Sub/Alpha'].saveFolderOverride).toBe('D:/Saves/Alpha');
+        expect(dbState.games['Sub/Alpha'].runnerConfig).toEqual({ localeEmulator: true, profile: 'ja-JP' });
+        expect(dbState.games['Sub/Alpha'].archivedAt).toBeUndefined();
+        expect(dbState.games['Sub/Alpha'].archiveReason).toBeUndefined();
+        expect(dbState.games['Sub/Alpha'].archivedFromKey).toBeUndefined();
+        expect(dbState.archivedGames['Sub/Alpha']).toBeUndefined();
+
+        // Copy B restored from archive despite Copy A being active with same continuity signature
+        expect(dbState.games['TwinGame v1.0']).toBeDefined();
+        expect(dbState.games['TwinGame v1.0'].playtime).toBe(500);
+        expect(dbState.games['TwinGame v1.0'].runnerConfig).toEqual({ customArg: '--copy-b' });
+        expect(dbState.archivedGames['ArchivedCopyB']).toBeUndefined();
+    });
+
+    it('29. matches Japanese, Vietnamese, and Chinese folder renames/versions without RJ codes (single scan & archive/restore) plus NFD/NFC & length bounds', async () => {
+        // NFD vs NFC and length boundaries unit checks
+        expect(normalizeComparableText('Trò Chơi Việt'.normalize('NFD'))).toBe(normalizeComparableText('Trò Chơi Việt'.normalize('NFC')));
+        expect(normalizeComparableText('ゲーム'.normalize('NFD'))).toBe(normalizeComparableText('ゲーム'.normalize('NFC')));
+
+        expect(buildContinuitySignature({ folderName: '魔法', exePath: 'D:/Games/魔法/game.exe' })).toBe('folder:魔法|exe:game');
+        expect(buildContinuitySignature({ folderName: '魔', exePath: 'D:/Games/魔/game.exe' })).toBeNull();
+        expect(buildContinuitySignature({ folderName: 'Abc', exePath: 'D:/Games/Abc/game.exe' })).toBeNull();
+
+        // Negative ambiguity: two archivedGames with identical signature should not false-match
+        const ambiguousMap = buildArchiveRestoreMap({
+            candidates: [{ folderPath: 'D:/Games/魔法少女 v1.2', exePath: 'D:/Games/魔法少女 v1.2/Game.exe' }],
+            archivedGames: {
+                'A1': { folderPath: 'D:/Games/魔法少女 v1.0', exePath: 'D:/Games/魔法少女 v1.0/Game.exe', folderName: '魔法少女 v1.0', archivedAt: 1, archiveReason: 'missing-on-scan', archivedFromKey: 'A1' } as any,
+                'A2': { folderPath: 'D:/Games/魔法少女 v1.1', exePath: 'D:/Games/魔法少女 v1.1/Game.exe', folderName: '魔法少女 v1.1', archivedAt: 2, archiveReason: 'missing-on-scan', archivedFromKey: 'A2' } as any,
+            },
+            targetPlatform: 'win32'
+        });
+        expect(ambiguousMap.size).toBe(0);
+
+        // Single-scan moveMigrationMap + Archive/restore across scans for JP/VN/CJK
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/魔法少女 v1.1': { isDir: true },
+            'D:/Games/魔法少女 v1.1/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/Trò Chơi Việt v2.0': { isDir: true },
+            'D:/Games/Trò Chơi Việt v2.0/Viet.exe': { isDir: false, content: 'exe' },
+            'D:/Games/魔法': { isDir: true },
+            'D:/Games/魔法/Magic.exe': { isDir: false, content: 'exe' },
+        });
+
+        let dbState: any = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                '魔法少女 v1.0': {
+                    folderPath: 'D:/Games/魔法少女 v1.0',
+                    exePath: 'D:/Games/魔法少女 v1.0/Game.exe',
+                    folderName: '魔法少女 v1.0',
+                    name: 'Mahou Shoujo',
+                    customName: true,
+                    playtime: 900,
+                    gameKey: '魔法少女 v1.0',
+                    relativePath: '魔法少女 v1.0',
+                }
+            },
+            archivedGames: {
+                'Trò Chơi Việt v1.0': {
+                    folderPath: 'D:/Games/Trò Chơi Việt v1.0',
+                    exePath: 'D:/Games/Trò Chơi Việt v1.0/Viet.exe',
+                    folderName: 'Trò Chơi Việt v1.0'.normalize('NFD'),
+                    name: 'VN Game',
+                    customName: true,
+                    playtime: 1500,
+                    archivedAt: 1000,
+                    archiveReason: 'missing-on-scan',
+                    archivedFromKey: 'Trò Chơi Việt v1.0',
+                },
+                '魔法_old': {
+                    folderPath: 'D:/Games/魔法_old',
+                    exePath: 'D:/Games/魔法_old/Magic.exe',
+                    folderName: '魔法',
+                    name: '2-Char CJK',
+                    customName: true,
+                    playtime: 250,
+                    archivedAt: 1000,
+                    archiveReason: 'missing-on-scan',
+                    archivedFromKey: '魔法_old',
+                }
+            }
+        };
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => dbState),
+            saveDB: vi.fn(async (db: any) => { dbState = db; }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        expect(dbState.games['魔法少女 v1.1'].playtime).toBe(900);
+        expect(dbState.games['Trò Chơi Việt v2.0'].playtime).toBe(1500);
+        expect(dbState.games['魔法'].playtime).toBe(250);
+        expect(Object.keys(dbState.archivedGames)).toHaveLength(0);
+    });
+
+    it('30. defends against prototype-pollution keys, handles toString folder safely, and retains re-keyed manual games without false archival', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/toString': { isDir: true },
+            'D:/Games/toString/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/ManualDir': { isDir: true },
+            'D:/Games/ManualDir/Custom.exe': { isDir: false, content: 'exe' },
+        });
+
+        const pollutedGames = JSON.parse('{"__proto__":{"polluted":true,"folderPath":"D:/Games/Evil"},"constructor":{"folderPath":"D:/Games/Evil2"},"prototype":{"folderPath":"D:/Games/Evil3"}}');
+        pollutedGames['legacy-manual-key'] = {
+            manual: true,
+            folderPath: 'D:/Games/ManualDir',
+            exePath: 'D:/Games/ManualDir/Custom.exe',
+            folderName: 'ManualDir',
+            name: 'Manual Game',
+            playtime: 600,
+            gameKey: 'legacy-manual-key',
+            relativePath: 'legacy-manual-key',
+        };
+        const pollutedArchived = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"folderPath":"D:/Games/Evil2"}}');
+        pollutedArchived['toString'] = {
+            folderPath: 'D:/Games/toString',
+            exePath: 'D:/Games/toString/Game.exe',
+            folderName: 'toString',
+            name: 'ToString Restored',
+            customName: true,
+            playtime: 888,
+            archivedAt: 1000,
+            archiveReason: 'missing-on-scan',
+            archivedFromKey: 'toString',
+        };
+
+        let dbState: any = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: pollutedGames,
+            archivedGames: pollutedArchived
+        };
+
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => dbState),
+            saveDB: vi.fn(async (db: any) => { dbState = db; }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+
+        expect(Object.getPrototypeOf(dbState.games)).toBe(Object.prototype);
+        expect(({} as any).polluted).toBeUndefined();
+        expect(dbState.games['toString'].playtime).toBe(888);
+        expect(dbState.games['ManualDir'].playtime).toBe(600);
+        expect(dbState.archivedGames['legacy-manual-key']).toBeUndefined();
+        expect(Object.keys(dbState.archivedGames)).toHaveLength(0);
+    });
+
+    it('31. merges concurrent in-flight mutations via sourceGameKey and preserves archivedGames playtime/rollback on persist failure', async () => {
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/GroupB': { isDir: true },
+            'D:/Games/GroupB/MyGame': { isDir: true },
+            'D:/Games/GroupB/MyGame/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/RestoredFromArchive': { isDir: true },
+            'D:/Games/RestoredFromArchive/Arc.exe': { isDir: false, content: 'exe' },
+        });
+
+        let loadCount = 0;
+        const initialDb = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                'GroupA/MyGame': {
+                    folderPath: 'D:/Games/GroupA/MyGame',
+                    exePath: 'D:/Games/GroupA/MyGame/Game.exe',
+                    folderName: 'MyGame',
+                    name: 'Old Name',
+                    playtime: 100,
+                    gameKey: 'GroupA/MyGame',
+                    relativePath: 'GroupA/MyGame',
+                }
+            },
+            archivedGames: {
+                'RestoredFromArchive': {
+                    folderPath: 'D:/Games/RestoredFromArchive',
+                    exePath: 'D:/Games/RestoredFromArchive/Arc.exe',
+                    folderName: 'RestoredFromArchive',
+                    name: 'Archived Name',
+                    playtime: 200,
+                    lastPlayed: 1000,
+                    archivedAt: 500,
+                    archiveReason: 'missing-on-scan',
+                    archivedFromKey: 'RestoredFromArchive',
+                }
+            }
+        };
+
+        const concurrentDb = JSON.parse(JSON.stringify(initialDb));
+        concurrentDb.games['GroupA/MyGame'].name = 'Concurrent Rename';
+        concurrentDb.games['GroupA/MyGame'].customName = true;
+        concurrentDb.games['GroupA/MyGame'].playtime = 350;
+        concurrentDb.archivedGames['RestoredFromArchive'].playtime = 950;
+        concurrentDb.archivedGames['RestoredFromArchive'].lastPlayed = 7777;
+
+        let savedDb: any = null;
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => {
+                loadCount++;
+                return loadCount === 1 ? JSON.parse(JSON.stringify(initialDb)) : concurrentDb;
+            }),
+            saveDB: vi.fn(async (db: any) => { savedDb = db; }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+        expect(savedDb.games['GroupB/MyGame'].name).toBe('Concurrent Rename');
+        expect(savedDb.games['GroupB/MyGame'].playtime).toBe(350);
+        expect(savedDb.games['RestoredFromArchive'].playtime).toBe(950);
+        expect(savedDb.games['RestoredFromArchive'].lastPlayed).toBe(7777);
+        expect(savedDb.games['RestoredFromArchive'].archivedAt).toBeUndefined();
+
+        // Snapshot-and-Rollback for archivedGames when persistDbDirectly throws
+        const originalGames = { 'MissingGame': { folderPath: 'D:/Games/MissingGame', exePath: 'D:/Games/MissingGame/M.exe', name: 'Missing' } };
+        const originalConfig = { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games' };
+        const originalArchived = { 'PreExisting': { name: 'PreExisting' } };
+        const rollbackDb = {
+            schemaVersion: 3,
+            config: originalConfig,
+            games: originalGames,
+            archivedGames: originalArchived
+        };
+        const rollbackContext = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            dbFilePath: 'C:/Users/Alice/games.json',
+            loadDB: vi.fn(async () => rollbackDb),
+            persistDbDirectly: vi.fn(async () => {
+                throw new Error('EACCES: C:/Users/Alice/games.json');
+            }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        await expect(loadGamesForConfig(rollbackContext, makeConfig(['D:/Games']), 'win32')).rejects.toThrow('EACCES');
+        expect(rollbackDb.games).toBe(originalGames);
+        expect(rollbackDb.config).toBe(originalConfig);
+        expect(rollbackDb.archivedGames).toBe(originalArchived);
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.stringContaining('[LOADER][PERSIST_FAIL]'),
+            expect.objectContaining({
+                dbFilePath: '<USER_DIR>/games.json',
+                errorChain: expect.any(Array)
+            })
+        );
     });
 });

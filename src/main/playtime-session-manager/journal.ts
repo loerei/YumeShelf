@@ -1,10 +1,28 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
+import { writeAtomicJson } from '../core/shared-io';
+import { isSafeRecordKey } from '../library-state/scanner';
 
 export const SESSION_SCHEMA_VERSION = 1;
 export const SESSION_READ_RETRY_DELAY_MS = 40;
 export const SESSION_READ_RETRY_COUNT = 3;
 const ACTIVE_SESSION_STATUSES = new Set(['launching', 'running', 'finalizing']);
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+export function resolveSafeSessionId(rawSessionId: unknown, fallbackFilePath = ''): string {
+    const candidate = String(rawSessionId || '').trim();
+    if (candidate && candidate !== '.' && candidate !== '..' && SAFE_SESSION_ID_RE.test(candidate)) {
+        return candidate;
+    }
+    const fallback = fallbackFilePath
+        ? path.basename(fallbackFilePath, path.extname(fallbackFilePath)).trim()
+        : '';
+    if (fallback && fallback !== '.' && fallback !== '..' && SAFE_SESSION_ID_RE.test(fallback)) {
+        return fallback;
+    }
+    return `invalid-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+}
 
 export interface SessionJournal {
     schemaVersion: number;
@@ -40,33 +58,46 @@ function toInteger(value: any, fallback = 0): number {
 }
 
 export function normalizeSessionJournal(raw: any, filePath: string): SessionJournal {
-    const sessionId = String(raw?.sessionId || path.basename(filePath, path.extname(filePath))).trim();
-    const startedAt = toInteger(raw?.startedAt, Date.now());
-    const lastHeartbeatAt = toInteger(raw?.lastHeartbeatAt, startedAt);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('Invalid session journal payload: expected plain object');
+    }
+    const sessionId = resolveSafeSessionId(raw.sessionId, filePath);
+    const startedAt = toInteger(raw.startedAt, Date.now());
+    const lastHeartbeatAt = toInteger(raw.lastHeartbeatAt, startedAt);
     let targetPlatform: 'windows' | 'linux' | undefined;
-    if (raw?.targetPlatform === 'linux' || raw?.targetPlatform === 'windows') {
+    if (raw.targetPlatform === 'linux' || raw.targetPlatform === 'windows') {
         targetPlatform = raw.targetPlatform;
     }
 
+    let safeEnv: Record<string, string> | undefined;
+    if (typeof raw.env === 'object' && raw.env !== null && !Array.isArray(raw.env)) {
+        safeEnv = {};
+        for (const [k, v] of Object.entries(raw.env)) {
+            if (isSafeRecordKey(k)) {
+                safeEnv[k] = String(v);
+            }
+        }
+    }
+
     return {
-        schemaVersion: toInteger(raw?.schemaVersion, SESSION_SCHEMA_VERSION),
+        schemaVersion: toInteger(raw.schemaVersion, SESSION_SCHEMA_VERSION),
         sessionId,
-        gameKey: String(raw?.gameKey || '').trim(),
-        exePath: String(raw?.exePath || '').trim(),
-        cwd: String(raw?.cwd || '').trim(),
-        mode: raw?.mode === 'attach' ? 'attach' : 'launch',
-        helperPid: toInteger(raw?.helperPid, 0),
-        rootPid: toInteger(raw?.rootPid, 0),
+        gameKey: String(raw.gameKey || '').trim(),
+        exePath: String(raw.exePath || '').trim(),
+        cwd: String(raw.cwd || '').trim(),
+        mode: raw.mode === 'attach' ? 'attach' : 'launch',
+        helperPid: toInteger(raw.helperPid, 0),
+        rootPid: toInteger(raw.rootPid, 0),
         startedAt,
         lastHeartbeatAt,
-        accruedMs: Math.max(0, toInteger(raw?.accruedMs, 0)),
-        status: String(raw?.status || 'launching').trim() || 'launching',
-        endedAt: raw?.endedAt ? toInteger(raw.endedAt, 0) : 0,
-        failureReason: raw?.failureReason ? String(raw.failureReason) : '',
+        accruedMs: Math.max(0, toInteger(raw.accruedMs, 0)),
+        status: String(raw.status || 'launching').trim() || 'launching',
+        endedAt: raw.endedAt ? toInteger(raw.endedAt, 0) : 0,
+        failureReason: raw.failureReason ? String(raw.failureReason) : '',
         filePath,
-        runner: raw?.runner ? String(raw.runner) : undefined,
-        runnerArgs: Array.isArray(raw?.runnerArgs) ? raw.runnerArgs.map(String) : undefined,
-        env: typeof raw?.env === 'object' && raw.env !== null ? { ...raw.env } : undefined,
+        runner: raw.runner ? String(raw.runner) : undefined,
+        runnerArgs: Array.isArray(raw.runnerArgs) ? raw.runnerArgs.map(String) : undefined,
+        env: safeEnv,
         targetPlatform
     };
 }
@@ -98,7 +129,14 @@ export function isActiveJournal(journal: SessionJournal, now = Date.now()): bool
 
 export function isTransientSessionReadError(error: any): boolean {
     if (!error) return false;
-    if (error.code === 'ENOENT') return true;
+    if (
+        error.code === 'ENOENT' ||
+        error.code === 'EBUSY' ||
+        error.code === 'EPERM' ||
+        error.code === 'EACCES'
+    ) {
+        return true;
+    }
     return error instanceof SyntaxError;
 }
 
@@ -128,9 +166,7 @@ export async function writeSessionJournal(filePath: string, journal: SessionJour
         ...journal,
         schemaVersion: SESSION_SCHEMA_VERSION
     };
-    const tempPath = `${filePath}.tmp`;
-    await fs.writeFile(tempPath, `${JSON.stringify(nextPayload, null, 2)}\n`, 'utf8');
-    await fs.rename(tempPath, filePath);
+    await writeAtomicJson(filePath, nextPayload);
     return normalizeSessionJournal(nextPayload, filePath);
 }
 

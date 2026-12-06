@@ -5,7 +5,12 @@ const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { buildLogicalGameId, createLibraryState } = require('../dist/main/library-state');
+const {
+    buildLogicalGameId,
+    createLibraryState,
+    registerMigrationForTest,
+    resetMigrationsForTest
+} = require('../dist/main/library-state');
 
 async function makeTempDir() {
     return fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-library-state-'));
@@ -498,7 +503,7 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     // Cold start (missing file) is NOT degraded
     assert.equal(state.isDegraded(), false);
     const initial = await state.loadDB();
-    assert.equal(initial.schemaVersion, 2);
+    assert.equal(initial.schemaVersion, 3);
     assert.deepEqual(initial.games, {});
     assert.equal(state.isDegraded(), false);
 
@@ -510,17 +515,26 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     assert.deepEqual(loadedWhenTruncated, {});
     assert.equal(state.isDegraded(), true);
 
+    const corruptEntries = (await fs.readdir(rootPath)).filter((name) => name.startsWith('library_db.json.corrupt.'));
+    assert.equal(corruptEntries.length, 1);
+    assert.equal((await fs.stat(path.join(rootPath, corruptEntries[0]))).size, 0);
+
     // Compound mutator and saveDB should abort write while degraded
     await assert.rejects(() => state.saveDB({ corruptedOverwrite: true }), /Database is in degraded state/);
-    // Verify file on disk is still 0 bytes and was NOT overwritten
-    assert.equal((await fs.stat(dbFilePath)).size, 0);
+    // Verify primary file was NOT rewritten while degraded
+    await assert.rejects(() => fs.stat(dbFilePath), { code: 'ENOENT' });
 
-    // Simulate restoring valid database
+    // Simulate restoring valid database (v2 migrates to v3)
     const validDb = { schemaVersion: 2, config: { libraryPaths: [], folderAliases: {} }, games: { myGame: { name: 'Valid' } } };
     await fs.writeFile(dbFilePath, JSON.stringify(validDb));
 
     const recovered = await state.loadDB();
-    assert.deepEqual(recovered, validDb);
+    assert.deepEqual(recovered, {
+        ...validDb,
+        schemaVersion: 3,
+        archivedGames: {},
+        committedSessionIds: []
+    });
     assert.equal(state.isDegraded(), false);
 
     // Now saveDB should persist cleanly
@@ -586,5 +600,167 @@ test('library-state: inactive library path games are retained with directory bou
     // Active game must be scanned and present
     const activeGameFound = Object.values(savedDb.games).find((g) => g.folderName === 'ActiveGame');
     assert.ok(activeGameFound, 'Active game should be scanned and present');
+});
+
+test('library-state: quarantines corrupt primary, restores from .bak, rejects corrupt .bak, preserves future schemaVersion, and guards post-load ENOENT', async () => {
+    const rootPath = await makeTempDir();
+    const dbFilePath = path.join(rootPath, 'library_db.json');
+
+    const state = createLibraryState({
+        categoryState: null,
+        defaultGamesDir: path.join(rootPath, 'DefaultLibrary'),
+        dialog: null,
+        fs,
+        fsSync,
+        dbFilePath,
+        retryCount: 0
+    });
+
+    // Calling loadDB twice on fresh install remains cold-start (not degraded)
+    const cold1 = await state.loadDB();
+    const cold2 = await state.loadDB();
+    assert.equal(cold1.schemaVersion, 3);
+    assert.equal(cold2.schemaVersion, 3);
+    assert.equal(state.isDegraded(), false);
+
+    // Persist valid v3 DB (creates primary + .bak)
+    const validDb = {
+        schemaVersion: 3,
+        config: { libraryPaths: [], folderAliases: {} },
+        games: { g1: { name: 'Surviving Game', folderPath: 'D:/Games/G1', exePath: 'D:/Games/G1/Game.exe' } },
+        archivedGames: {},
+        committedSessionIds: ['sess-1']
+    };
+    await state.saveDB(validDb);
+    assert.deepEqual(JSON.parse(await fs.readFile(`${dbFilePath}.bak`, 'utf8')), validDb);
+
+    // 0-byte, truncated JSON, and non-object ([]) primary -> quarantined and restored from .bak
+    for (const badPayload of ['', '{"broken":', '[]', 'null']) {
+        await fs.writeFile(dbFilePath, badPayload);
+        const restored = await state.loadDB();
+        assert.equal(state.isDegraded(), false);
+        assert.equal(restored.games.g1.name, 'Surviving Game');
+    }
+    const corruptFiles = (await fs.readdir(rootPath)).filter((f) => f.startsWith('library_db.json.corrupt.'));
+    assert.equal(corruptFiles.length, 4);
+
+    // Future schemaVersion > CURRENT_SCHEMA_VERSION enters degraded mode without quarantining or overwriting primary
+    const futureDb = {
+        schemaVersion: 999,
+        config: { libraryPaths: [], folderAliases: {} },
+        games: { futureGame: { name: 'Future' } },
+        archivedGames: {},
+        committedSessionIds: []
+    };
+    await fs.writeFile(dbFilePath, JSON.stringify(futureDb));
+    const futureRes = await state.loadDB();
+    assert.equal(state.isDegraded(), true);
+    assert.equal(futureRes.games.g1.name, 'Surviving Game');
+    const corruptFilesAfterFuture = (await fs.readdir(rootPath)).filter((f) => f.startsWith('library_db.json.corrupt.'));
+    assert.equal(corruptFilesAfterFuture.length, 4);
+    assert.equal(JSON.parse(await fs.readFile(dbFilePath, 'utf8')).schemaVersion, 999);
+
+    // Recover from future schema back to valid v3
+    await fs.writeFile(dbFilePath, JSON.stringify(validDb));
+    await state.loadDB();
+    assert.equal(state.isDegraded(), false);
+
+    // Corrupt primary AND corrupt .bak -> enters degraded mode
+    await fs.writeFile(dbFilePath, '{bad');
+    await fs.writeFile(`${dbFilePath}.bak`, '[]');
+    const degradedCorruptBak = await state.loadDB();
+    assert.equal(state.isDegraded(), true);
+    assert.equal(degradedCorruptBak.games.g1.name, 'Surviving Game');
+
+    // Recover back to healthy
+    await fs.writeFile(dbFilePath, JSON.stringify(validDb));
+    await fs.writeFile(`${dbFilePath}.bak`, JSON.stringify(validDb));
+    await state.loadDB();
+    assert.equal(state.isDegraded(), false);
+
+    // Transient ENOENT after prior load with .bak present -> recovers from .bak
+    await fs.unlink(dbFilePath);
+    const recoveredAfterEnoent = await state.loadDB();
+    assert.equal(state.isDegraded(), false);
+    assert.equal(recoveredAfterEnoent.games.g1.name, 'Surviving Game');
+
+    // Transient ENOENT after prior load with .bak absent -> enters degraded mode and retains cache
+    await fs.unlink(dbFilePath);
+    await fs.unlink(`${dbFilePath}.bak`);
+    const degradedAfterEnoent = await state.loadDB();
+    assert.equal(state.isDegraded(), true);
+    assert.equal(degradedAfterEnoent.games.g1.name, 'Surviving Game');
+});
+
+test('library-state: error logs sanitize <USER_DIR> paths and preserve errorChain/originalErrorChain for cyclic and non-Error values', async (t) => {
+    const errorLogs = [];
+    t.mock.method(console, 'error', (...args) => {
+        errorLogs.push(args);
+    });
+
+    const userDbPath = 'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\library_db.json';
+
+    // 1. Cyclic Error in loadDB
+    const cyclicErr = new Error('Failed reading C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\library_db.json');
+    cyclicErr.cause = cyclicErr;
+    const state1 = createLibraryState({
+        categoryState: null,
+        defaultGamesDir: 'D:/Games',
+        dialog: null,
+        fs: null,
+        fsSync: null,
+        dbFilePath: userDbPath,
+        loadDB: async () => {
+            throw cyclicErr;
+        }
+    });
+
+    await state1.loadDB();
+    assert.equal(state1.isDegraded(), true);
+    const libErrLog = errorLogs.find((l) => l[0] === '[LIBRARY_STATE] Storage load failed, entering degraded state:');
+    assert.ok(libErrLog, 'Expected [LIBRARY_STATE] error log');
+    assert.equal(libErrLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
+    assert.ok(Array.isArray(libErrLog[1].errorChain) && libErrLog[1].errorChain.length > 0);
+    assert.equal(libErrLog[1].errorChain[0].message.includes('alice'), false);
+
+    // 2. Non-Error thrown in migration + rollback failure
+    const unregister = registerMigrationForTest(1, async () => {
+        throw 'string migration failure at C:\\Users\\alice\\secret.json';
+    });
+    try {
+        const state2 = createLibraryState({
+            categoryState: {
+                loadCategoryState: async () => ({ version: 1, tree: [], assignments: {} }),
+                saveCategoryState: async () => {
+                    throw new Error('rollback failed at C:\\Users\\alice\\cat.json');
+                }
+            },
+            defaultGamesDir: 'D:/Games',
+            dialog: null,
+            fs: null,
+            fsSync: null,
+            dbFilePath: userDbPath,
+            loadDB: async () => ({ schemaVersion: 0 })
+        });
+
+        await state2.loadDB();
+        assert.equal(state2.isDegraded(), true);
+
+        const rollbackLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Secondary category rollback failed:');
+        assert.ok(rollbackLog, 'Expected rollback error log');
+        assert.equal(rollbackLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
+        assert.ok(Array.isArray(rollbackLog[1].rollbackErrorChain) && rollbackLog[1].rollbackErrorChain.length > 0);
+        assert.ok(Array.isArray(rollbackLog[1].originalErrorChain) && rollbackLog[1].originalErrorChain.length > 0);
+        assert.equal(rollbackLog[1].originalErrorChain[0].message.includes('alice'), false);
+
+        const runnerLog = errorLogs.find((l) => l[0] === '[STORAGE_MIGRATIONS] Migration runner failed, entering degraded state:');
+        assert.ok(runnerLog, 'Expected migration runner error log');
+        assert.equal(runnerLog[1].dbFilePath, '<USER_DIR>\\AppData\\Roaming\\YumeShelf\\library_db.json');
+        assert.ok(Array.isArray(runnerLog[1].errorChain) && runnerLog[1].errorChain.length > 0);
+        assert.equal(runnerLog[1].errorChain[0].message.includes('alice'), false);
+    } finally {
+        resetMigrationsForTest();
+        unregister();
+    }
 });
 

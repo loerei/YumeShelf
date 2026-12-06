@@ -6,6 +6,21 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.6.1] - working
+
+### What Changed
+- Fixed game playtime, custom names, favorites, and settings getting wiped if a drive was temporarily disconnected, a folder scan failed, an antivirus quarantined a game `.exe`, or a non-English game folder was renamed.
+- Fixed playtime getting lost or double-counted when closing a game while YumeShelf was scanning, editing game details, or installing an app update.
+- Fixed library path changes or temporary folder removals wiping saved game history and categories, and fixed renames reverting when launching another version of the same game.
+- Fixed rare database corruption on sudden power loss or crashes by flushing writes to disk and keeping an automatic backup copy.
+
+### For the Nerds
+- [storage] Added `fsync` (`handle.sync()`), single-serialization `writeAtomicJsonWithBackup`, `quarantineCorruptFile`, and `readJsonWithBackupRecovery` in `src/main/core/shared-io.ts`, integrated rolling `.bak` recovery and post-load `ENOENT` degraded guards in `src/main/library-state/index.ts` and `src/main/category-state/index.ts`, and bumped `CURRENT_SCHEMA_VERSION` to `3` (`archivedGames`, `committedSessionIds` via `migrationM2to3`).
+- [playtime] Converted `native/playtime-helper/src/main.rs` to a journal-only writer (`status: "pending_commit"`) using monotonic `std::time::Instant`, `EBUSY`/`EPERM` rename retry, and 5 MB rotating sanitized logs (`append_log_with_limit`); serialized `refreshSessions` and `launchTrackedGame` via `sessionQueue` in `src/main/playtime-session-manager.ts`, added idempotent `sessionId` deduplication and 4-tier + archive resolution in `finalizeTrackedSession`, and quarantined unmatched journals under `playtime-sessions/unmatched/`.
+- [library-state] Added `collectGameCandidatesDetailed` (`hadRootError`, `unreadableDirs`) in `scanner.ts`, upgraded `normalizeComparableText` to Unicode NFC (`\p{L}\p{N}`) with `buildArchiveRestoreMap` in `continuity.ts`, implemented soft-archival/auto-restoration, `sourceGameKey` concurrent merge, and `runnerConfig` preservation in `loader.ts`, added non-destructive `archiveOrphans` + `rewritePathPrefix` across `config.ts` and `migrations.ts`, and unified logical-group propagation, `serializedQueue` wrapping for `toggleAutoTranslate`, `isDegraded()` guards, and rollback across `actions.ts`.
+
+---
+
 ## [2.6.0] - 2026-12-05 — released
 
 ### What Changed

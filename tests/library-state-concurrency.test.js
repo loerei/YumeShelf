@@ -75,3 +75,42 @@ test('concurrent mutations and scans do not corrupt library_db.json or lose stat
     assert.ok(Array.isArray(finalDb.config.libraryPaths));
     assert.ok(finalDb.config.libraryPaths.includes(libDir));
 });
+
+test('concurrent toggleAutoTranslate, renameGame, and toggleFavorite serialize without lost updates', async () => {
+    const rootPath = await makeTempDir();
+    const libDir = path.join(rootPath, 'Library');
+    const dbFilePath = path.join(rootPath, 'library_db.json');
+
+    await writeExe(path.join(libDir, 'RJ555555_Target', 'Game.exe'));
+
+    const state = createLibraryState({
+        categoryState: null,
+        defaultGamesDir: libDir,
+        dialog: null,
+        fs,
+        fsSync,
+        dbFilePath
+    });
+
+    await state.loadGamesForConfig({
+        libraryPaths: [libDir],
+        maxDepth: 2
+    });
+
+    const initialDb = await state.loadDB();
+    const [targetKey] = Object.keys(initialDb.games);
+    assert.ok(targetKey);
+
+    await Promise.all([
+        state.toggleAutoTranslate(targetKey),
+        state.renameGame(targetKey, 'Serialized Custom Name'),
+        state.toggleFavorite(targetKey, true)
+    ]);
+
+    const finalContent = await fs.readFile(dbFilePath, 'utf8');
+    const finalDb = JSON.parse(finalContent);
+    assert.equal(finalDb.games[targetKey].autoTranslate, true);
+    assert.equal(finalDb.games[targetKey].name, 'Serialized Custom Name');
+    assert.equal(finalDb.games[targetKey].customName, true);
+    assert.equal(finalDb.games[targetKey].favorite, true);
+});

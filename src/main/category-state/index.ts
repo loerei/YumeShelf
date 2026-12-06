@@ -12,8 +12,12 @@ import {
     CategoryState
 } from './tree-utils';
 import {
-    writeAtomicJson,
-    readJsonWithRetry,
+    sanitizeUserPaths,
+    extractSanitizedCauseChain
+} from '../../shared/path-sanitizer';
+import {
+    writeAtomicJsonWithBackup,
+    readJsonWithBackupRecovery,
     createSerializedQueue,
     AtomicFsAdapter
 } from '../core/shared-io';
@@ -48,8 +52,12 @@ export function createCategoryState({
     retryDelayMs
 }: CategoryStateOptions): CategoryStateService {
     let cachedState: CategoryState | null = null;
+    let hasLoadedPersistentState = false;
     let isDegradedState = false;
     const serializedQueue = createSerializedQueue();
+
+    const isPlainRecord = (raw: unknown): raw is Record<string, unknown> =>
+        raw !== null && typeof raw === 'object' && !Array.isArray(raw);
 
     const isDegraded = (): boolean => isDegradedState;
 
@@ -62,72 +70,69 @@ export function createCategoryState({
             };
         }
 
-        try {
-            if (typeof fs.stat === 'function') {
-                try {
-                    const stats = await fs.stat(stateFile);
-                    if (stats?.size === 0) {
-                        isDegradedState = true;
-                        return cachedState || {
-                            version: CATEGORY_STATE_VERSION,
-                            tree: [],
-                            assignments: {}
-                        };
-                    }
-                } catch (statErr: any) {
-                    if (statErr?.code === 'ENOENT') {
-                        isDegradedState = false;
-                        return {
-                            version: CATEGORY_STATE_VERSION,
-                            tree: [],
-                            assignments: {}
-                        };
-                    }
-                }
-            }
+        const recovery = await readJsonWithBackupRecovery<Record<string, unknown>>(stateFile, {
+            fs,
+            retryCount,
+            retryDelayMs,
+            hasLoadedBefore: hasLoadedPersistentState,
+            validate: isPlainRecord
+        });
 
-            const raw = await readJsonWithRetry(stateFile, {
-                fs,
-                retryCount,
-                retryDelayMs
-            });
-            const normalized = normalizeCategoryState(raw);
-            cachedState = normalized;
+        if (recovery.status === 'cold-start') {
             isDegradedState = false;
-            // Pure read: do not write to disk on load
-            return normalized;
-        } catch (error: any) {
-            if (error?.code === 'ENOENT') {
-                isDegradedState = false;
-                return {
-                    version: CATEGORY_STATE_VERSION,
-                    tree: [],
-                    assignments: {}
-                };
-            }
+            return {
+                version: CATEGORY_STATE_VERSION,
+                tree: [],
+                assignments: {}
+            };
+        }
+
+        if (recovery.status === 'degraded') {
             isDegradedState = true;
+            console.error('[CATEGORY_STATE] Storage load failed, entering degraded state:', {
+                stateFile: sanitizeUserPaths(stateFile),
+                reason: recovery.reason,
+                errorChain: recovery.error !== undefined ? extractSanitizedCauseChain(recovery.error) : [],
+                backupErrorChain: recovery.backupError !== undefined ? extractSanitizedCauseChain(recovery.backupError) : undefined
+            });
             return cachedState || {
                 version: CATEGORY_STATE_VERSION,
                 tree: [],
                 assignments: {}
             };
         }
+
+        hasLoadedPersistentState = true;
+        if (recovery.status === 'restored') {
+            console.warn('[CATEGORY_STATE][BACKUP_RESTORED] Recovered category state from rolling .bak snapshot:', {
+                stateFile: sanitizeUserPaths(stateFile)
+            });
+        }
+
+        const normalized = normalizeCategoryState(recovery.data);
+        cachedState = normalized;
+        isDegradedState = false;
+        // Pure read: do not write to disk on load
+        return normalized;
     }
 
     async function persistCategoryStateDirectly(nextState: CategoryState): Promise<CategoryState> {
         if (isDegraded()) {
-            console.warn('[CATEGORY_STATE] Persistence aborted: category state is in DEGRADED state.');
+            console.warn('[CATEGORY_STATE] Persistence aborted: category state is in DEGRADED state.', {
+                stateFile: sanitizeUserPaths(stateFile)
+            });
             return cachedState || nextState;
         }
 
         const normalized = normalizeCategoryState(nextState);
         if (stateFile) {
-            await writeAtomicJson(stateFile, normalized, {
+            await writeAtomicJsonWithBackup(stateFile, normalized, {
                 fs,
                 retryCount,
                 retryDelayMs
             });
             cachedState = normalized;
+            hasLoadedPersistentState = true;
         }
         return normalized;
     }

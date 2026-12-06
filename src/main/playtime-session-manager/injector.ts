@@ -1,6 +1,7 @@
 import { spawn, execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { assertPlaytimeHelperExists, resolvePlaytimeHelperPath } from '../playtime-helper-paths';
+import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
 
 export function isPidAlive(pid: number): boolean {
     if (!Number.isInteger(pid) || pid <= 0) {
@@ -64,14 +65,18 @@ export async function injectRunInBackgroundDll({ app, log, readSessionJournal, d
                 }
                 execFile(injectorPath, [journal.rootPid.toString(), payloadPath], (error, stdout, stderr) => {
                     if (error) {
-                        console.error('[PLAYTIME][SESSIONS] DLL injection failed:', error, stderr);
+                        console.error('[PLAYTIME][SESSIONS] DLL injection failed:', {
+                            rootPid: journal.rootPid,
+                            errorChain: extractSanitizedCauseChain(error),
+                            stderr: stderr ? sanitizeUserPaths(stderr) : ''
+                        });
                     } else if (typeof log === 'function') {
                         log(`DLL injection successful: ${stdout}`);
                     }
                 });
                 return;
             }
-            if (journal.status === 'failed' || journal.status === 'completed') {
+            if (journal.status === 'failed' || journal.status === 'completed' || journal.status === 'pending_commit') {
                 return;
             }
         } catch {

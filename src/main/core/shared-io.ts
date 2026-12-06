@@ -4,27 +4,60 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import {
+    sanitizeUserPaths,
+    extractSanitizedCauseChain
+} from '../../shared/path-sanitizer';
+
+export interface AtomicFileHandle {
+    writeFile(data: string, encoding?: BufferEncoding): Promise<void>;
+    sync(): Promise<void>;
+    close(): Promise<void>;
+}
 
 export interface AtomicFsAdapter {
     writeFile(path: string, data: string): Promise<void>;
+    open?(path: string, flags: string): Promise<AtomicFileHandle>;
     readFile?(path: string, options?: any): Promise<string>;
     stat?(path: string): Promise<{ size?: number; [key: string]: any }>;
     rename?(oldPath: string, newPath: string): Promise<void>;
+    copyFile?(src: string, dest: string): Promise<void>;
     unlink?(path: string): Promise<void>;
     mkdir?(path: string, options?: any): Promise<void>;
 }
 
-export async function writeAtomicJson(
+export interface AtomicWriteOptions {
+    fs?: AtomicFsAdapter;
+    tmpSuffix?: string;
+    retryCount?: number;
+    retryDelayMs?: number;
+}
+
+export interface BackupRecoveryOptions<T> {
+    fs?: AtomicFsAdapter;
+    retryCount?: number;
+    retryDelayMs?: number;
+    hasLoadedBefore?: boolean;
+    validate?: (raw: unknown) => raw is T;
+    onBackupRestored?: (recovered: T) => void | Promise<void>;
+}
+
+export type BackupRecoveryResult<T> =
+    | { status: 'ok'; data: T }
+    | { status: 'cold-start' }
+    | { status: 'restored'; data: T }
+    | {
+        status: 'degraded';
+        reason: 'zero-byte-file' | 'read-error' | 'invalid-shape' | 'missing-after-load';
+        error?: unknown;
+        backupError?: unknown;
+      };
+
+async function writeAtomicString(
     filePath: string,
-    data: unknown,
-    options?: {
-        fs?: AtomicFsAdapter;
-        tmpSuffix?: string;
-        retryCount?: number;
-        retryDelayMs?: number;
-    }
+    json: string,
+    options?: AtomicWriteOptions
 ): Promise<void> {
-    const json = JSON.stringify(data, null, 2);
     const parentDir = path.dirname(filePath);
 
     if (options?.fs) {
@@ -42,9 +75,9 @@ export async function writeAtomicJson(
     const tmpSuffix = options?.tmpSuffix || `tmp.${process.pid}.${Date.now()}.${highEntropy}`;
     const tmpPath = `${filePath}.${tmpSuffix}`;
 
-    const writeFileFn = options?.fs
-        ? (p: string, d: string) => options.fs!.writeFile(p, d)
-        : (p: string, d: string) => fs.writeFile(p, d, 'utf8');
+    const openFn: ((p: string, flags: string) => Promise<AtomicFileHandle>) | null = options?.fs
+        ? (typeof options.fs.open === 'function' ? (p, flags) => options.fs!.open!(p, flags) : null)
+        : (p, flags) => fs.open(p, flags);
 
     const renameFn = options?.fs?.rename
         ? (oldP: string, newP: string) => options.fs!.rename!(oldP, newP)
@@ -54,8 +87,17 @@ export async function writeAtomicJson(
         ? async (p: string) => { await options.fs!.unlink?.(p); }
         : async (p: string) => { await fs.unlink(p); };
 
+    let handle: AtomicFileHandle | undefined;
     try {
-        await writeFileFn(tmpPath, json);
+        if (openFn) {
+            handle = await openFn(tmpPath, 'w');
+            await handle.writeFile(json, 'utf8');
+            await handle.sync();
+            await handle.close();
+            handle = undefined;
+        } else {
+            await options!.fs!.writeFile(tmpPath, json);
+        }
 
         const retryCount = options?.retryCount ?? 3;
         const retryDelayMs = options?.retryDelayMs ?? 40;
@@ -76,6 +118,9 @@ export async function writeAtomicJson(
             }
         }
     } catch (error) {
+        if (handle) {
+            await handle.close().catch(() => {});
+        }
         try {
             await unlinkFn(tmpPath);
         } catch {
@@ -83,6 +128,202 @@ export async function writeAtomicJson(
         }
         throw error;
     }
+}
+
+export async function writeAtomicJson(
+    filePath: string,
+    data: unknown,
+    options?: AtomicWriteOptions
+): Promise<void> {
+    const json = JSON.stringify(data, null, 2);
+    await writeAtomicString(filePath, json, options);
+}
+
+export async function writeAtomicJsonWithBackup(
+    filePath: string,
+    data: unknown,
+    options?: AtomicWriteOptions
+): Promise<void> {
+    const json = JSON.stringify(data, null, 2);
+    await writeAtomicString(filePath, json, options);
+
+    try {
+        await writeAtomicString(`${filePath}.bak`, json, options);
+    } catch (backupErr) {
+        console.warn('[SHARED_IO][BACKUP_WRITE_FAIL] Failed to update rolling .bak snapshot:', {
+            filePath: sanitizeUserPaths(filePath),
+            errorChain: extractSanitizedCauseChain(backupErr)
+        });
+    }
+}
+
+export async function quarantineCorruptFile(
+    filePath: string,
+    options?: { fs?: AtomicFsAdapter }
+): Promise<string | null> {
+    const quarantinePath = `${filePath}.corrupt.${Date.now()}`;
+    try {
+        if (options?.fs) {
+            if (typeof options.fs.rename === 'function') {
+                await options.fs.rename(filePath, quarantinePath);
+            } else if (typeof options.fs.copyFile === 'function') {
+                await options.fs.copyFile(filePath, quarantinePath);
+                await options.fs.unlink?.(filePath);
+            } else if (typeof options.fs.readFile === 'function') {
+                const raw = await options.fs.readFile(filePath, 'utf8');
+                await options.fs.writeFile(quarantinePath, raw);
+                await options.fs.unlink?.(filePath);
+            } else {
+                throw new Error('No rename or copyFile available on fs adapter');
+            }
+        } else {
+            await fs.rename(filePath, quarantinePath);
+        }
+        return quarantinePath;
+    } catch (quarantineErr) {
+        console.warn('[SHARED_IO][QUARANTINE_FAIL] Failed to quarantine corrupt file:', {
+            filePath: sanitizeUserPaths(filePath),
+            errorChain: extractSanitizedCauseChain(quarantineErr)
+        });
+        return null;
+    }
+}
+
+export async function readJsonWithBackupRecovery<T = any>(
+    filePath: string,
+    options: BackupRecoveryOptions<T> = {}
+): Promise<BackupRecoveryResult<T>> {
+    const statFn: ((p: string) => Promise<{ size?: number; [key: string]: any }>) | null = options.fs
+        ? (typeof options.fs.stat === 'function' ? (p) => options.fs!.stat!(p) : null)
+        : (p) => fs.stat(p);
+
+    const tryRecoverFromBackup = async (
+        primaryReason: 'cold-start' | 'zero-byte-file' | 'read-error' | 'invalid-shape' | 'missing-after-load',
+        primaryError?: unknown
+    ): Promise<BackupRecoveryResult<T>> => {
+        const bakPath = `${filePath}.bak`;
+
+        if (statFn) {
+            try {
+                const bakStats = await statFn(bakPath);
+                if (bakStats?.size === 0) {
+                    return {
+                        status: 'degraded',
+                        reason: primaryReason === 'cold-start' ? 'zero-byte-file' : primaryReason,
+                        error: primaryError,
+                        backupError: new Error('Backup file is 0 bytes')
+                    };
+                }
+            } catch (bakStatErr: any) {
+                if (bakStatErr?.code === 'ENOENT') {
+                    if (primaryReason === 'cold-start') {
+                        return { status: 'cold-start' };
+                    }
+                    return {
+                        status: 'degraded',
+                        reason: primaryReason,
+                        error: primaryError,
+                        backupError: bakStatErr
+                    };
+                }
+            }
+        }
+
+        let bakRaw: unknown;
+        try {
+            bakRaw = await readJsonWithRetry<unknown>(bakPath, {
+                fs: options.fs,
+                retryCount: options.retryCount,
+                retryDelayMs: options.retryDelayMs
+            });
+        } catch (backupErr: any) {
+            if (backupErr?.code === 'ENOENT' && primaryReason === 'cold-start') {
+                return { status: 'cold-start' };
+            }
+            return {
+                status: 'degraded',
+                reason: primaryReason === 'cold-start' ? 'read-error' : primaryReason,
+                error: primaryError,
+                backupError: backupErr
+            };
+        }
+
+        if (options.validate && !options.validate(bakRaw)) {
+            return {
+                status: 'degraded',
+                reason: primaryReason === 'cold-start' ? 'invalid-shape' : primaryReason,
+                error: primaryError,
+                backupError: new Error('Invalid backup JSON root shape: expected plain object')
+            };
+        }
+
+        try {
+            await writeAtomicJson(filePath, bakRaw, {
+                fs: options.fs,
+                retryCount: options.retryCount,
+                retryDelayMs: options.retryDelayMs
+            });
+        } catch (restoreWriteErr) {
+            return {
+                status: 'degraded',
+                reason: 'read-error',
+                error: primaryError,
+                backupError: restoreWriteErr
+            };
+        }
+
+        if (options.onBackupRestored) {
+            await options.onBackupRestored(bakRaw as T);
+        }
+
+        return { status: 'restored', data: bakRaw as T };
+    };
+
+    const handlePrimaryMissing = async (enoentErr: unknown): Promise<BackupRecoveryResult<T>> => {
+        if (options.hasLoadedBefore) {
+            return tryRecoverFromBackup('missing-after-load', enoentErr);
+        }
+        return tryRecoverFromBackup('cold-start', enoentErr);
+    };
+
+    if (statFn) {
+        try {
+            const stats = await statFn(filePath);
+            if (stats?.size === 0) {
+                await quarantineCorruptFile(filePath, { fs: options.fs });
+                return tryRecoverFromBackup('zero-byte-file');
+            }
+        } catch (statErr: any) {
+            if (statErr?.code === 'ENOENT') {
+                return handlePrimaryMissing(statErr);
+            }
+        }
+    }
+
+    let raw: unknown;
+    try {
+        raw = await readJsonWithRetry<unknown>(filePath, {
+            fs: options.fs,
+            retryCount: options.retryCount,
+            retryDelayMs: options.retryDelayMs
+        });
+    } catch (err: any) {
+        if (err?.code === 'ENOENT') {
+            return handlePrimaryMissing(err);
+        }
+        await quarantineCorruptFile(filePath, { fs: options.fs });
+        return tryRecoverFromBackup('read-error', err);
+    }
+
+    if (options.validate && !options.validate(raw)) {
+        await quarantineCorruptFile(filePath, { fs: options.fs });
+        return tryRecoverFromBackup(
+            'invalid-shape',
+            new Error('Invalid JSON root shape: expected plain object')
+        );
+    }
+
+    return { status: 'ok', data: raw as T };
 }
 
 export async function readJsonWithRetry<T = any>(

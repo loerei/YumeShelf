@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
@@ -156,7 +157,7 @@ export class TranslationSecretStore {
     const encryptedBuffer = this.#safeStorage.encryptString(payload);
     await this.#fsImpl.mkdir(path.dirname(this.#secretsFilePath), { recursive: true });
 
-    const tmpPath = `${this.#secretsFilePath}.tmp.${this.#nowProvider()}.${Math.random().toString(36).slice(2, 8)}`;
+    const tmpPath = `${this.#secretsFilePath}.tmp.${this.#nowProvider()}.${crypto.randomBytes(4).toString('hex')}`;
     let handle: fs.promises.FileHandle | null = null;
     try {
       handle = await this.#fsImpl.open(tmpPath, 'w', 0o600);

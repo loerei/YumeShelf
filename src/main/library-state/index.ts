@@ -360,7 +360,7 @@ export function createLibraryState(options: LibraryContext) {
         changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
         toggleRunInBackground: (gameKey: string) => serializedQueue(() => toggleRunInBackground(context, gameKey)),
-        toggleAutoTranslate: (gameKey: string) => toggleAutoTranslate(context, gameKey),
+        toggleAutoTranslate: (gameKey: string) => serializedQueue(() => toggleAutoTranslate(context, gameKey)),
         setFolderAlias: (folderPath: string, alias: string, targetPlatform?: PlatformInput) => serializedQueue(() => setFolderAlias(context, folderPath, alias, targetPlatform || context.targetPlatform)),
         updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(context, updates, targetPlatform)),
         addManualGameCore: (targetPath: string, options?: actions.AddManualGameOptions) =>

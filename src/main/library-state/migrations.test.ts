@@ -1762,4 +1762,168 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect(migrated.committedSessionIds).toEqual(['s1', 's2']);
     });
   });
+
+  describe('Ticket 04 — canonicalizeStoredGames archiveOrphans, auto-promotion & prototype safety', () => {
+    it('archiveOrphans: true excludes uncontained entries from nextGames, archives them, and retains catState.assignments', async () => {
+      const catState: any = {
+        assignments: {
+          'game:folder:keep|exe:run': ['Action'],
+          'game:folder:orphan|exe:run': ['RPG']
+        }
+      };
+      const categoryState = {
+        loadCategoryState: vi.fn(async () => catState),
+        saveCategoryState: vi.fn(async (next: any) => { Object.assign(catState, next); }),
+        isDegraded: () => false
+      };
+
+      const db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games/keep'] },
+        games: {
+          Keep: {
+            folderPath: '/games/keep/Keep',
+            exePath: '/games/keep/Keep/run.sh',
+            folderName: 'Keep',
+            playtime: 100
+          },
+          Orphan: {
+            folderPath: '/games/removed/Orphan',
+            exePath: '/games/removed/Orphan/run.sh',
+            folderName: 'Orphan',
+            playtime: 500,
+            customName: true,
+            name: 'My Orphan',
+            favorite: true,
+            runnerConfig: { proton: '9.0' },
+            es3Password: 'secret',
+            saveFolderOverride: '/saves/orphan'
+          }
+        },
+        archivedGames: {},
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(db, categoryState, ['/games/keep'], 'linux', {
+        archiveOrphans: true,
+        archiveReason: 'library-path-removed'
+      });
+
+      expect(db.games['Keep']).toBeDefined();
+      expect(db.games['Orphan']).toBeUndefined();
+      expect(db.archivedGames['Orphan']).toBeDefined();
+      expect(db.archivedGames['Orphan'].archiveReason).toBe('library-path-removed');
+      expect(db.archivedGames['Orphan'].archivedFromKey).toBe('Orphan');
+      expect(typeof db.archivedGames['Orphan'].archivedAt).toBe('number');
+      expect(db.archivedGames['Orphan'].playtime).toBe(500);
+      expect(db.archivedGames['Orphan'].runnerConfig).toEqual({ proton: '9.0' });
+      expect(catState.assignments['game:folder:orphan|exe:run']).toEqual(['RPG']);
+    });
+
+    it('auto-promotes matching path-archived games back into nextGames, strips archive fields, and leaves missing-on-scan archived', async () => {
+      const db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games/readded'] },
+        games: {},
+        archivedGames: {
+          RestoredGame: {
+            folderPath: '/games/readded/RestoredGame',
+            exePath: '/games/readded/RestoredGame/run.sh',
+            folderName: 'RestoredGame',
+            playtime: 750,
+            archivedAt: 1000,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'RestoredGame'
+          },
+          MissingOnScanGame: {
+            folderPath: '/games/readded/MissingOnScanGame',
+            exePath: '/games/readded/MissingOnScanGame/run.sh',
+            folderName: 'MissingOnScanGame',
+            playtime: 200,
+            archivedAt: 1000,
+            archiveReason: 'missing-on-scan',
+            archivedFromKey: 'MissingOnScanGame'
+          }
+        },
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(db, null, ['/games/readded'], 'linux');
+
+      expect(db.games['RestoredGame']).toBeDefined();
+      expect(db.games['RestoredGame'].playtime).toBe(750);
+      expect(db.games['RestoredGame'].archivedAt).toBeUndefined();
+      expect(db.games['RestoredGame'].archiveReason).toBeUndefined();
+      expect(db.games['RestoredGame'].archivedFromKey).toBeUndefined();
+      expect(db.archivedGames['RestoredGame']).toBeUndefined();
+
+      expect(db.games['MissingOnScanGame']).toBeUndefined();
+      expect(db.archivedGames['MissingOnScanGame']).toBeDefined();
+      expect(db.archivedGames['MissingOnScanGame'].archiveReason).toBe('missing-on-scan');
+    });
+
+    it('remaps fallbackOldId -> canonicalId in catState.assignments when a path:-keyed archived game is promoted under a different root depth', async () => {
+      const catState: any = {
+        assignments: {
+          'path:a': ['ShortName']
+        }
+      };
+      const categoryState = {
+        loadCategoryState: vi.fn(async () => catState),
+        saveCategoryState: vi.fn(async (next: any) => { Object.assign(catState, next); }),
+        isDegraded: () => false
+      };
+
+      const db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games'] },
+        games: {},
+        archivedGames: {
+          a: {
+            folderPath: '/games/sub/a',
+            exePath: '/games/sub/a/x.sh',
+            folderName: 'a',
+            archivedAt: 1000,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'a'
+          }
+        },
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(db, categoryState, ['/games'], 'linux');
+
+      expect(db.games['sub/a']).toBeDefined();
+      expect(db.archivedGames['a']).toBeUndefined();
+      expect(catState.assignments['path:sub/a']).toEqual(['ShortName']);
+      expect(catState.assignments['path:a']).toBeUndefined();
+    });
+
+    it('preserves runnerConfig across merges when incoming record has runnerConfig: undefined and strips __proto__/constructor/prototype keys', async () => {
+      const pollutedGames = JSON.parse(
+        '{"__proto__":{"polluted":true,"folderPath":"/games/p"},"constructor":{"folderPath":"/games/c"},"prototype":{"folderPath":"/games/pr"},"Game":{"folderPath":"/games/Game","exePath":"/games/Game/run.sh","runnerConfig":{"wine":"ge"}}}'
+      );
+      const pollutedArchived = JSON.parse(
+        '{"__proto__":{"polluted":true,"folderPath":"/games/pa"},"constructor":{"folderPath":"/games/ca"},"prototype":{"folderPath":"/games/pra"},"Game":{"folderPath":"/games/Game","exePath":"/games/Game/run.sh","runnerConfig":null,"archivedAt":100,"archiveReason":"library-path-removed","archivedFromKey":"Game"}}'
+      );
+      pollutedArchived.Game.runnerConfig = undefined;
+
+      const db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games'] },
+        games: pollutedGames,
+        archivedGames: pollutedArchived,
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(db, null, ['/games'], 'linux');
+
+      expect(Object.getPrototypeOf(db.games)).toBe(Object.prototype);
+      expect(Object.getPrototypeOf(db.archivedGames)).toBe(Object.prototype);
+      expect(({} as any).polluted).toBeUndefined();
+      expect(Object.keys(db.games)).toEqual(['Game']);
+      expect(Object.keys(db.archivedGames)).toEqual([]);
+      expect(db.games['Game'].runnerConfig).toEqual({ wine: 'ge' });
+    });
+  });
 });

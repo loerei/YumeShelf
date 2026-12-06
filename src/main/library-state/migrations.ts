@@ -82,6 +82,71 @@ export type StorageMigrationFunction = (
 export interface CanonicalizeOptions {
   isBootstrapMigration?: boolean;
   purgeOrphans?: boolean;
+  archiveOrphans?: boolean;
+  archiveReason?: ArchivedGameReason;
+}
+
+function mergeCanonicalGameRecord(
+  existing: Record<string, any> | undefined,
+  record: Record<string, any>,
+  canonicalGameKey: string
+): Record<string, any> {
+  if (!existing) {
+    const created: Record<string, any> = {
+      ...record,
+      gameKey: canonicalGameKey,
+      relativePath: canonicalGameKey
+    };
+    delete created.migratedFromGameKey;
+    return created;
+  }
+
+  const merged: Record<string, any> = {
+    ...existing,
+    ...record,
+    gameKey: canonicalGameKey,
+    relativePath: canonicalGameKey,
+    favorite: !!(existing.favorite || record.favorite),
+    manual: !!(existing.manual || record.manual),
+    autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
+    runInBackground: !!(existing.runInBackground || record.runInBackground),
+    engine: existing.engine || record.engine || null,
+    platform: existing.platform || record.platform,
+    exePath: existing.manual
+      ? existing.exePath
+      : record.manual
+      ? record.exePath
+      : existing.exePath || record.exePath,
+    folderPath: existing.folderPath || record.folderPath,
+    folderName: existing.folderName || record.folderName,
+    sizeBytes:
+      typeof existing.sizeBytes === 'number'
+        ? existing.sizeBytes
+        : record.sizeBytes,
+    sizeMtime:
+      typeof existing.sizeMtime === 'number'
+        ? existing.sizeMtime
+        : record.sizeMtime,
+    playtime: Math.max(existing.playtime || 0, record.playtime || 0),
+    lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
+    name: existing.customName
+      ? existing.name
+      : record.customName
+      ? record.name
+      : existing.name || record.name,
+    customName: !!(existing.customName || record.customName),
+    saveFolderOverride:
+      existing.saveFolderOverride || record.saveFolderOverride,
+    es3Password:
+      existing.es3Password || record.es3Password,
+    runnerConfig: existing.runnerConfig || record.runnerConfig,
+    dateAdded: Math.min(
+      existing.dateAdded || Date.now(),
+      record.dateAdded || Date.now()
+    )
+  };
+  delete merged.migratedFromGameKey;
+  return merged;
 }
 
 export async function canonicalizeStoredGames(
@@ -114,6 +179,7 @@ export async function canonicalizeStoredGames(
   const remappedOldIds = new Set<string>();
   const pendingCategoryMerges = new Map<string, Set<string>>();
   const nextGames: Record<string, any> = {};
+  const nextArchivedGames: Record<string, ArchivedGameRecord> = {};
   const uncontainedEntries: Array<[string, any]> = [];
   const survivingLogicalIds = new Set<string>();
   let catMutated = false;
@@ -141,11 +207,7 @@ export async function canonicalizeStoredGames(
       continue;
     }
 
-    if (
-      legacyKey === '__proto__' ||
-      legacyKey === 'constructor' ||
-      legacyKey === 'prototype'
-    ) {
+    if (!isSafeRecordKey(legacyKey)) {
       console.warn('[STORAGE_CANONICALIZE] Blocked prototype pollution legacy key:', {
         legacyKey
       });
@@ -178,9 +240,7 @@ export async function canonicalizeStoredGames(
       if (
         typeof canonicalGameKey !== 'string' ||
         !canonicalGameKey.trim() ||
-        canonicalGameKey === '__proto__' ||
-        canonicalGameKey === 'constructor' ||
-        canonicalGameKey === 'prototype'
+        !isSafeRecordKey(canonicalGameKey)
       ) {
         console.warn('[STORAGE_CANONICALIZE] Blocked unsafe canonical game key:', {
           legacyKey,
@@ -207,58 +267,7 @@ export async function canonicalizeStoredGames(
         ? nextGames[canonicalGameKey]
         : undefined;
 
-      if (existing) {
-        nextGames[canonicalGameKey] = {
-          ...existing,
-          ...record,
-          gameKey: canonicalGameKey,
-          relativePath: canonicalGameKey,
-          favorite: !!(existing.favorite || record.favorite),
-          manual: !!(existing.manual || record.manual),
-          autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
-          runInBackground: !!(existing.runInBackground || record.runInBackground),
-          engine: existing.engine || record.engine || null,
-          platform: existing.platform || record.platform,
-          exePath: existing.manual
-            ? existing.exePath
-            : record.manual
-            ? record.exePath
-            : existing.exePath || record.exePath,
-          folderPath: existing.folderPath || record.folderPath,
-          folderName: existing.folderName || record.folderName,
-          sizeBytes:
-            typeof existing.sizeBytes === 'number'
-              ? existing.sizeBytes
-              : record.sizeBytes,
-          sizeMtime:
-            typeof existing.sizeMtime === 'number'
-              ? existing.sizeMtime
-              : record.sizeMtime,
-          playtime: Math.max(existing.playtime || 0, record.playtime || 0),
-          lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
-          name: existing.customName
-            ? existing.name
-            : record.customName
-            ? record.name
-            : existing.name || record.name,
-          customName: !!(existing.customName || record.customName),
-          saveFolderOverride:
-            existing.saveFolderOverride || record.saveFolderOverride,
-          es3Password:
-            existing.es3Password || record.es3Password,
-          dateAdded: Math.min(
-            existing.dateAdded || Date.now(),
-            record.dateAdded || Date.now()
-          )
-        };
-      } else {
-        nextGames[canonicalGameKey] = {
-          ...record,
-          gameKey: canonicalGameKey,
-          relativePath: canonicalGameKey
-        };
-      }
-      delete nextGames[canonicalGameKey]?.migratedFromGameKey;
+      nextGames[canonicalGameKey] = mergeCanonicalGameRecord(existing, record, canonicalGameKey);
 
       if (canonicalGameKey !== legacyKey) {
         migratedCount++;
@@ -290,8 +299,109 @@ export async function canonicalizeStoredGames(
     }
   }
 
+  // Pass 1A-Archive: Rebuild nextArchivedGames & Auto-Promote Matching Archived Games
+  if (isPlainObject(db.archivedGames)) {
+    for (const [archiveKey, archivedEntry] of Object.entries(db.archivedGames)) {
+      if (!isSafeRecordKey(archiveKey) || !isPlainObject(archivedEntry)) {
+        continue;
+      }
+
+      const archivedRecord = archivedEntry as ArchivedGameRecord;
+      const isPathArchive =
+        archivedRecord.archiveReason === 'library-path-removed' ||
+        archivedRecord.archiveReason === 'library-path-changed' ||
+        archivedRecord.archiveReason === 'library-setup-replaced';
+
+      const matchingRoot =
+        isPathArchive &&
+        typeof archivedRecord.folderPath === 'string' &&
+        archivedRecord.folderPath.trim()
+          ? subsumedRoots.find((root) =>
+              isSubsumedBy(archivedRecord.folderPath, root, targetPlatform)
+            )
+          : undefined;
+
+      const isStrictlySubsumed =
+        matchingRoot !== undefined &&
+        normalizePathForPlatform(archivedRecord.folderPath, targetPlatform) !==
+          normalizePathForPlatform(matchingRoot, targetPlatform);
+
+      if (matchingRoot && isStrictlySubsumed) {
+        const canonicalGameKey = buildGameKey(
+          matchingRoot,
+          archivedRecord.folderPath,
+          targetPlatform
+        );
+
+        if (
+          typeof canonicalGameKey === 'string' &&
+          canonicalGameKey.trim() &&
+          isSafeRecordKey(canonicalGameKey)
+        ) {
+          const {
+            archivedAt: _archivedAt,
+            archiveReason: _archiveReason,
+            archivedFromKey: _archivedFromKey,
+            ...restRecord
+          } = archivedRecord;
+
+          const fallbackOldId = buildLogicalGameId({
+            ...restRecord,
+            gameKey: archiveKey,
+            relativePath: restRecord.relativePath || archiveKey
+          });
+          const canonicalId = buildLogicalGameId({
+            ...restRecord,
+            gameKey: canonicalGameKey,
+            relativePath: canonicalGameKey
+          });
+          survivingLogicalIds.add(fallbackOldId);
+          survivingLogicalIds.add(canonicalId);
+
+          const existing = Object.prototype.hasOwnProperty.call(nextGames, canonicalGameKey)
+            ? nextGames[canonicalGameKey]
+            : undefined;
+          nextGames[canonicalGameKey] = mergeCanonicalGameRecord(
+            existing,
+            restRecord,
+            canonicalGameKey
+          );
+
+          if (canonicalGameKey !== archiveKey) {
+            migratedCount++;
+          }
+
+          const newGameId = buildLogicalGameId(nextGames[canonicalGameKey]);
+          survivingLogicalIds.add(newGameId);
+
+          if (newGameId === fallbackOldId) {
+            stationaryIds.add(newGameId);
+          } else {
+            remappedOldIds.add(fallbackOldId);
+            if (
+              Array.isArray(initialAssignments[fallbackOldId]) &&
+              initialAssignments[fallbackOldId].length > 0
+            ) {
+              let mergeSet = pendingCategoryMerges.get(newGameId);
+              if (!mergeSet) {
+                mergeSet = new Set<string>();
+                pendingCategoryMerges.set(newGameId, mergeSet);
+              }
+              for (const cat of initialAssignments[fallbackOldId]) {
+                mergeSet.add(cat);
+              }
+            }
+          }
+          continue;
+        }
+      }
+
+      nextArchivedGames[archiveKey] = archivedRecord;
+    }
+  }
+
   // Pass 1B: Uncontained Records Retention Sweep
-  if (options?.purgeOrphans !== true) {
+  if (options?.purgeOrphans !== true && options?.archiveOrphans !== true) {
     for (const [legacyKey, record] of uncontainedEntries) {
       if (Object.prototype.hasOwnProperty.call(nextGames, legacyKey)) {
         const existing = nextGames[legacyKey];
@@ -312,6 +422,7 @@ export async function canonicalizeStoredGames(
             existing.saveFolderOverride || record.saveFolderOverride,
           es3Password:
             existing.es3Password || record.es3Password,
+          runnerConfig: existing.runnerConfig || record.runnerConfig,
           dateAdded: Math.min(
             existing.dateAdded || Date.now(),
             record.dateAdded || Date.now()
@@ -394,8 +505,51 @@ export async function canonicalizeStoredGames(
     }
   }
 
-  // Pass 2: Orphan Evaluation & Category Purge Sweep
-  if (options?.purgeOrphans === true) {
+  // Pass 2: Orphan Evaluation & Archive / Category Purge Sweep
+  if (options?.archiveOrphans === true) {
+    const now = Date.now();
+    const reason: ArchivedGameReason = options.archiveReason || 'library-path-removed';
+    for (const [legacyKey, record] of uncontainedEntries) {
+      if (!isSafeRecordKey(legacyKey)) {
+        continue;
+      }
+      const existing = Object.prototype.hasOwnProperty.call(nextArchivedGames, legacyKey)
+        ? nextArchivedGames[legacyKey]
+        : undefined;
+      if (existing) {
+        nextArchivedGames[legacyKey] = {
+          ...existing,
+          ...record,
+          archivedAt: now,
+          archiveReason: reason,
+          archivedFromKey: legacyKey,
+          playtime: Math.max(existing.playtime || 0, record.playtime || 0),
+          lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
+          favorite: !!(existing.favorite || record.favorite),
+          manual: !!(existing.manual || record.manual),
+          autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
+          runInBackground: !!(existing.runInBackground || record.runInBackground),
+          customName: !!(existing.customName || record.customName),
+          name: existing.customName
+            ? existing.name
+            : record.customName
+            ? record.name
+            : existing.name || record.name,
+          runnerConfig: existing.runnerConfig || record.runnerConfig,
+          es3Password: existing.es3Password || record.es3Password,
+          saveFolderOverride: existing.saveFolderOverride || record.saveFolderOverride,
+          dateAdded: Math.min(existing.dateAdded || now, record.dateAdded || now)
+        };
+      } else {
+        nextArchivedGames[legacyKey] = {
+          ...record,
+          archivedAt: now,
+          archiveReason: reason,
+          archivedFromKey: legacyKey
+        };
+      }
+    }
+  } else if (options?.purgeOrphans === true) {
     let purgedGamesCount = 0;
     let purgedCategoriesCount = 0;
     for (const [legacyKey, record] of uncontainedEntries) {
@@ -427,6 +581,7 @@ export async function canonicalizeStoredGames(
   }
 
   db.games = nextGames;
+  db.archivedGames = nextArchivedGames;
 
   for (const key of Object.keys(db.games)) {
     delete (db.games[key] as any).migratedFromGameKey;

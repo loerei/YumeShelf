@@ -10,7 +10,7 @@ const SECRET_HEADER_PATTERNS: readonly RegExp[] = [
   /(api[-_]?key\s*[:=]\s*)[^\s,;'"`]+/gi,
 ];
 
-function redactString(input: string, secrets: readonly string[]): string {
+export function redactSecrets(input: string, secrets: readonly string[] = []): string {
   let out = input;
   for (const pattern of SECRET_HEADER_PATTERNS) {
     out = out.replace(pattern, '$1[REDACTED]');
@@ -30,21 +30,21 @@ export function redactErrorCause(
   depth = 0
 ): unknown {
   if (err === null || err === undefined) return err;
-  if (typeof err === 'string') return redactString(err, secrets);
+  if (typeof err === 'string') return redactSecrets(err, secrets);
   if (typeof err !== 'object') return err;
   if (depth >= MAX_CAUSE_DEPTH) return '[Truncated]';
   if (seen.has(err)) return '[Circular]';
   seen.add(err);
 
   if (err instanceof Error) {
-    const sanitized = new Error(redactString(err.message, secrets));
+    const sanitized = new Error(redactSecrets(err.message, secrets));
     sanitized.name = err.name;
     if (typeof err.stack === 'string') {
-      sanitized.stack = redactString(err.stack, secrets);
+      sanitized.stack = redactSecrets(err.stack, secrets);
     }
     const maybeCode = (err as { code?: unknown }).code;
     if (typeof maybeCode === 'string') {
-      (sanitized as { code?: string }).code = redactString(maybeCode, secrets);
+      (sanitized as { code?: string }).code = redactSecrets(maybeCode, secrets);
     }
     if ('cause' in err && err.cause !== undefined) {
       (sanitized as { cause?: unknown }).cause = redactErrorCause(err.cause, secrets, seen, depth + 1);
@@ -52,7 +52,7 @@ export function redactErrorCause(
     return sanitized;
   }
 
-  return redactString(String(err), secrets);
+  return redactSecrets(String(err), secrets);
 }
 
 export interface TranslationErrorOptions {
@@ -72,7 +72,7 @@ export class TranslationError extends Error {
 
   constructor(code: TranslationErrorCode, message: string, options?: TranslationErrorOptions) {
     const secrets = options?.secrets ?? [];
-    const safeMessage = redactString(message, secrets);
+    const safeMessage = redactSecrets(message, secrets);
     const safeCause =
       options?.cause !== undefined ? redactErrorCause(options.cause, secrets) : undefined;
     super(safeMessage, safeCause !== undefined ? { cause: safeCause } : undefined);

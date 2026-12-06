@@ -7,6 +7,12 @@ export interface SaveEditorTranslationConfig {
   readonly openai?: { readonly baseUrl: string; readonly model: string };
 }
 
+export interface TranslationProviderSecrets {
+  readonly azureApiKey?: string;
+  readonly deeplApiKey?: string;
+  readonly openaiApiKey?: string;
+}
+
 export type TranslationErrorCode =
   | 'AUTH_FAILED'
   | 'RATE_LIMITED'

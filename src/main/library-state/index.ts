@@ -83,7 +83,7 @@ export const {
     addManualGame
 } = actions;
 
-export type { AddManualGameOptions } from './actions';
+export type { AddManualGameOptions, FinalizeTrackedSessionResult } from './actions';
 
 /**
  * Shared context interface for library state operations
@@ -342,7 +342,7 @@ export function createLibraryState(options: LibraryContext) {
 
     return {
         addPlaytime: (gameKey: string, durationMs: number) => serializedQueue(() => addPlaytime(context, gameKey, durationMs)),
-        finalizeTrackedSession: (gameKey: string, durationMs: number, endedAt: number, exePath?: string) => serializedQueue(() => finalizeTrackedSession(context, gameKey, durationMs, endedAt, exePath)),
+        finalizeTrackedSession: (gameKey: string, durationMs: number, endedAt: number, exePath?: string, sessionId?: string) => serializedQueue(() => finalizeTrackedSession(context, gameKey, durationMs, endedAt, exePath, sessionId)),
         getGameRecord: (gameKey: string) => getGameRecord(context, gameKey),
         loadGamesForConfig: (config: any, targetPlatform?: PlatformInput) => loadGamesForConfig(context, config, targetPlatform || context.targetPlatform),
         renameGame: (gameKey: string, newName: string) => serializedQueue(() => renameGame(context, gameKey, newName)),

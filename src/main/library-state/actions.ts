@@ -1,11 +1,14 @@
 import * as path from 'node:path';
 import {
     isPlainObject,
+    isSafeRecordKey,
+    DANGEROUS_KEYS,
     normalizeLibraryConfigShape,
     WRAPPER_DIRECTORY_NAMES,
     adaptFileSystem,
     type LibraryConfig
 } from './scanner';
+import { MAX_COMMITTED_SESSION_IDS } from './migrations';
 import {
     AppBundleInspector,
     YumeEngine,
@@ -27,7 +30,7 @@ import {
     type LogicalGame
 } from './continuity';
 import { resolveLibraryFolderToOpen } from './config';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { sanitizeUserPaths, extractSanitizedCauseChain } from '../../shared/path-sanitizer';
 
 function readStoredGames(db: any): Record<string, any> {
     return isPlainObject(db.games) ? db.games : {};
@@ -222,37 +225,187 @@ export async function addPlaytime(context: any, gameKey: string, durationMs: num
     await saveDB(db);
 }
 
+export interface FinalizeTrackedSessionResult {
+    committed: boolean;
+    alreadyCommitted?: boolean;
+    targetKey?: string;
+    targetBucket?: 'games' | 'archivedGames';
+    reason?: 'degraded' | 'game-not-found';
+}
+
+function resolveSessionTargetInBucket(
+    bucket: unknown,
+    gameKey: string,
+    normGameKey: string,
+    normExePath: string,
+    targetPlatform?: PlatformInput
+): { targetKey: string; record: Record<string, any> } | null {
+    if (!isPlainObject(bucket)) {
+        return null;
+    }
+    const recordBucket = bucket as Record<string, unknown>;
+
+    if (Object.prototype.hasOwnProperty.call(recordBucket, gameKey) && isPlainObject(recordBucket[gameKey])) {
+        return { targetKey: gameKey, record: recordBucket[gameKey] as Record<string, any> };
+    }
+
+    const safeEntries = Object.entries(recordBucket).filter(
+        ([k, record]) => isSafeRecordKey(k) && isPlainObject(record)
+    ) as Array<[string, Record<string, any>]>;
+
+    if (normGameKey) {
+        for (const [k, record] of safeEntries) {
+            const normK = normalizePathForPlatform(k, targetPlatform);
+            if (normK && normK === normGameKey) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
+    if (normExePath) {
+        for (const [k, record] of safeEntries) {
+            const rawRecordExe = typeof record.exePath === 'string' ? record.exePath.trim() : '';
+            const normRecordExe = rawRecordExe ? normalizePathForPlatform(rawRecordExe, targetPlatform) : '';
+            if (normRecordExe && normRecordExe === normExePath) {
+                return { targetKey: k, record };
+            }
+        }
+    }
+
+    const logicalMatches = safeEntries.filter(
+        ([k, record]) => buildLogicalGameId({ ...record, gameKey: k }) === gameKey
+    );
+    if (logicalMatches.length > 0) {
+        if (normExePath) {
+            const exeMatched = logicalMatches.find(([, record]) => {
+                const rawRecordExe = typeof record.exePath === 'string' ? record.exePath.trim() : '';
+                const normRecordExe = rawRecordExe ? normalizePathForPlatform(rawRecordExe, targetPlatform) : '';
+                return normRecordExe && normRecordExe === normExePath;
+            });
+            if (exeMatched) {
+                return { targetKey: exeMatched[0], record: exeMatched[1] };
+            }
+        }
+        return { targetKey: logicalMatches[0][0], record: logicalMatches[0][1] };
+    }
+
+    return null;
+}
+
 export async function finalizeTrackedSession(
     context: any,
     gameKey: string,
     durationMs: number,
     endedAt: number,
-    exePath?: string
-): Promise<void> {
-    const { loadDB, saveDB } = context;
+    exePath?: string,
+    sessionId?: string
+): Promise<FinalizeTrackedSessionResult> {
+    if (!isSafeRecordKey(gameKey) || !gameKey.trim()) {
+        return { committed: false, reason: 'game-not-found' };
+    }
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey)
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
-    const games = readStoredGames(db);
-    
-    let { targetKey, targetGroup } = resolveTargetGameKey(games, gameKey);
-    if (!games[gameKey] && targetGroup) {
-        if (exePath) {
-            const matchedInstance = targetGroup.instances.find(
-                (inst: any) => inst.exePath && path.resolve(inst.exePath) === path.resolve(exePath)
-            );
-            if (matchedInstance) {
-                targetKey = matchedInstance.gameKey;
-            }
-        }
-        if (!targetKey) {
-            targetKey = targetGroup.gameKey;
+
+    if (context.isDegraded?.() === true) {
+        console.warn('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Operation aborted: database is in DEGRADED state', {
+            gameKey: sanitizeUserPaths(gameKey)
+        });
+        throw new Error('Database is in degraded state');
+    }
+
+    const existingCommittedIds: string[] = Array.isArray(db.committedSessionIds)
+        ? db.committedSessionIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+    const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (normalizedSessionId && existingCommittedIds.includes(normalizedSessionId)) {
+        return { committed: false, alreadyCommitted: true };
+    }
+
+    const targetPlatform: PlatformInput | undefined = context.targetPlatform;
+    const normGameKey = normalizePathForPlatform(gameKey, targetPlatform);
+    const normExePath = typeof exePath === 'string' && exePath.trim()
+        ? normalizePathForPlatform(exePath.trim(), targetPlatform)
+        : '';
+
+    let targetBucket: 'games' | 'archivedGames' = 'games';
+    let resolved = resolveSessionTargetInBucket(db.games, gameKey, normGameKey, normExePath, targetPlatform);
+    if (!resolved) {
+        resolved = resolveSessionTargetInBucket(db.archivedGames, gameKey, normGameKey, normExePath, targetPlatform);
+        if (resolved) {
+            targetBucket = 'archivedGames';
         }
     }
-    
-    if (!targetKey || !games[targetKey]) return;
-    games[targetKey].playtime = (games[targetKey].playtime || 0) + Math.max(0, durationMs || 0);
-    games[targetKey].lastPlayed = endedAt || Date.now();
-    db.games = games;
-    await saveDB(db);
+
+    if (!resolved) {
+        return { committed: false, reason: 'game-not-found' };
+    }
+
+    const { targetKey, record: targetRecord } = resolved;
+    const prevPlaytime = targetRecord.playtime;
+    const hadPrevPlaytime = Object.prototype.hasOwnProperty.call(targetRecord, 'playtime');
+    const prevLastPlayed = targetRecord.lastPlayed;
+    const hadPrevLastPlayed = Object.prototype.hasOwnProperty.call(targetRecord, 'lastPlayed');
+    const prevCommittedSessionIds = Array.isArray(db.committedSessionIds) ? [...db.committedSessionIds] : undefined;
+
+    const safeDurationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    const safeEndedAt = typeof endedAt === 'number' && Number.isFinite(endedAt) && endedAt > 0 ? endedAt : Date.now();
+
+    const currentPlaytime = typeof targetRecord.playtime === 'number' && Number.isFinite(targetRecord.playtime)
+        ? targetRecord.playtime
+        : 0;
+    const currentLastPlayed = typeof targetRecord.lastPlayed === 'number' && Number.isFinite(targetRecord.lastPlayed)
+        ? targetRecord.lastPlayed
+        : 0;
+
+    targetRecord.playtime = currentPlaytime + safeDurationMs;
+    targetRecord.lastPlayed = Math.max(currentLastPlayed, safeEndedAt);
+
+    if (normalizedSessionId) {
+        const nextCommittedIds = [...existingCommittedIds, normalizedSessionId];
+        db.committedSessionIds = nextCommittedIds.length > MAX_COMMITTED_SESSION_IDS
+            ? nextCommittedIds.slice(-MAX_COMMITTED_SESSION_IDS)
+            : nextCommittedIds;
+    }
+
+    const persist = persistDbDirectly || saveDB;
+    try {
+        await persist(db);
+    } catch (err: unknown) {
+        if (hadPrevPlaytime) {
+            targetRecord.playtime = prevPlaytime;
+        } else {
+            delete targetRecord.playtime;
+        }
+        if (hadPrevLastPlayed) {
+            targetRecord.lastPlayed = prevLastPlayed;
+        } else {
+            delete targetRecord.lastPlayed;
+        }
+        if (prevCommittedSessionIds !== undefined) {
+            db.committedSessionIds = prevCommittedSessionIds;
+        } else {
+            delete db.committedSessionIds;
+        }
+        console.error('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Failed to persist mutation:', {
+            gameKey: sanitizeUserPaths(gameKey),
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
+
+    return {
+        committed: true,
+        targetKey,
+        targetBucket
+    };
 }
 
 export async function getGameRecord(context: any, gameKey: string): Promise<Record<string, any> | null> {
@@ -294,8 +447,6 @@ export async function setSaveFolderOverride(context: any, gameKey: string, folde
     await saveDB(db);
     return { ok: true, saveFolderOverride: games[targetKey].saveFolderOverride || null };
 }
-
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export async function getGameEs3Password(context: any, gameKey: string): Promise<string | null> {
     if (typeof gameKey !== 'string' || !gameKey.trim() || DANGEROUS_KEYS.has(gameKey)) {

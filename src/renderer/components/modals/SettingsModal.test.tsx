@@ -208,6 +208,15 @@ describe('SettingsModal', () => {
     const tablist = screen.getByRole('tablist');
     expect(tablist.className).toContain('settings-sidebar');
     expect(tablist.getAttribute('aria-orientation')).toBe('vertical');
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
+      'General',
+      'System',
+      'Library',
+      'Save Editor',
+      'Yume-chan',
+      'Updates',
+      'About',
+    ]);
 
     const generalTab = screen.getByRole('tab', { name: 'General' });
     const libraryTab = screen.getByRole('tab', { name: 'Library' });

@@ -68,14 +68,14 @@ export interface SettingsModalProps {
   onOpenAbout?: () => void;
 }
 
-type SettingsTabId = 'general' | 'library' | 'save-editor' | 'system' | 'mascot' | 'updates' | 'about';
+type SettingsTabId = 'general' | 'system' | 'library' | 'save-editor' | 'mascot' | 'updates' | 'about';
 type AsyncStatus = 'idle' | 'submitting' | 'success' | 'error';
 
 const SETTINGS_TABS: readonly { id: SettingsTabId; label: string }[] = [
   { id: 'general', label: 'General' },
+  { id: 'system', label: 'System' },
   { id: 'library', label: 'Library & Categories' },
   { id: 'save-editor', label: 'Save Editor' },
-  { id: 'system', label: 'System' },
   { id: 'mascot', label: 'Yume-chan' },
   { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },
@@ -1079,6 +1079,31 @@ export function SettingsModal({
 
             <section
               ref={(el) => {
+                sectionRefs.current.system = el;
+              }}
+              className="settings-section-block"
+            >
+              <h3 className="settings-section-heading">
+                {strings.settings_tab_system_only || 'System'}
+              </h3>
+              <SettingsSystemTab
+                language={language}
+                strings={strings}
+                autoLaunchValue={autoLaunchValue}
+                minimizeToTray={minimizeToTray}
+                exposeBetaOptions={exposeBetaOptions}
+                onAutoLaunchChange={(value) => void handleAutoLaunchChange(value)}
+                onMinimizeToTrayChange={(enabled) => void handleMinimizeToTrayChange(enabled)}
+                onExposeBetaChange={(enabled) => void handleExposeBetaChange(enabled)}
+              />
+            </section>
+
+            <div className="favorites-separator-container settings-section-separator" aria-hidden="true">
+              <div className="favorites-separator" />
+            </div>
+
+            <section
+              ref={(el) => {
                 sectionRefs.current.library = el;
               }}
               className="settings-section-block"
@@ -1195,31 +1220,6 @@ export function SettingsModal({
                 onTestTranslationProvider={handleTestTranslationProvider}
                 onClearTranslationCache={handleClearTranslationCache}
                 onShowToast={showToast}
-              />
-            </section>
-
-            <div className="favorites-separator-container settings-section-separator" aria-hidden="true">
-              <div className="favorites-separator" />
-            </div>
-
-            <section
-              ref={(el) => {
-                sectionRefs.current.system = el;
-              }}
-              className="settings-section-block"
-            >
-              <h3 className="settings-section-heading">
-                {strings.settings_tab_system_only || 'System'}
-              </h3>
-              <SettingsSystemTab
-                language={language}
-                strings={strings}
-                autoLaunchValue={autoLaunchValue}
-                minimizeToTray={minimizeToTray}
-                exposeBetaOptions={exposeBetaOptions}
-                onAutoLaunchChange={(value) => void handleAutoLaunchChange(value)}
-                onMinimizeToTrayChange={(enabled) => void handleMinimizeToTrayChange(enabled)}
-                onExposeBetaChange={(enabled) => void handleExposeBetaChange(enabled)}
               />
             </section>
 

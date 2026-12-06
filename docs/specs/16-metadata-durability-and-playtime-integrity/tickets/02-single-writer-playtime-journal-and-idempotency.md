@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Convert Rust `playtime-helper` to Journal-Only Writer with Retryable Atomic Rename & Monotonic Duration**:
+- [x] 1. **Convert Rust `playtime-helper` to Journal-Only Writer with Retryable Atomic Rename & Monotonic Duration**:
   - **Files:** **[MODIFY]** [`native/playtime-helper/src/main.rs`](file:///d:/Projects/YumeShelf/native/playtime-helper/src/main.rs)
   - Remove `update_db_finalize` and all reads/writes targeting `library_db.json`. Extract `fn parse_args_from(args: &[String]) -> Result<HelperConfig>` (with `parse_args()` delegating to `std::env::args().collect()`) and keep `--db` accepted as an optional ignored CLI argument so legacy callers do not fail argument parsing.
   - Add bounded retry backoff (5 attempts, 40ms–200ms linear/jittered backoff) around `fs::rename(&temp_path, dest_path)` inside `write_atomic_impl` for transient OS lock errors (`ErrorKind::PermissionDenied`, Windows raw OS errors `5`, `32`, `33`, Unix `EBUSY` = `16`). Extend `write_atomic_impl` with an injectable `rename_fn: R` parameter (and expose a `#[cfg(test)]` wrapper `write_atomic_with_rename_and_retry`) alongside the existing `temp_path_gen` and `backoff` seams (keeping `write_atomic_with_retry_config` forwarding `|src, dst| fs::rename(src, dst)` for existing test callers, and passing `|src, dst| fs::rename(src, dst)` in production `write_atomic`):
@@ -48,7 +48,7 @@ planned
     - Exhaustion of all 5 retry attempts returns `Err`, cleans up `.tmp`, and leaves `dest_path` untouched.
   - Run `cargo test --manifest-path native/playtime-helper/Cargo.toml` immediately after Step 1 to verify Rust changes before proceeding to TypeScript steps.
 
-- [ ] 2. **Upgrade `finalizeTrackedSession` with Idempotency, Multi-Tier Target Resolution, Archive Fallback & Rollback**:
+- [x] 2. **Upgrade `finalizeTrackedSession` with Idempotency, Multi-Tier Target Resolution, Archive Fallback & Rollback**:
   - **Files:** **[MODIFY]** [`src/main/library-state/actions.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/actions.ts), **[MODIFY]** [`src/main/library-state/index.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/index.ts)
   - Update `finalizeTrackedSession(context, gameKey, durationMs, endedAt, exePath?, sessionId?)` signature and return type to `Promise<FinalizeTrackedSessionResult>`:
   ```ts
@@ -77,7 +77,7 @@ planned
   - Snapshot the target record and `db.committedSessionIds`; sanitize `durationMs` and `endedAt` at entry (`const safeDurationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;` and `const safeEndedAt = typeof endedAt === 'number' && Number.isFinite(endedAt) && endedAt > 0 ? endedAt : Date.now();`), update `record.playtime = (Number.isFinite(record.playtime) ? record.playtime : 0) + safeDurationMs`, update `lastPlayed = Math.max(record.lastPlayed || 0, safeEndedAt)`, append `normalizedSessionId` (if non-empty) and trim `db.committedSessionIds` to the last `MAX_COMMITTED_SESSION_IDS` entries. Persist via `persistDbDirectly || saveDB`; on write failure, roll back the target record and `committedSessionIds`, emit `console.error('[LIBRARY_STATE][FINALIZE_TRACKED_SESSION] Failed to persist mutation:', { gameKey: sanitizeUserPaths(gameKey), errorChain: extractSanitizedCauseChain(err) })`, and rethrow `err`.
   - Update `createLibraryState` export wiring in `src/main/library-state/index.ts` to forward `sessionId?: string`.
 
-- [ ] 3. **Commit `pending_commit` Journals Exclusively in Electron with Serialized Recovery & Unmatched Quarantine**:
+- [x] 3. **Commit `pending_commit` Journals Exclusively in Electron with Serialized Recovery & Unmatched Quarantine**:
   - **Files:** **[MODIFY]** [`src/main/playtime-session-manager/journal.ts`](file:///d:/Projects/YumeShelf/src/main/playtime-session-manager/journal.ts), **[MODIFY]** [`src/main/playtime-session-manager.ts`](file:///d:/Projects/YumeShelf/src/main/playtime-session-manager.ts), **[MODIFY]** [`src/main/playtime-session-manager/injector.ts`](file:///d:/Projects/YumeShelf/src/main/playtime-session-manager/injector.ts)
   - Keep `ACTIVE_SESSION_STATUSES` as `launching`, `running`, `finalizing` so `pending_commit` journals are not treated as actively running in `overlayGames`.
   - In `src/main/playtime-session-manager/journal.ts`:
@@ -213,7 +213,7 @@ planned
       ```
   - Note: keep passing `--db` in `injector.ts` optional or omit once Rust accepts optional `--db`, keeping `tests/playtime-helper-paths.test.js` and `injector` callers clean.
 
-- [ ] 4. **Verify Single-Writer Journal Protocol, Idempotency & Recovery Edge Cases**:
+- [x] 4. **Verify Single-Writer Journal Protocol, Idempotency & Recovery Edge Cases**:
   - **Files:** **[MODIFY]** [`tests/playtime-session-manager.test.js`](file:///d:/Projects/YumeShelf/tests/playtime-session-manager.test.js), **[NEW]** [`src/main/library-state/actions-playtime.test.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/actions-playtime.test.ts)
   - Test `pending_commit` journal commits playtime/lastPlayed via `libraryState.finalizeTrackedSession`, removes journal on success, and emits `'game-stopped'` cleanly.
   - Test idempotency: re-running `finalizeTrackedSession` or `recoverJournal` with the same `sessionId` (simulating NSIS `taskkill /F` or crash right before journal unlink) does NOT double-count playtime.
@@ -240,13 +240,13 @@ planned
   - Run `cargo test --manifest-path native/playtime-helper/Cargo.toml` to verify Rust helper unit tests.
 
 ## Acceptance Criteria
-- [ ] Rust `playtime-helper` contains zero code paths reading or writing `library_db.json`; on game exit it atomically writes `status: "pending_commit"` to the session journal with retryable rename and monotonic duration tracking, and `append_log_with_limit` unconditionally sanitizes embedded user-directory paths via `sanitize_user_path` (with `db={}` removed from `main()`).
-- [ ] Electron `playtime-session-manager` serializes `refreshSessions` and `launchTrackedGame` via a shared `sessionQueue`, guards fresh `'launching'` (`helperPid === 0`) journals in `recoverJournal`, exposes injectable `spawnHelper` and `writeSessionJournal` DI seams on `PlaytimeSessionManagerOptions`, and commits `pending_commit`, stale, and failed-with-accrued journals exclusively through `libraryState.finalizeTrackedSession(..., sessionId)`.
-- [ ] Duplicate finalization of the same `sessionId` (including crash/NSIS `taskkill /F` recovery) is idempotent via `db.committedSessionIds` and never double-counts playtime.
-- [ ] `finalizeTrackedSession` resolves drifted keys via exact key, normalized key, `exePath`, `logicalGameId`, and `db.archivedGames` while rejecting `DANGEROUS_KEYS`; journals are deleted ONLY after confirmed commit/dedup, retained on DB error (without aborting `refreshSessions`/`initialize()` or suppressing `'game-stopped'`), and safely quarantined under `unmatched/` via `resolveSafeSessionId` and root-containment validation if truly unmatched.
-- [ ] `src/main/library-state/actions-playtime.test.ts` verifies `finalizeTrackedSession` persistence-failure rollback, pre/post-`loadDB()` degraded guards, and 4-tier cross-platform target resolution (`win32` and `linux`).
-- [ ] `injectRunInBackgroundDll` returns early on `pending_commit` journals, and `journal.ts` retries transient `EBUSY`/`EPERM`/`EACCES` errors.
-- [ ] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/actions-playtime.test.ts && node --test tests/playtime-session-manager.test.js && cargo test --manifest-path native/playtime-helper/Cargo.toml`.
+- [x] Rust `playtime-helper` contains zero code paths reading or writing `library_db.json`; on game exit it atomically writes `status: "pending_commit"` to the session journal with retryable rename and monotonic duration tracking, and `append_log_with_limit` unconditionally sanitizes embedded user-directory paths via `sanitize_user_path` (with `db={}` removed from `main()`).
+- [x] Electron `playtime-session-manager` serializes `refreshSessions` and `launchTrackedGame` via a shared `sessionQueue`, guards fresh `'launching'` (`helperPid === 0`) journals in `recoverJournal`, exposes injectable `spawnHelper` and `writeSessionJournal` DI seams on `PlaytimeSessionManagerOptions`, and commits `pending_commit`, stale, and failed-with-accrued journals exclusively through `libraryState.finalizeTrackedSession(..., sessionId)`.
+- [x] Duplicate finalization of the same `sessionId` (including crash/NSIS `taskkill /F` recovery) is idempotent via `db.committedSessionIds` and never double-counts playtime.
+- [x] `finalizeTrackedSession` resolves drifted keys via exact key, normalized key, `exePath`, `logicalGameId`, and `db.archivedGames` while rejecting `DANGEROUS_KEYS`; journals are deleted ONLY after confirmed commit/dedup, retained on DB error (without aborting `refreshSessions`/`initialize()` or suppressing `'game-stopped'`), and safely quarantined under `unmatched/` via `resolveSafeSessionId` and root-containment validation if truly unmatched.
+- [x] `src/main/library-state/actions-playtime.test.ts` verifies `finalizeTrackedSession` persistence-failure rollback, pre/post-`loadDB()` degraded guards, and 4-tier cross-platform target resolution (`win32` and `linux`).
+- [x] `injectRunInBackgroundDll` returns early on `pending_commit` journals, and `journal.ts` retries transient `EBUSY`/`EPERM`/`EACCES` errors.
+- [x] Execute automated verification command: `npm run typecheck && npm run build:main && npx vitest run src/main/library-state/actions-playtime.test.ts && node --test tests/playtime-session-manager.test.js && cargo test --manifest-path native/playtime-helper/Cargo.toml`.
 
 ## Verification Command
 ```bash

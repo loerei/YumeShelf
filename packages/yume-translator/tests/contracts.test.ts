@@ -25,14 +25,21 @@ describe('@yumeshelf/translator dual-format contracts', () => {
     assert.equal(esmErr instanceof cjs.TranslationError, true);
   });
 
-  it('executes TranslationPipeline + GoogleGtxProvider from dist/ with mocked fetchFn', async () => {
-    const provider = new esm.GoogleGtxProvider({
-      fetchFn: (async () =>
-        new Response(JSON.stringify([[['Gold', 'ゴールド', null, null, 1]]]), {
-          status: 200,
-        })) as typeof fetch,
-      retryDeps: { sleep: async () => {} },
-    });
+  it('executes TranslationPipeline + GoogleGtxProvider + createTranslationProvider from dist/ with mocked fetchFn', async () => {
+    const provider = esm.createTranslationProvider(
+      { provider: 'google-gtx' },
+      {},
+      {
+        fetchFn: (async () =>
+          new Response(JSON.stringify([[['Gold', 'ゴールド', null, null, 1]]]), {
+            status: 200,
+          })) as typeof fetch,
+        retryDeps: { sleep: async () => {} },
+      }
+    );
+    const cjsProvider = cjs.createTranslationProvider({ provider: 'google-gtx' });
+    assert.equal(cjsProvider.id, 'google-gtx');
+
     const pipeline = new esm.TranslationPipeline({
       provider,
       sleep: async () => {},

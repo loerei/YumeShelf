@@ -34,8 +34,11 @@ export const {
     isRecognizedExecutable,
     pickPreferredExecutable,
     collectGameCandidates,
+    collectGameCandidatesDetailed,
     dedupeCandidates
 } = scanner;
+
+export type { DetailedScanResult } from './scanner';
 
 export const {
     buildLogicalGameId

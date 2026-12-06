@@ -9,6 +9,8 @@ import {
   getLeafFolderName,
   isPlainObject,
   clampLibraryMaxDepth,
+  collectGameCandidates,
+  collectGameCandidatesDetailed,
   type LibraryConfig,
 } from './scanner';
 
@@ -259,6 +261,96 @@ describe('scanner & normalizeLibraryConfigShape (Ticket 01.4.1.1)', () => {
 
       const resultLinux = normalizeLibraryConfigShape(input, 'linux');
       expect(resultLinux.folderAliases?.['/home/user/games']).toBe('User Games');
+    });
+  });
+
+  describe('collectGameCandidatesDetailed I/O error surfacing', () => {
+    const makeDirent = (name: string, isDir: boolean) => ({
+      name,
+      isDirectory: () => isDir,
+      isFile: () => !isDir,
+    });
+
+    it('sets hadRootError = true and records libraryPath in unreadableDirs when root readdir throws', async () => {
+      for (const code of ['EACCES', 'EBUSY', 'EIO', 'ENOENT']) {
+        const mockFs = {
+          readdir: vi.fn(async () => {
+            const err: any = new Error(`${code}: cannot read`);
+            err.code = code;
+            throw err;
+          }),
+        };
+        const result = await collectGameCandidatesDetailed(mockFs, 'D:\\Games', 'D:\\Games', 0, 5, 'win32');
+        expect(result.candidates).toEqual([]);
+        expect(result.hadRootError).toBe(true);
+        expect(result.unreadableDirs).toEqual(['D:\\Games']);
+
+        const legacy = await collectGameCandidates(mockFs, 'D:\\Games', 'D:\\Games', 0, 5, 'win32');
+        expect(legacy).toEqual([]);
+      }
+    });
+
+    it('propagates nested unreadableDirs across Case A, Case B (direct, wrapper, plain), and Case C', async () => {
+      const makeMockFs = (tree: Record<string, any[] | Error>) => ({
+        readdir: vi.fn(async (dirPath: string) => {
+          const normalized = dirPath.replace(/\\/g, '/');
+          const entry = tree[normalized];
+          if (entry instanceof Error) throw entry;
+          if (!entry) return [];
+          return entry;
+        }),
+      });
+
+      const err = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+
+      // Case A (N >= 2 nested candidates + 1 unreadable dir)
+      const caseAFs = makeMockFs({
+        '/lib': [makeDirent('GameA', true), makeDirent('GameB', true), makeDirent('LockedDir', true)],
+        '/lib/GameA': [makeDirent('GameA.exe', false)],
+        '/lib/GameB': [makeDirent('GameB.exe', false)],
+        '/lib/LockedDir': err,
+      });
+      const resA = await collectGameCandidatesDetailed(caseAFs, '/lib', '/lib', 0, 5, 'win32');
+      expect(resA.hadRootError).toBe(false);
+      expect(resA.candidates).toHaveLength(2);
+      expect(resA.unreadableDirs.map(p => p.replace(/\\/g, '/'))).toEqual(['/lib/LockedDir']);
+
+      // Case B: 1 nested candidate + directCandidate + 1 unreadable dir
+      const caseBDirectFs = makeMockFs({
+        '/lib': [makeDirent('ParentGame', true)],
+        '/lib/ParentGame': [makeDirent('parent.exe', false), makeDirent('data', true), makeDirent('secret', true)],
+        '/lib/ParentGame/data': [makeDirent('helper.exe', false)],
+        '/lib/ParentGame/secret': err,
+      });
+      const resBDirect = await collectGameCandidatesDetailed(caseBDirectFs, '/lib', '/lib', 0, 5, 'win32');
+      expect(resBDirect.hadRootError).toBe(false);
+      expect(resBDirect.candidates).toHaveLength(1);
+      expect(resBDirect.candidates[0].folderPath.replace(/\\/g, '/')).toBe('/lib/ParentGame');
+      expect(resBDirect.unreadableDirs.map(p => p.replace(/\\/g, '/'))).toEqual(['/lib/ParentGame/secret']);
+
+      // Case B: wrapper promotion (Game/bin -> Game) + unreadable sibling
+      const caseBWrapperFs = makeMockFs({
+        '/lib': [makeDirent('WrappedGame', true)],
+        '/lib/WrappedGame': [makeDirent('bin', true), makeDirent('locked', true)],
+        '/lib/WrappedGame/bin': [makeDirent('Game.exe', false)],
+        '/lib/WrappedGame/locked': err,
+      });
+      const resBWrapper = await collectGameCandidatesDetailed(caseBWrapperFs, '/lib', '/lib', 0, 5, 'win32');
+      expect(resBWrapper.hadRootError).toBe(false);
+      expect(resBWrapper.candidates).toHaveLength(1);
+      expect(resBWrapper.candidates[0].folderPath.replace(/\\/g, '/')).toBe('/lib/WrappedGame');
+      expect(resBWrapper.unreadableDirs.map(p => p.replace(/\\/g, '/'))).toEqual(['/lib/WrappedGame/locked']);
+
+      // Case C: directCandidate + unreadable subdir
+      const caseCFs = makeMockFs({
+        '/lib': [makeDirent('LeafGame', true)],
+        '/lib/LeafGame': [makeDirent('game.exe', false), makeDirent('locked', true)],
+        '/lib/LeafGame/locked': err,
+      });
+      const resC = await collectGameCandidatesDetailed(caseCFs, '/lib', '/lib', 0, 5, 'win32');
+      expect(resC.hadRootError).toBe(false);
+      expect(resC.candidates).toHaveLength(1);
+      expect(resC.unreadableDirs.map(p => p.replace(/\\/g, '/'))).toEqual(['/lib/LeafGame/locked']);
     });
   });
 });

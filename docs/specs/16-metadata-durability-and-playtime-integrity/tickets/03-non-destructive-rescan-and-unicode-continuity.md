@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Surface Directory Scan I/O Errors Explicitly in `scanner.ts`**:
+- [x] 1. **Surface Directory Scan I/O Errors Explicitly in `scanner.ts`**:
   - **Files:** **[MODIFY]** [`src/main/library-state/scanner.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/scanner.ts), **[MODIFY]** [`src/main/library-state/index.ts`](file:///d:/Projects/YumeShelf/src/main/library-state/index.ts)
   - Add and export `DetailedScanResult` and `collectGameCandidatesDetailed(fs, libraryPath, currentPath, depth, maxDepth, targetPlatform)`:
   ```ts

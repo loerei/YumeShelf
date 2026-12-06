@@ -122,8 +122,24 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:translate-batch', { texts, targetLang, options }),
     cancelTranslateBatch: (params: { jobId: string }) =>
         ipcRenderer.invoke('save-editor:cancel-translate', params),
+    onTranslateProgress: (callback: Parameters<ElectronAPI['onTranslateProgress']>[0]) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: Parameters<Parameters<ElectronAPI['onTranslateProgress']>[0]>[0]) => callback(payload);
+        ipcRenderer.on('save-editor:translate-progress', handler);
+        return () => {
+            ipcRenderer.removeListener('save-editor:translate-progress', handler);
+        };
+    },
     loadTranslations: (lang: string) => ipcRenderer.invoke('save-editor:load-translations', lang),
     saveTranslations: (lang: string, translations: Record<string, string>) => ipcRenderer.invoke('save-editor:save-translations', { lang, translations }),
+    getTranslationConfig: () => ipcRenderer.invoke('save-editor:get-translation-config'),
+    updateTranslationConfig: (payload: Parameters<ElectronAPI['updateTranslationConfig']>[0]) =>
+        ipcRenderer.invoke('save-editor:update-translation-config', payload),
+    testTranslationProvider: (payload?: Parameters<ElectronAPI['testTranslationProvider']>[0]) =>
+        ipcRenderer.invoke('save-editor:test-translation-provider', payload),
+    getTranslationCacheStats: (lang?: string) =>
+        ipcRenderer.invoke('save-editor:get-translation-cache-stats', lang),
+    clearTranslationCache: (lang?: string) =>
+        ipcRenderer.invoke('save-editor:clear-translation-cache', lang),
     // System Startup & Tray Settings
     isDev: () => ipcRenderer.invoke('is-dev'),
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => ipcRenderer.invoke('set-auto-launch', enabled),

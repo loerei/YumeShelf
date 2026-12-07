@@ -24,6 +24,8 @@ export const WOLF_PATTERNS = /\.sav$/i;
 export const GODOT_PATTERNS = /\.(sav|save|dat|bin|json)$/i;
 export const KIRIKIRI_PATTERNS = /\.(ksd|dat|asd|sav)$/i;
 export const UNITY_SAVE_PATTERNS =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$/i;
+export const UTAGE_SAVE_PATTERNS =
   /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$|^(save(\d+|auto)|system)$/i;
 const UTAGE_SAVE_DIR_PATTERN = /^save/i;
 
@@ -366,17 +368,24 @@ async function collectUtageSubdirCandidates(
 ): Promise<void> {
   try {
     if (!(await isDirectory(parentDir, fs))) return;
+    const realParent = fs.realpath ? await fs.realpath(parentDir) : parentDir;
     const entries = await fs.readdir(parentDir);
     for (const entry of entries) {
       if (!UTAGE_SAVE_DIR_PATTERN.test(entry)) continue;
       const subPath = joinPaths(parentDir, entry);
+      if (!isStrictlyContained(subPath, parentDir)) continue;
       if (!(await isDirectory(subPath, fs))) continue;
-      const files = await scanDirectoryForSaveFiles(subPath, fs, UNITY_SAVE_PATTERNS);
+      if (fs.realpath) {
+        const realSub = await fs.realpath(subPath);
+        if (!isStrictlyContained(realSub, realParent)) continue;
+      }
+      const files = await scanDirectoryForSaveFiles(subPath, fs, UTAGE_SAVE_PATTERNS);
       candidates.push({
         path: subPath,
         confidence: files.length > 0 ? 'high' : 'medium',
         source: files.length > 0 ? source : 'heuristic',
         matchedStrategy,
+        saveFilePattern: UTAGE_SAVE_PATTERNS,
       });
     }
   } catch {
@@ -496,7 +505,6 @@ export async function resolveUnitySave(
   const utageDir = joinPaths(exeDir, 'Utage');
   if (await isDirectory(utageDir, fs)) {
     await collectUtageSubdirCandidates(utageDir, 'deterministic', 'unity', candidates, fs);
-    candidates.push({ path: utageDir, confidence: 'medium', source: 'heuristic', matchedStrategy: 'unity' });
   }
 
   const candidateDataFolders = [

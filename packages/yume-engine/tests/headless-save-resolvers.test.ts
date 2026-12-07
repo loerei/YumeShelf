@@ -502,6 +502,62 @@ describe('Headless Save Resolvers (YumeEngine.resolveSaveDirectory)', () => {
     assert.deepEqual(result.files?.sort(), ['save0', 'system']);
   });
 
+  it('rejects Utage Save* symlinks escaping parent directory via realpath and ignores Utage root assets', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.writeFile('C:/Games/UtageTrap/UtageTrap_Data/app.info', 'IndieDev\nUtageTrap\n');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageTrap/save.dat', 'real save');
+    fs.writeFile('C:/Games/UtageTrap/Utage/config.json', '{"asset": 1}');
+    fs.writeFile('C:/Games/UtageTrap/Utage/SaveEscaped/save0', 'escaped');
+    (fs as unknown as { realpath: (p: string) => Promise<string> }).realpath = async (p: string) => {
+      if (p.replaceAll('\\', '/').endsWith('/SaveEscaped')) {
+        return 'C:/External/SecretDir';
+      }
+      return p;
+    };
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/UtageTrap/UtageTrap.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageTrap');
+    assert.deepEqual(result.files, ['save.dat']);
+  });
+
+  it('does not inflate non-Utage Unity candidates with extensionless system or saveN files', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.writeFile('C:/Games/PlainUnity/PlainUnity_Data/app.info', 'IndieDev\nPlainUnity\n');
+    fs.writeFile('C:/Games/PlainUnity/Saves/system', 'unrelated asset');
+    fs.writeFile('C:/Games/PlainUnity/Saves/save1', 'unrelated asset');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/PlainUnity/slot1.dat', 'real save');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/PlainUnity/PlainUnity.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Games/PlainUnity/Saves');
+    assert.deepEqual(result.files, []);
+  });
+
   it('resolves Unreal Engine save folder from %LOCALAPPDATA%/<Project>/Saved/SaveGames', async () => {
     const fs = new MockFileSystemProvider({
       localAppDataPath: 'C:/Users/Sayu/AppData/Local',

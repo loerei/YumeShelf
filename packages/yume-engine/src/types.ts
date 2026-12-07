@@ -35,6 +35,7 @@ export interface IFileSystem {
   stat(path: string): Promise<{ size: number; isDirectory(): boolean; isFile(): boolean; mtimeMs?: number }>;
   readdir(path: string): Promise<string[]>;
   exists(path: string): Promise<boolean>;
+  realpath?(path: string): Promise<string>;
 }
 
 export interface DirectorySizeResult {

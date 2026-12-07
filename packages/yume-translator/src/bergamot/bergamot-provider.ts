@@ -24,11 +24,13 @@ const HIRAGANA_OR_KATAKANA_RE = /[\u3040-\u309F\u30A0-\u30FF]/;
 const HANGUL_RE = /[\uAC00-\uD7AF\u1100-\u11FF]/;
 const CJK_IDEOGRAPH_RE = /[\u4E00-\u9FFF]/;
 const CYRILLIC_RE = /[\u0400-\u04FF]/;
+const UKRAINIAN_CYRILLIC_RE = /[єіїґЄІЇҐ]/;
+const OTHER_NON_RUSSIAN_CYRILLIC_RE = /[ўЎђјљњћџЂЈЉЊЋЏ]/;
 // Strictly Vietnamese-exclusive letters and precomposed tone-marked vowels (avoids colliding with fr/pt â/ê/ô)
 const VIETNAMESE_EXCLUSIVE_RE = /[ăđơưĂĐƠƯ\u1EA0-\u1EF9]/;
 
-type LatinCandidateLang = 'de' | 'fr' | 'es' | 'pt';
-const LATIN_CANDIDATES: readonly LatinCandidateLang[] = ['de', 'fr', 'es', 'pt'];
+type LatinCandidateLang = 'de' | 'fr' | 'es' | 'pt' | 'vi';
+const LATIN_CANDIDATES: readonly LatinCandidateLang[] = ['de', 'fr', 'es', 'pt', 'vi'];
 const LATIN_WORD_RE = /[\p{L}]+/gu;
 
 const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
@@ -49,8 +51,9 @@ const LATIN_WORD_MARKERS: Readonly<Record<LatinCandidateLang, { strong: Readonly
   fr: {
     strong: new Set([
       'le', 'les', 'des', 'du', 'une', 'et', 'dans', 'pour', 'avec', 'sur', 'pas', 'est',
-      'sont', 'niveau', 'épée', 'magie', 'objet', 'objets', 'sauvegarde', 'compétence',
+      'sont', 'niveau', 'épée', 'énergie', 'magie', 'objet', 'objets', 'sauvegarde', 'compétence',
       'équipement', 'pièces', 'santé', 'quête', 'arme', 'armure', 'inventaire', 'argent',
+      'personnage', 'joueur', 'partie', 'bouclier',
     ]),
     shared: new Set(['la', 'un', 'de', 'vie', 'or']),
   },
@@ -64,11 +67,18 @@ const LATIN_WORD_MARKERS: Readonly<Record<LatinCandidateLang, { strong: Readonly
   },
   pt: {
     strong: new Set([
-      'os', 'das', 'dos', 'uma', 'uns', 'umas', 'com', 'sem', 'mais', 'não', 'são',
+      'os', 'das', 'dos', 'uma', 'uns', 'umas', 'com', 'sem', 'mais', 'não', 'são', 'você',
       'nível', 'ouro', 'poção', 'habilidade', 'salvar', 'dinheiro', 'moedas', 'equipamento',
-      'personagem', 'saúde', 'missão', 'armadura', 'inventário', 'ataque', 'defesa',
+      'personagem', 'saúde', 'missão', 'armadura', 'inventário', 'ataque', 'defesa', 'jogo',
+      'itens', 'força', 'ganhou',
     ]),
     shared: new Set(['de', 'por', 'para', 'está', 'vida', 'espada', 'arma']),
+  },
+  vi: {
+    strong: new Set([
+      'không', 'tên', 'lên', 'vàng', 'máu', 'ngày', 'mê', 'sông', 'tô', 'khô', 'môn', 'bên', 'đồ',
+    ]),
+    shared: new Set(['cô', 'ô', 'ê']),
   },
 };
 
@@ -78,7 +88,7 @@ function countMatches(sample: string, re: RegExp): number {
 }
 
 function detectLatinSourceLang(sample: string, installedSet: ReadonlySet<string>): string {
-  const scores: Record<LatinCandidateLang, number> = { de: 0, fr: 0, es: 0, pt: 0 };
+  const scores: Record<LatinCandidateLang, number> = { de: 0, fr: 0, es: 0, pt: 0, vi: 0 };
 
   // Distinctive diacritics and punctuation
   scores.de += countMatches(sample, /[äöüßÄÖÜ]/g) * 3;
@@ -94,13 +104,19 @@ function detectLatinSourceLang(sample: string, installedSet: ReadonlySet<string>
   const circumflex = countMatches(sample, /[âêôÂÊÔ]/g);
   scores.fr += circumflex;
   scores.pt += circumflex;
+  scores.vi += circumflex;
 
   const grave = countMatches(sample, /[àèÀÈ]/g);
   scores.fr += grave;
 
-  const acute = countMatches(sample, /[áéíóúÁÉÍÓÚ]/g);
-  scores.es += acute;
-  scores.pt += acute;
+  const eAcute = countMatches(sample, /[éÉ]/g);
+  scores.fr += eAcute;
+  scores.es += eAcute;
+  scores.pt += eAcute;
+
+  const otherAcute = countMatches(sample, /[áíóúÁÍÓÚ]/g);
+  scores.es += otherAcute;
+  scores.pt += otherAcute;
 
   let enScore = 0;
   const words = sample.toLowerCase().match(LATIN_WORD_RE) ?? [];
@@ -163,6 +179,12 @@ export function detectBergamotSourceLang(
     return 'vi';
   }
   if (CYRILLIC_RE.test(sample)) {
+    if (UKRAINIAN_CYRILLIC_RE.test(sample)) {
+      return 'uk';
+    }
+    if (OTHER_NON_RUSSIAN_CYRILLIC_RE.test(sample)) {
+      return 'und';
+    }
     return 'ru';
   }
   return detectLatinSourceLang(sample, installedSet);

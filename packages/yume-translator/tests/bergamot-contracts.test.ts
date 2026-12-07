@@ -126,14 +126,17 @@ describe('@yumeshelf/translator/bergamot dual-format contracts', () => {
     assert.equal(detect(['剣', '金'], 'en', ['ja-en']), 'ja');
     assert.equal(detect(['골드', '체력'], 'en', []), 'ko');
     assert.equal(detect(['Золото', 'Здоровье', 'Меч'], 'en', []), 'ru');
+    assert.equal(detect(['Здоров\'я', 'Рівень', 'Збереження'], 'en', []), 'uk');
     assert.equal(detect(['Vàng', 'Kiếm', 'Cấp độ'], 'en', []), 'vi');
+    assert.equal(detect(['Tên', 'Lên'], 'en', []), 'vi');
 
     // Latin languages (including French/Portuguese circumflexes that must not collide with Vietnamese)
     assert.equal(detect(['Nivel', 'Oro', 'Poción de vida', 'Guardar partida'], 'en', []), 'es');
     assert.equal(detect(['Nível', 'Ouro', 'Poção de vida', 'Não salvo'], 'en', []), 'pt');
     assert.equal(detect(['Goldmünzen', 'Gesundheit', 'Stufe', 'Schwert'], 'en', []), 'de');
     assert.equal(detect(['Épée du château', 'Niveau', 'Compétence', 'Sauvegarde'], 'en', []), 'fr');
-    assert.equal(detect(['Você ganhou', 'Poção'], 'en', []), 'pt');
+    assert.equal(detect(['Énergie'], 'en', []), 'fr');
+    assert.equal(detect(['Você ganhou'], 'en', []), 'pt');
 
     // NFD decomposed input normalization
     assert.equal(detect(['Pocio\u0301n de vida', 'Guardar partida'], 'en', []), 'es');

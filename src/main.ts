@@ -26,6 +26,9 @@ import { createSaveEditorService } from './main/save-editor';
 import { FileTranslationCache } from './main/save-editor/translation-cache';
 import { TranslationSecretStore } from './main/save-editor/translation-secret-store';
 import { createSaveEditorTranslationOrchestrator } from './main/save-editor/translation-orchestrator';
+import { BergamotModelManager } from './main/save-editor/bergamot/model-manager';
+import { BergamotWorkerHost } from './main/save-editor/bergamot/bergamot-worker-host';
+import { BergamotTranslationProvider } from './main/save-editor/bergamot/bergamot-provider';
 import { sanitizeUserPaths } from './shared/path-sanitizer';
 import { TranslationService } from './main/translation/translation-service';
 
@@ -170,10 +173,25 @@ const saveEditorService = createSaveEditorService({
     translationCache: saveEditorTranslationCache
 });
 
+const bergamotModelManager = new BergamotModelManager({
+    userDataDir: app.getPath('userData')
+});
+
+const bergamotWorkerHost = new BergamotWorkerHost({
+    logger: translationLogger
+});
+
+const bergamotTranslationProvider = new BergamotTranslationProvider({
+    modelManager: bergamotModelManager,
+    workerHost: bergamotWorkerHost
+});
+
 const saveEditorTranslationOrchestrator = createSaveEditorTranslationOrchestrator({
     libraryState,
     secretStore: saveEditorSecretStore,
     translationCache: saveEditorTranslationCache,
+    bergamotProvider: bergamotTranslationProvider,
+    bergamotWorkerHost,
     logger: translationLogger
 });
 
@@ -194,6 +212,12 @@ app.whenReady().then(async () => {
         await fs.mkdir(paths.translatorsDir, { recursive: true });
         await fs.mkdir(paths.languagePackCacheDir, { recursive: true });
     } catch {}
+    await bergamotModelManager.sweepStaleTempFiles().catch((err) => {
+        console.warn(
+            '[bergamot] Failed to sweep stale temp files:',
+            sanitizeUserPaths(err instanceof Error ? err.message : String(err))
+        );
+    });
     await installHandoffService.consumeManualInstallHandoff();
     await startMainRuntime({
         app,
@@ -209,6 +233,8 @@ app.whenReady().then(async () => {
         categoryState,
         saveEditorService,
         saveEditorTranslationOrchestrator,
+        bergamotModelManager,
+        bergamotWorkerHost,
         translationService,
         logStartupDiagnostics,
         paths,
@@ -244,7 +270,8 @@ app.on('before-quit', async (event) => {
         await Promise.race([
             Promise.allSettled([
                 iconPipeline.flushCache(),
-                saveEditorTranslationOrchestrator.flushCache()
+                saveEditorTranslationOrchestrator.flushCache(),
+                bergamotWorkerHost.dispose()
             ]),
             new Promise<void>((resolve) => {
                 timeoutHandle = setTimeout(resolve, 3000);

@@ -269,6 +269,13 @@ export interface ElectronAPI {
     testTranslationProvider: (payload?: TestSaveEditorTranslationPayload) => Promise<TestSaveEditorTranslationResult>;
     getTranslationCacheStats: (lang?: string) => Promise<TranslationCacheStats>;
     clearTranslationCache: (lang?: string) => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
+    listBergamotModels: () => Promise<BergamotModelListItem[]>;
+    downloadBergamotModel: (pairId: string) => Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>;
+    cancelBergamotDownload: (pairId: string) => Promise<{ cancelled: boolean }>;
+    deleteBergamotModel: (pairId: string) => Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }>;
+    getBergamotRuntimeStatus: () => Promise<BergamotRuntimeStatus>;
+    unloadBergamotWorker: () => Promise<BergamotRuntimeStatus>;
+    onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => () => void;
     
     // System Startup & Tray Settings
     isDev: () => Promise<boolean>;
@@ -304,6 +311,7 @@ export interface UpdateSaveEditorTranslationConfigPayload {
     azure?: SaveEditorTranslationConfig['azure'];
     deepl?: SaveEditorTranslationConfig['deepl'];
     openai?: SaveEditorTranslationConfig['openai'];
+    bergamot?: SaveEditorTranslationConfig['bergamot'];
     apiKey?: string;
     clearApiKey?: boolean;
 }
@@ -318,6 +326,33 @@ export interface TranslationCacheStats {
     totalEntries: number;
     totalBytes: number;
     languages: Record<string, { entries: number; bytes: number }>;
+}
+
+export type BergamotModelState =
+    | { readonly kind: 'not-installed' }
+    | { readonly kind: 'downloading'; readonly downloadedBytes: number; readonly totalBytes: number; readonly percent: number }
+    | { readonly kind: 'installed'; readonly sizeBytes: number };
+
+export interface BergamotModelListItem {
+    readonly pairId: string;
+    readonly from: string;
+    readonly to: string;
+    readonly version: string;
+    readonly license: string;
+    readonly totalBytes: number;
+    readonly state: BergamotModelState;
+}
+
+export type BergamotDownloadProgressEvent =
+    | { readonly pairId: string; readonly status: 'downloading' | 'verifying'; readonly downloadedBytes: number; readonly totalBytes: number; readonly percent: number }
+    | { readonly pairId: string; readonly status: 'completed'; readonly sizeBytes: number }
+    | { readonly pairId: string; readonly status: 'cancelled' }
+    | { readonly pairId: string; readonly status: 'error'; readonly message: string };
+
+export interface BergamotRuntimeStatus {
+    readonly loaded: boolean;
+    readonly loadedPairs: readonly string[];
+    readonly idleTimeoutMs: number;
 }
 
 declare global {

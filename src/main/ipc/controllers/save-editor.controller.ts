@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'path';
 import { BrowserWindow, BrowserWindow as electronBrowserWindow, dialog as electronDialog, shell as electronShell } from 'electron';
-import { redactSecrets, validateEndpointUrl } from '@yumeshelf/translator';
+import { TranslationError, redactSecrets, validateEndpointUrl } from '@yumeshelf/translator';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import { RegisterIpcOptions } from '../types';
 import { CircularRingBuffer } from '../../../shared/ring-buffer';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import { VALID_TRANSLATION_ERROR_CODES, encodeTranslationIpcError } from '../../../shared/translation-error-wire';
 import { attachWindowNavigationGuard } from '../../window/navigation-guard';
 import type { UpdateTranslationConfigPatch } from '../../save-editor/translation-orchestrator';
 
@@ -75,6 +76,7 @@ const VALID_TRANSLATION_PROVIDERS = new Set<SaveEditorTranslationConfig['provide
     'azure',
     'deepl',
     'openai',
+    'bergamot',
 ]);
 const EXTRA_SECRET_KEYS = ['apiKey', 'secret', 'token', 'password', 'key'];
 
@@ -208,12 +210,34 @@ function parseTranslationConfigPatch(
         };
     }
 
+    let bergamot: SaveEditorTranslationConfig['bergamot'] | undefined;
+    if (payload.bergamot !== undefined) {
+        if (!isPlainRecord(payload.bergamot)) {
+            throw new Error('invalid-payload');
+        }
+        let idleTimeoutMs: number | undefined;
+        if (payload.bergamot.idleTimeoutMs !== undefined) {
+            if (
+                typeof payload.bergamot.idleTimeoutMs !== 'number' ||
+                !Number.isFinite(payload.bergamot.idleTimeoutMs) ||
+                payload.bergamot.idleTimeoutMs <= 0
+            ) {
+                throw new Error('invalid-payload');
+            }
+            idleTimeoutMs = payload.bergamot.idleTimeoutMs;
+        }
+        bergamot = {
+            ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+        };
+    }
+
     return {
         patch: {
             ...(provider !== undefined ? { provider } : {}),
             ...(azure !== undefined ? { azure } : {}),
             ...(deepl !== undefined ? { deepl } : {}),
             ...(openai !== undefined ? { openai } : {}),
+            ...(bergamot !== undefined ? { bergamot } : {}),
             ...(apiKey !== undefined ? { apiKey } : {}),
             ...(clearApiKey !== undefined ? { clearApiKey } : {}),
         },
@@ -252,18 +276,6 @@ function toConfigStatusDto(status: {
         configured: status.secretStatus.configured,
     };
 }
-
-const VALID_TRANSLATION_ERROR_CODES = new Set<TranslationErrorCode>([
-    'AUTH_FAILED',
-    'RATE_LIMITED',
-    'QUOTA_EXCEEDED',
-    'INVALID_ENDPOINT',
-    'INVALID_RESPONSE',
-    'TIMEOUT',
-    'NETWORK_ERROR',
-    'UPSTREAM_ERROR',
-    'ABORTED',
-]);
 
 function extractTranslationErrorCode(err: unknown): TranslationErrorCode {
     if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
@@ -922,6 +934,10 @@ export class SaveEditorIpcController {
                         reason: event?.sender?.isDestroyed?.() ? 'window-destroyed' : 'client-cancelled',
                     });
                     throw new DOMException('Translation batch cancelled by client', 'AbortError');
+                }
+                if (err instanceof TranslationError) {
+                    const safeMsg = sanitizeUserPaths(err.message);
+                    throw new Error(encodeTranslationIpcError(err.code, safeMsg, err.missingPairs), { cause: err });
                 }
                 throw err;
             } finally {

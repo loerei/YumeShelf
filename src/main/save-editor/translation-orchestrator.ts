@@ -8,6 +8,7 @@ import type {
   SaveEditorTranslationConfig,
   TranslationLogger,
   TranslationProgressEvent,
+  TranslationProvider,
   TranslationProviderSecrets,
 } from '@yumeshelf/translator/types';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
@@ -27,6 +28,8 @@ export interface SaveEditorTranslationOrchestratorOptions {
   readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
   readonly secretStore: TranslationSecretStore;
   readonly translationCache: FileTranslationCache;
+  readonly bergamotProvider?: TranslationProvider;
+  readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
   readonly logger?: TranslationLogger;
   readonly fetchFn?: typeof fetch;
   readonly now?: () => number;
@@ -50,6 +53,7 @@ export interface UpdateTranslationConfigPatch {
   readonly azure?: SaveEditorTranslationConfig['azure'];
   readonly deepl?: SaveEditorTranslationConfig['deepl'];
   readonly openai?: SaveEditorTranslationConfig['openai'];
+  readonly bergamot?: SaveEditorTranslationConfig['bergamot'];
   readonly apiKey?: string;
   readonly clearApiKey?: boolean;
 }
@@ -77,11 +81,13 @@ function mergeConfig(
   const azure = patch.azure !== undefined ? patch.azure : current.azure;
   const deepl = patch.deepl !== undefined ? patch.deepl : current.deepl;
   const openai = patch.openai !== undefined ? patch.openai : current.openai;
+  const bergamot = patch.bergamot !== undefined ? patch.bergamot : current.bergamot;
   return {
     provider,
     ...(azure !== undefined ? { azure } : {}),
     ...(deepl !== undefined ? { deepl } : {}),
     ...(openai !== undefined ? { openai } : {}),
+    ...(bergamot !== undefined ? { bergamot } : {}),
   };
 }
 
@@ -89,6 +95,8 @@ export class SaveEditorTranslationOrchestrator {
   private readonly libraryState: SaveEditorTranslationOrchestratorLibraryPort;
   private readonly secretStore: TranslationSecretStore;
   private readonly translationCache: FileTranslationCache;
+  private readonly bergamotProvider?: TranslationProvider;
+  private readonly bergamotWorkerHost?: { setIdleTimeoutMs(idleTimeoutMs: number): void };
   private readonly logger?: TranslationLogger;
   private readonly fetchFn?: typeof fetch;
   private readonly now: () => number;
@@ -99,6 +107,8 @@ export class SaveEditorTranslationOrchestrator {
     this.libraryState = options.libraryState;
     this.secretStore = options.secretStore;
     this.translationCache = options.translationCache;
+    this.bergamotProvider = options.bergamotProvider;
+    this.bergamotWorkerHost = options.bergamotWorkerHost;
     this.logger = options.logger;
     this.fetchFn = options.fetchFn;
     this.now = options.now ?? Date.now;
@@ -125,6 +135,18 @@ export class SaveEditorTranslationOrchestrator {
   }
 
   private buildProvider(config: SaveEditorTranslationConfig, secrets: TranslationProviderSecrets) {
+    if (config.provider === 'bergamot') {
+      if (!this.bergamotProvider) {
+        throw new TranslationError(
+          'INVALID_ENDPOINT',
+          'Bergamot offline translation provider is not configured'
+        );
+      }
+      if (config.bergamot?.idleTimeoutMs !== undefined) {
+        this.bergamotWorkerHost?.setIdleTimeoutMs(config.bergamot.idleTimeoutMs);
+      }
+      return this.bergamotProvider;
+    }
     return createTranslationProvider(config, secrets, {
       fetchFn: this.fetchFn,
       retryDeps: {
@@ -213,7 +235,11 @@ export class SaveEditorTranslationOrchestrator {
       }
     }
 
-    return this.getConfigStatus();
+    const status = await this.getConfigStatus();
+    if (status.config.bergamot?.idleTimeoutMs !== undefined) {
+      this.bergamotWorkerHost?.setIdleTimeoutMs(status.config.bergamot.idleTimeoutMs);
+    }
+    return status;
   }
 
   async testProvider(

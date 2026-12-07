@@ -1210,7 +1210,9 @@ export function SettingsModal({
               </h3>
               <SettingsSaveEditorTab
                 strings={strings}
+                uiLanguage={language}
                 isOpen={isOpen}
+                electronAPI={api}
                 autoAllowLargeSaves={autoAllowLargeSaves}
                 isUpdatingConfig={isUpdatingConfig}
                 translationConfigStatus={translationConfigStatus}

@@ -445,6 +445,77 @@ describe('updateLibraryConfig - Permutation Defense & Whitelist (Ticket 01.4.1.2
             expect(JSON.stringify(persisted)).not.toContain('SECRET_AZ');
         });
 
+        it('preserves bergamot provider, clamps idleTimeoutMs bounds, and strips secret keys in normalizeLibraryConfigShape and updateLibraryConfig', async () => {
+            expect(
+                normalizeLibraryConfigShape({ saveEditorTranslation: { provider: 'bergamot' } }).saveEditorTranslation
+            ).toEqual({ provider: 'bergamot' });
+
+            expect(
+                normalizeLibraryConfigShape({
+                    saveEditorTranslation: { provider: 'bergamot', bergamot: {} },
+                }).saveEditorTranslation?.bergamot?.idleTimeoutMs
+            ).toBe(300_000);
+
+            for (const low of [59_999, 0, -1]) {
+                expect(
+                    normalizeLibraryConfigShape({
+                        saveEditorTranslation: { provider: 'bergamot', bergamot: { idleTimeoutMs: low } },
+                    }).saveEditorTranslation?.bergamot?.idleTimeoutMs
+                ).toBe(60_000);
+            }
+
+            expect(
+                normalizeLibraryConfigShape({
+                    saveEditorTranslation: { provider: 'bergamot', bergamot: { idleTimeoutMs: 3_600_001 } },
+                }).saveEditorTranslation?.bergamot?.idleTimeoutMs
+            ).toBe(3_600_000);
+
+            for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, 'fast', null]) {
+                expect(
+                    normalizeLibraryConfigShape({
+                        saveEditorTranslation: { provider: 'bergamot', bergamot: { idleTimeoutMs: invalid } },
+                    }).saveEditorTranslation?.bergamot?.idleTimeoutMs
+                ).toBe(300_000);
+            }
+
+            const normalizedWithSecrets = normalizeLibraryConfigShape({
+                saveEditorTranslation: {
+                    provider: 'bergamot',
+                    apiKey: 'SECRET',
+                    secret: 'S',
+                    token: 'T',
+                    bergamot: { idleTimeoutMs: 120_000 },
+                },
+            });
+            expect(normalizedWithSecrets.saveEditorTranslation).toEqual({
+                provider: 'bergamot',
+                bergamot: { idleTimeoutMs: 120_000 },
+            });
+            expect((normalizedWithSecrets.saveEditorTranslation as any).apiKey).toBeUndefined();
+            expect((normalizedWithSecrets.saveEditorTranslation as any).secret).toBeUndefined();
+            expect((normalizedWithSecrets.saveEditorTranslation as any).token).toBeUndefined();
+
+            const context = createTestContext();
+            const updated = await updateLibraryConfig(
+                context,
+                {
+                    saveEditorTranslation: {
+                        provider: 'bergamot',
+                        apiKey: 'SECRET',
+                        secret: 'S',
+                        token: 'T',
+                        bergamot: { idleTimeoutMs: 120_000 },
+                    } as any,
+                },
+                'linux'
+            );
+            expect(updated.saveEditorTranslation).toEqual({
+                provider: 'bergamot',
+                bergamot: { idleTimeoutMs: 120_000 },
+            });
+            expect(JSON.stringify(context.getDb().config.saveEditorTranslation)).not.toContain('SECRET');
+        });
+
         it('never logs secret values on saveFn failure and includes [REDACTED] marker', async () => {
             const context = createTestContext({}, { saveShouldFail: true });
             const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

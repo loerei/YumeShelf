@@ -2,6 +2,10 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import type { NormalizedSaveDto, SaveFieldDto } from '@yumeshelf/engine/types';
+import {
+  TRANSLATION_ERROR_WIRE_PREFIX,
+  encodeTranslationIpcError,
+} from '../../../shared/translation-error-wire';
 import { SaveEditorSearchBar } from './SaveEditorSearchBar';
 import {
   createSaveEditorStore,
@@ -1002,6 +1006,123 @@ describe('SaveEditorSearchBar', () => {
         value: originalClipboard,
         configurable: true,
       });
+    }
+  });
+
+  it('parses Electron-prefixed wire errors for MODEL_MISSING, WORKER_CRASHED, and non-Bergamot providers without leaking wire sentinel', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const electronPrefix = "Error invoking remote method 'save-editor:translate-batch': Error: ";
+      const translateBatch = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models', ['ja-en', 'en-vi'])
+          )
+        )
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models', [])
+          )
+        )
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('MODEL_MISSING', 'Missing local models')
+          )
+        )
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('WORKER_CRASHED', 'Worker exited unexpectedly')
+          )
+        )
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('AUTH_FAILED', 'Invalid Azure subscription key')
+          )
+        )
+        .mockRejectedValueOnce(
+          new Error(
+            electronPrefix +
+              encodeTranslationIpcError('RATE_LIMITED', 'Provider rate limit exceeded')
+          )
+        );
+
+      const store = createSaveEditorStore('game-1');
+      store.setFileLoaded(createMockDto('slot1.rpgsave'));
+      const api = createMockElectronAPI({ translateBatch });
+
+      render(
+        <SaveEditorStoreProvider store={store} electronAPI={api}>
+          <SaveEditorSearchBar electronAPI={api} storage={createMemoryStorage({ yumeshelf_lang: 'en' })} />
+        </SaveEditorStoreProvider>
+      );
+
+      const translateBtn = screen.getByRole('button', { name: 'Translate save fields' });
+
+      // 1) MODEL_MISSING with missingPairs
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const missingAlert = screen.getByRole('alert');
+      expect(missingAlert.textContent).toContain('ja-en, en-vi');
+      expect(missingAlert.textContent).toContain('Settings > Save Editor');
+      expect(missingAlert.textContent).not.toContain(TRANSLATION_ERROR_WIRE_PREFIX);
+
+      // 2) MODEL_MISSING with empty missingPairs -> generic fallback without empty parens
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const emptyMissingAlert = screen.getByRole('alert');
+      expect(emptyMissingAlert.textContent).toContain('Settings > Save Editor');
+      expect(emptyMissingAlert.textContent).not.toContain('()');
+      expect(emptyMissingAlert.textContent).not.toContain(TRANSLATION_ERROR_WIRE_PREFIX);
+
+      // 3) MODEL_MISSING with undefined missingPairs -> generic fallback
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const undefMissingAlert = screen.getByRole('alert');
+      expect(undefMissingAlert.textContent).toContain('Settings > Save Editor');
+      expect(undefMissingAlert.textContent).not.toContain('()');
+
+      // 4) WORKER_CRASHED
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const crashAlert = screen.getByRole('alert');
+      expect(crashAlert.textContent).toContain('Offline translation worker crashed');
+      expect(crashAlert.textContent).not.toContain(TRANSLATION_ERROR_WIRE_PREFIX);
+
+      // 5) Non-Bergamot wire-encoded AUTH_FAILED -> clean unwrapped message, zero sentinel
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const authAlert = screen.getByRole('alert');
+      expect(authAlert.textContent).toContain('Invalid Azure subscription key');
+      expect(authAlert.textContent).not.toContain(TRANSLATION_ERROR_WIRE_PREFIX);
+      expect(authAlert.textContent).not.toContain('Error invoking remote method');
+
+      // 6) Non-Bergamot wire-encoded RATE_LIMITED -> clean unwrapped message, zero sentinel
+      await act(async () => {
+        fireEvent.click(translateBtn);
+        await flushPromises();
+      });
+      const rateAlert = screen.getByRole('alert');
+      expect(rateAlert.textContent).toContain('Provider rate limit exceeded');
+      expect(rateAlert.textContent).not.toContain(TRANSLATION_ERROR_WIRE_PREFIX);
+      expect(rateAlert.textContent).not.toContain('Error invoking remote method');
+    } finally {
+      errSpy.mockRestore();
     }
   });
 });

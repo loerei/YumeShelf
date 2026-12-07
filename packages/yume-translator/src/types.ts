@@ -1,10 +1,11 @@
-export type TranslationProviderId = 'google-gtx' | 'azure' | 'deepl' | 'openai';
+export type TranslationProviderId = 'google-gtx' | 'azure' | 'deepl' | 'openai' | 'bergamot';
 
 export interface SaveEditorTranslationConfig {
   readonly provider: TranslationProviderId;
   readonly azure?: { readonly region: string; readonly endpoint?: string };
   readonly deepl?: { readonly tier?: 'auto' | 'free' | 'pro'; readonly endpoint?: string };
   readonly openai?: { readonly baseUrl: string; readonly model: string };
+  readonly bergamot?: { readonly idleTimeoutMs?: number };
 }
 
 export interface TranslationProviderSecrets {
@@ -22,7 +23,9 @@ export type TranslationErrorCode =
   | 'TIMEOUT'
   | 'NETWORK_ERROR'
   | 'UPSTREAM_ERROR'
-  | 'ABORTED';
+  | 'ABORTED'
+  | 'MODEL_MISSING'
+  | 'WORKER_CRASHED';
 
 export interface ProviderBatchLimits {
   readonly maxItemsPerBatch: number;

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { TranslationErrorCode, TranslationProviderId } from '@yumeshelf/translator/types';
 import type {
+  ElectronAPI,
   SaveEditorTranslationConfigStatus,
   TestSaveEditorTranslationPayload,
   TestSaveEditorTranslationResult,
@@ -8,11 +9,17 @@ import type {
   UpdateSaveEditorTranslationConfigPayload,
 } from '../../../shared/types/ipc';
 import type { LocaleStrings } from '../../i18n/locale-strings';
+import { BergamotModelPanel } from './BergamotModelPanel';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
+import { MarqueeSelect, type MarqueeSelectOption } from '../MarqueeSelect';
+import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotModels';
 
 export interface SettingsSaveEditorTabProps {
   strings: LocaleStrings;
+  uiLanguage?: string;
   isOpen: boolean;
+  electronAPI?: ElectronAPI;
+  bergamot?: UseBergamotModelsResult;
   autoAllowLargeSaves: boolean;
   isUpdatingConfig: boolean;
   translationConfigStatus: SaveEditorTranslationConfigStatus | null;
@@ -30,6 +37,9 @@ export interface SettingsSaveEditorTabProps {
 
 type SaveStatus = 'idle' | 'submitting' | 'success' | 'error';
 type ByokProviderId = 'azure' | 'deepl' | 'openai';
+
+const isByokProviderId = (p: TranslationProviderId): p is ByokProviderId =>
+  p === 'azure' || p === 'deepl' || p === 'openai';
 
 const EMPTY_API_KEY_DRAFTS: Record<ByokProviderId, string> = {
   azure: '',
@@ -49,7 +59,10 @@ const OPENAI_BASE_URL_PRESETS = [
 
 export function SettingsSaveEditorTab({
   strings,
+  uiLanguage,
   isOpen,
+  electronAPI,
+  bergamot,
   autoAllowLargeSaves,
   isUpdatingConfig,
   translationConfigStatus,
@@ -60,6 +73,11 @@ export function SettingsSaveEditorTab({
   onClearTranslationCache,
   onShowToast,
 }: SettingsSaveEditorTabProps): React.JSX.Element {
+  const internalBergamotModels = useBergamotModels({
+    electronAPI,
+    isOpen: bergamot ? false : isOpen,
+  });
+  const bergamotModels = bergamot ?? internalBergamotModels;
   const [provider, setProvider] = useState<TranslationProviderId>(
     translationConfigStatus?.config.provider ?? 'google-gtx'
   );
@@ -80,9 +98,9 @@ export function SettingsSaveEditorTab({
   );
   const [apiKeyDrafts, setApiKeyDrafts] =
     useState<Record<ByokProviderId, string>>(EMPTY_API_KEY_DRAFTS);
-  const apiKey = provider === 'google-gtx' ? '' : apiKeyDrafts[provider];
+  const apiKey = !isByokProviderId(provider) ? '' : apiKeyDrafts[provider];
   const setCurrentApiKey = (nextValue: string) => {
-    if (provider === 'google-gtx') return;
+    if (!isByokProviderId(provider)) return;
     setApiKeyDrafts((prev) => ({ ...prev, [provider]: nextValue }));
   };
   const [baseUrlMenuOpen, setBaseUrlMenuOpen] = useState(false);
@@ -133,7 +151,7 @@ export function SettingsSaveEditorTab({
     }
   }, [isOpen]);
 
-  const isByokProvider = provider !== 'google-gtx';
+  const isByokProvider = isByokProviderId(provider);
   const isKeyConfigured =
     isByokProvider && Boolean(translationConfigStatus?.configured?.[provider]);
   const showSessionMemoryWarning =
@@ -193,6 +211,9 @@ export function SettingsSaveEditorTab({
       onShowToast(
         strings.setting_save_editor_saved_toast || 'Save Editor translation settings saved'
       );
+      if (provider === 'bergamot' && isOpen) {
+        void bergamotModels.refresh();
+      }
     } catch (err) {
       setSaveStatus('error');
       setSaveError(
@@ -244,6 +265,9 @@ export function SettingsSaveEditorTab({
     } finally {
       if (testSeqRef.current === seq) {
         setIsTesting(false);
+        if (provider === 'bergamot') {
+          void bergamotModels.refresh();
+        }
       }
     }
   };
@@ -314,6 +338,32 @@ export function SettingsSaveEditorTab({
 
   const cachedEntriesCount = cacheStats?.totalEntries ?? 0;
 
+  const providerOptions: readonly MarqueeSelectOption<TranslationProviderId>[] = [
+    {
+      value: 'google-gtx',
+      label:
+        strings.setting_save_editor_provider_google || 'Default (Google Translate - Free)',
+    },
+    {
+      value: 'azure',
+      label: strings.setting_save_editor_provider_azure || 'Azure Translator (BYOK)',
+    },
+    {
+      value: 'deepl',
+      label: strings.setting_save_editor_provider_deepl || 'DeepL (BYOK)',
+    },
+    {
+      value: 'openai',
+      label:
+        strings.setting_save_editor_provider_openai || 'OpenAI-Compatible (BYOK / Local LLM)',
+    },
+    {
+      value: 'bergamot',
+      label:
+        strings.setting_save_editor_provider_bergamot || 'Recommended: Offline MT (Bergamot)',
+    },
+  ];
+
   return (
     <div
       id="settings-panel-save-editor"
@@ -360,33 +410,41 @@ export function SettingsSaveEditorTab({
           <SettingInfoTooltip
             text={
               strings.setting_save_editor_provider_info ||
-              'Choose the translation service used for Save Editor field labels. Azure: 2M chars/month free (card required). DeepL: 1M chars lifetime free (no card required).'
+              'Choose the translation service used for Save Editor field labels. Bergamot (Recommended): free offline local models, no API key or rate limits. Azure: 2M chars/month free (card required). DeepL: 1M chars lifetime free (no card required).'
             }
           />
         </div>
         <div className="setting-control-zone">
-          <select
+          <MarqueeSelect
             id="save-editor-translation-provider-select"
+            ariaLabel={strings.setting_save_editor_provider_label || 'Translation Provider'}
             value={provider}
-            onChange={(e) => handleProviderChange(e.target.value as TranslationProviderId)}
-          >
-            <option value="google-gtx">
-              {strings.setting_save_editor_provider_google ||
-                'Default (Google Translate - Free)'}
-            </option>
-            <option value="azure">
-              {strings.setting_save_editor_provider_azure || 'Azure Translator (BYOK)'}
-            </option>
-            <option value="deepl">
-              {strings.setting_save_editor_provider_deepl || 'DeepL (BYOK)'}
-            </option>
-            <option value="openai">
-              {strings.setting_save_editor_provider_openai ||
-                'OpenAI-Compatible (BYOK / Local LLM)'}
-            </option>
-          </select>
+            options={providerOptions}
+            onChange={(next) => handleProviderChange(next)}
+          />
         </div>
       </div>
+
+      {provider === 'bergamot' && (
+        <BergamotModelPanel
+          strings={strings}
+          uiLanguage={uiLanguage}
+          isOpen={isOpen}
+          models={bergamotModels.models}
+          downloadProgressByPair={bergamotModels.downloadProgressByPair}
+          runtimeStatus={bergamotModels.runtimeStatus}
+          isLoading={bergamotModels.isLoading}
+          loadError={bergamotModels.loadError}
+          actionError={bergamotModels.actionError}
+          pendingActionByPair={bergamotModels.pendingActionByPair}
+          isUnloading={bergamotModels.isUnloading}
+          onRefresh={bergamotModels.refresh}
+          onDownloadModel={bergamotModels.downloadModel}
+          onCancelDownload={bergamotModels.cancelDownload}
+          onDeleteModel={bergamotModels.deleteModel}
+          onUnloadWorker={bergamotModels.unloadWorker}
+        />
+      )}
 
       {(provider === 'azure' || provider === 'deepl') && (
         <p className="settings-save-editor-provider-hint">

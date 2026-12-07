@@ -6,6 +6,20 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.8.0] - working
+
+### What Changed
+Don't want to set up API keys or hit rate limits just to translate save labels?
+- Added Offline MT (Bergamot) as the recommended local translation provider in Settings > Save Editor (no API key or internet needed after downloading models).
+
+### For the Nerds
+- [bergamot] Added pinned 14-pair manifest and direct/pivot route planner (`src/main/save-editor/bergamot/model-manifest.ts`) plus streaming SHA-256 verified downloader/storage manager with HTTPS host allowlist, redirect validation, byte-ceiling guard, atomic swap/rollback, and MultiOS retry seams (`src/main/save-editor/bergamot/model-manager.ts`).
+- [worker] Added isolated Electron `utilityProcess` Marian WASM worker (`bergamot-worker.ts`, `MAX_LOADED_MODELS = 2` LRU, `app.asar.unpacked` resolution), 4-state `BergamotWorkerHost` (`idle | starting | ready | stopping`, idle auto-unload timer, `before-quit` teardown), and `BergamotTranslationProvider` (`bergamot-provider.ts`) wired into `SaveEditorTranslationOrchestrator` and `asarUnpack`.
+- [ipc] Added `translation-error-wire.ts` error codec preserving `TranslationError` codes and `missingPairs` across IPC, `BergamotIpcController` (`bergamot.controller.ts`) with 6 channels, 10 Hz progress throttling, concurrency/unload locks, and `sanitizeUserPaths`, plus typed preload bindings (`src/preload.ts`, `src/shared/types/ipc.d.ts`).
+- [renderer] Added `useBergamotModels.ts`, `BergamotModelPanel.tsx`, alias-searchable `BergamotLanguageCombobox.tsx`, and hover-scrolling `MarqueeSelect.tsx` in Settings > Save Editor (`SettingsSaveEditorTab.tsx`, `SettingsModal.tsx`, `src/styles/settings.css`) with Quick Install batch queue (max 2 concurrent downloads + cancel), collapsible `Installed & Active Models`, two-step delete confirmation, wire error decoding in `SaveEditorSearchBar.tsx`, and 5-locale parity (`en`, `ja`, `zh`, `vi`, `en.sample`).
+
+---
+
 ## [2.7.0] - 2026-12-06 — released
 
 ### What Changed

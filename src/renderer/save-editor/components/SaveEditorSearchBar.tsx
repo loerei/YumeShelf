@@ -14,6 +14,7 @@ import {
 import type { UiStorageAdapter } from '../../state/ui-runtime-state';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
+import { parseTranslationIpcError } from '../../../shared/translation-error-wire';
 import { isCancellationError } from '../../utils/errors';
 import type { SaveFieldDto, SaveUpdatesPayload } from '@yumeshelf/engine';
 import { useLocaleStrings } from '../../i18n/locale-strings';
@@ -497,13 +498,37 @@ export const SaveEditorSearchBar: React.FC<SaveEditorSearchBarProps> = ({
                 ? sanitizeUserPaths(err.stack)
                 : undefined,
           });
-          setTranslationError(
-            sanitizeUserPaths(
-              err instanceof Error
-                ? err.message
-                : 'Batch translation failed. Please check network connection and retry.'
-            )
-          );
+          const parsedError = parseTranslationIpcError(err);
+          if (parsedError?.code === 'MODEL_MISSING') {
+            if (parsedError.missingPairs && parsedError.missingPairs.length > 0) {
+              setTranslationError(
+                (
+                  strings.save_editor_bergamot_model_missing ||
+                  'Offline translation models missing ({pairs}). Open Settings > Save Editor to download them.'
+                ).replace('{pairs}', parsedError.missingPairs.join(', '))
+              );
+            } else {
+              setTranslationError(
+                strings.save_editor_bergamot_model_missing_generic ||
+                  'Required offline translation model is not installed. Open Settings > Save Editor to download it.'
+              );
+            }
+          } else if (parsedError?.code === 'WORKER_CRASHED') {
+            setTranslationError(
+              strings.save_editor_bergamot_worker_crashed ||
+                'Offline translation worker crashed unexpectedly. Please retry.'
+            );
+          } else if (parsedError !== null) {
+            setTranslationError(sanitizeUserPaths(parsedError.message));
+          } else {
+            setTranslationError(
+              sanitizeUserPaths(
+                err instanceof Error
+                  ? err.message
+                  : 'Batch translation failed. Please check network connection and retry.'
+              )
+            );
+          }
         }
       }
     } finally {

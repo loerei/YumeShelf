@@ -156,8 +156,23 @@ function verifyDynamicDependencies() {
         }
 
         try {
-            require(require.resolve(dep, { paths: [projectRoot] }));
-            console.log(`   ✅ [LOADED]   ${dep}`);
+            const resolvedPath = require.resolve(dep, { paths: [projectRoot] });
+            let depPkgType = null;
+            try {
+                const depPkgPath = require.resolve(`${dep}/package.json`, { paths: [projectRoot] });
+                const depPkg = JSON.parse(fs.readFileSync(depPkgPath, 'utf8'));
+                depPkgType = depPkg.type || null;
+            } catch {}
+
+            if (depPkgType === 'module') {
+                if (!fs.existsSync(resolvedPath)) {
+                    throw new Error(`Resolved ESM entry does not exist: ${resolvedPath}`);
+                }
+                console.log(`   ✅ [RESOLVED ESM] ${dep}`);
+            } else {
+                require(resolvedPath);
+                console.log(`   ✅ [LOADED]   ${dep}`);
+            }
         } catch (err) {
             console.error(`   ❌ [LOAD_ERR] ${dep} -> ${err.message}`);
             missing.push(`${dep}:runtime-load`);

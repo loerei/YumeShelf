@@ -684,11 +684,11 @@ describe('UnityEs3SaveCodec & Schema', () => {
       assert.equal(UnityEs3SaveCodec.sniff(base64Ciphertext, { engine: 'unity' }), false);
       assert.equal(
         detectSaveStrategy('Option_Data.json', base64Ciphertext, undefined, { engine: 'unity' }),
-        'pure-json'
+        'unity-aes-json'
       );
       assert.equal(
         detectSaveStrategy('Save01.dat', base64Ciphertext, undefined, { engine: 'unity' }),
-        null
+        'unity-aes-json'
       );
       assert.equal(
         isCandidateSaveFile('Save01.dat', base64Ciphertext, {

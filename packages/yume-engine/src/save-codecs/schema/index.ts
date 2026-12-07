@@ -531,7 +531,8 @@ export function extractSaveSchema(
       break;
     }
 
-    case 'unity-es3': {
+    case 'unity-es3':
+    case 'unity-aes-json': {
       extractUnityEs3Schema(rawData, addField, options?.shouldCancel);
       break;
     }

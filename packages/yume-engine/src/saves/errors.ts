@@ -13,7 +13,8 @@ export type SaveCodecErrorCode =
   | 'PROCESS_BUFFER_OVERFLOW'
   | 'PROCESS_EXECUTION_FAILED'
   | 'ES3_KEY_REQUIRED'
-  | 'ES3_KEY_INVALID';
+  | 'ES3_KEY_INVALID'
+  | 'UNITY_AES_KEY_NOT_FOUND';
 
 export class SaveCodecError extends Error {
   readonly code: SaveCodecErrorCode;

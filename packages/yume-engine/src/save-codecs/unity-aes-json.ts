@@ -1,0 +1,516 @@
+import * as crypto from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { SaveCodecError } from './errors.js';
+import { isNonEs3BinaryMagic } from './binary-magic.js';
+import { safeJsonParse, sanitizeDeep } from './sanitize.js';
+import { extractUnityStringLiterals } from './unity-string-extractor.js';
+import type { IFileSystem, SaveCodecContext, SaveCodecOptions } from '../types.js';
+
+export const UNITY_AES_JSON_WIRE_META = Symbol.for('yumeshelf.unityAesJson.wireMeta');
+
+export type UnityAesAlgorithm =
+  | 'aes-128-cbc'
+  | 'aes-192-cbc'
+  | 'aes-256-cbc'
+  | 'aes-128-ecb'
+  | 'aes-192-ecb'
+  | 'aes-256-ecb';
+
+export type UnityAesIvMode = 'prepended-iv' | 'none';
+export type UnityAesWireEncoding = 'base64' | 'raw';
+
+export interface UnityAesKeyDescriptor {
+  keyHex: string;
+  algorithm: UnityAesAlgorithm;
+  ivMode: UnityAesIvMode;
+  encoding: UnityAesWireEncoding;
+}
+
+export interface UnityAesJsonWireMeta extends UnityAesKeyDescriptor {
+  lineEnding: '\r\n' | '\n';
+  indent: number | string | null;
+  trailingNewline: boolean;
+}
+
+const DEFAULT_MAX_DISCOVERY_MS = 3_000;
+const CANCEL_CHECK_INTERVAL = 256;
+const BASE64_BODY_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const HEX_KEY_RE = /^[0-9a-fA-F]+$/;
+const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function createAbortError(message = 'Operation aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isPlainTextBuffer(buf: Buffer): boolean {
+  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  let text: string;
+  try {
+    text = FATAL_UTF8_DECODER.decode(sample);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x7f) return false;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return false;
+  }
+  return true;
+}
+
+function tryDecodeBase64Ciphertext(rawBuffer: Buffer): Buffer | null {
+  if (rawBuffer.length < 44) return null;
+
+  // Reject quickly if any non-ASCII or illegal character is present in the first 256 bytes
+  const probeLen = Math.min(rawBuffer.length, 256);
+  let firstNonWs = -1;
+  for (let i = 0; i < probeLen; i += 1) {
+    const b = rawBuffer[i];
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) continue;
+    if (firstNonWs === -1) firstNonWs = b;
+    const isB64 =
+      (b >= 0x41 && b <= 0x5a) ||
+      (b >= 0x61 && b <= 0x7a) ||
+      (b >= 0x30 && b <= 0x39) ||
+      b === 0x2b ||
+      b === 0x2f ||
+      b === 0x3d;
+    if (!isB64) return null;
+  }
+  if (firstNonWs === -1 || firstNonWs === 0x7b || firstNonWs === 0x5b) {
+    return null;
+  }
+
+  const trimmed = rawBuffer.toString('ascii').replace(/[\r\n\t ]+/g, '');
+  if (trimmed.length < 44 || trimmed.length % 4 !== 0 || !BASE64_BODY_RE.test(trimmed)) {
+    return null;
+  }
+
+  const decoded = Buffer.from(trimmed, 'base64');
+  if (decoded.length < 32 || decoded.length % 16 !== 0) {
+    return null;
+  }
+  return decoded;
+}
+
+function unwrapWirePayload(
+  rawBuffer: Buffer,
+  options?: SaveCodecOptions
+): { encoding: UnityAesWireEncoding; ciphertext: Buffer } | null {
+  if (!rawBuffer || rawBuffer.length < 32) {
+    return null;
+  }
+
+  const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
+  if (engine && engine !== 'unity') {
+    return null;
+  }
+
+  if (isNonEs3BinaryMagic(rawBuffer)) {
+    return null;
+  }
+
+  const b64Decoded = tryDecodeBase64Ciphertext(rawBuffer);
+  if (b64Decoded) {
+    return { encoding: 'base64', ciphertext: b64Decoded };
+  }
+
+  // Raw binary ciphertext is only sniffed when explicitly scoped to Unity
+  if (engine === 'unity' && rawBuffer.length % 16 === 0 && !isPlainTextBuffer(rawBuffer)) {
+    return { encoding: 'raw', ciphertext: rawBuffer };
+  }
+
+  return null;
+}
+
+function isPlausibleJsonPrefix(chunk: Buffer, isFinalBlock: boolean): boolean {
+  if (chunk.length === 0) return false;
+  let effectiveEnd = chunk.length;
+  if (isFinalBlock) {
+    const pad = chunk[chunk.length - 1];
+    if (pad >= 1 && pad <= 16 && pad <= chunk.length) {
+      let validPad = true;
+      for (let p = chunk.length - pad; p < chunk.length; p += 1) {
+        if (chunk[p] !== pad) {
+          validPad = false;
+          break;
+        }
+      }
+      if (validPad) {
+        effectiveEnd = chunk.length - pad;
+      }
+    }
+  }
+  let i = 0;
+  // Optional UTF-8 BOM
+  if (effectiveEnd >= 3 && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf) {
+    i = 3;
+  }
+  while (
+    i < effectiveEnd &&
+    (chunk[i] === 0x20 || chunk[i] === 0x09 || chunk[i] === 0x0a || chunk[i] === 0x0d)
+  ) {
+    i += 1;
+  }
+  if (i >= effectiveEnd) return false;
+  const first = chunk[i];
+  if (first !== 0x7b && first !== 0x5b) {
+    return false;
+  }
+
+  // Reject ASCII control characters (except \t, \n, \r) while allowing multibyte UTF-8
+  for (let j = i; j < effectiveEnd; j += 1) {
+    const b = chunk[j];
+    if (b === 0x7f) return false;
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) return false;
+  }
+  return true;
+}
+
+function detectJsonFormatting(text: string): {
+  lineEnding: '\r\n' | '\n';
+  indent: number | string | null;
+  trailingNewline: boolean;
+} {
+  const lineEnding: '\r\n' | '\n' = text.includes('\r\n') ? '\r\n' : '\n';
+  const trailingNewline = text.endsWith('\n');
+  let indent: number | string | null = null;
+
+  const firstNewline = text.indexOf('\n');
+  if (firstNewline !== -1 && firstNewline + 1 < text.length) {
+    const rest = text.slice(firstNewline + 1);
+    const tabMatch = /^(\t+)/.exec(rest);
+    if (tabMatch) {
+      indent = '\t';
+    } else {
+      const spaceMatch = /^( +)/.exec(rest);
+      if (spaceMatch) {
+        indent = Math.min(spaceMatch[1].length, 8);
+      }
+    }
+  }
+
+  return { lineEnding, indent, trailingNewline };
+}
+
+function tryFullDecryptAndParse(
+  ciphertext: Buffer,
+  key: Buffer,
+  algorithm: UnityAesAlgorithm,
+  ivMode: UnityAesIvMode
+): { parsed: Record<string, unknown> | unknown[]; plainText: string } | null {
+  try {
+    let iv: Buffer | null = null;
+    let payload: Buffer = ciphertext;
+    if (ivMode === 'prepended-iv') {
+      if (ciphertext.length < 32) return null;
+      iv = ciphertext.subarray(0, 16);
+      payload = ciphertext.subarray(16);
+    }
+    const decipher = crypto.createDecipheriv(algorithm, key, iv);
+    const plainBuf = Buffer.concat([decipher.update(payload), decipher.final()]);
+    let plainText = FATAL_UTF8_DECODER.decode(plainBuf);
+    if (plainText.charCodeAt(0) === 0xfeff) {
+      plainText = plainText.slice(1);
+    }
+    const parsed = safeJsonParse(plainText);
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null;
+    }
+    return { parsed: parsed as Record<string, unknown> | unknown[], plainText };
+  } catch {
+    return null;
+  }
+}
+
+function* generateCandidateKeys(literals: readonly string[]): Generator<Buffer> {
+  const seen = new Set<string>();
+  const tryEmit = (buf: Buffer): Buffer | null => {
+    if (buf.length !== 16 && buf.length !== 24 && buf.length !== 32) return null;
+    const hex = buf.toString('hex');
+    if (seen.has(hex)) return null;
+    seen.add(hex);
+    return buf;
+  };
+
+  // Tier 1: Fast direct UTF-8 (exact 16/24/32B + prefix 16/32B, e.g. PASSWORD.Substring(0, 16))
+  for (const s of literals) {
+    const u8 = Buffer.from(s, 'utf8');
+    if (u8.length === 16 || u8.length === 24 || u8.length === 32) {
+      const out = tryEmit(u8);
+      if (out) yield out;
+    }
+    if (s.length >= 16) {
+      const sub16 = Buffer.from(s.slice(0, 16), 'utf8');
+      if (sub16.length === 16) {
+        const out = tryEmit(sub16);
+        if (out) yield out;
+      }
+    }
+    if (s.length >= 32) {
+      const sub32 = Buffer.from(s.slice(0, 32), 'utf8');
+      if (sub32.length === 32) {
+        const out = tryEmit(sub32);
+        if (out) yield out;
+      }
+    }
+  }
+
+  // Tier 2: Encoded & padded representations (Base64, Hex, zero-pad 16B, UTF-16LE)
+  for (const s of literals) {
+    if ((s.length === 24 || s.length === 32 || s.length === 44) && BASE64_BODY_RE.test(s)) {
+      const b64 = Buffer.from(s, 'base64');
+      const out = tryEmit(b64);
+      if (out) yield out;
+    }
+    if ((s.length === 32 || s.length === 64) && HEX_KEY_RE.test(s)) {
+      const out = tryEmit(Buffer.from(s, 'hex'));
+      if (out) yield out;
+    }
+    const u8 = Buffer.from(s, 'utf8');
+    if (u8.length >= 4 && u8.length < 16) {
+      const pad16 = Buffer.alloc(16);
+      u8.copy(pad16);
+      const out = tryEmit(pad16);
+      if (out) yield out;
+    }
+    if (s.length === 8 || s.length === 16) {
+      const out = tryEmit(Buffer.from(s, 'utf16le'));
+      if (out) yield out;
+    }
+  }
+
+  // Tier 3: Hash derivations (MD5 16B, SHA-256 32B, SHA-256 first 16B)
+  for (const s of literals) {
+    const u8 = Buffer.from(s, 'utf8');
+    const md5 = tryEmit(crypto.createHash('md5').update(u8).digest());
+    if (md5) yield md5;
+    const sha256 = crypto.createHash('sha256').update(u8).digest();
+    const sha32 = tryEmit(sha256);
+    if (sha32) yield sha32;
+    const sha16 = tryEmit(sha256.subarray(0, 16));
+    if (sha16) yield sha16;
+  }
+}
+
+function attachWireMeta<T extends object>(target: T, wireMeta: UnityAesJsonWireMeta): T {
+  Object.defineProperty(target, UNITY_AES_JSON_WIRE_META, {
+    value: wireMeta,
+    enumerable: false,
+    configurable: true,
+    writable: false,
+  });
+  return target;
+}
+
+function finalizeDecoded(
+  parsed: Record<string, unknown> | unknown[],
+  plainText: string,
+  descriptor: UnityAesKeyDescriptor,
+  options?: SaveCodecOptions
+): Record<string, unknown> | unknown[] {
+  const sanitized = sanitizeDeep(parsed) as Record<string, unknown> | unknown[];
+  const fmt = detectJsonFormatting(plainText);
+  const wireMeta: UnityAesJsonWireMeta = {
+    ...descriptor,
+    ...fmt,
+  };
+  attachWireMeta(sanitized, wireMeta);
+  options?.onUnityAesKeyMatched?.(descriptor);
+  return sanitized;
+}
+
+export class UnityAesJsonSaveCodec {
+  static sniff(rawBuffer: Buffer, options?: SaveCodecOptions): boolean {
+    return unwrapWirePayload(rawBuffer, options) !== null;
+  }
+
+  static async decode(
+    rawBuffer: Buffer,
+    context?: SaveCodecContext
+  ): Promise<Record<string, unknown> | unknown[]> {
+    const options = context?.options;
+    const wire = unwrapWirePayload(rawBuffer, options);
+    if (!wire) {
+      throw new SaveCodecError(
+        'Buffer does not match Unity AES-JSON ciphertext structure',
+        'PARSE_FAILED'
+      );
+    }
+
+    const { ciphertext, encoding } = wire;
+
+    // Fast path: cached or explicitly provided key descriptor
+    const cached = options?.unityAesKey;
+    if (cached && cached.keyHex) {
+      const keyBuf = Buffer.from(cached.keyHex, 'hex');
+      if (keyBuf.length === 16 || keyBuf.length === 24 || keyBuf.length === 32) {
+        const hit = tryFullDecryptAndParse(ciphertext, keyBuf, cached.algorithm, cached.ivMode);
+        if (hit) {
+          return finalizeDecoded(
+            hit.parsed,
+            hit.plainText,
+            { ...cached, encoding },
+            options
+          );
+        }
+      }
+    }
+
+    // Gather string literals from pre-supplied list or Unity binary/metadata
+    let literals: string[] = [];
+    if (Array.isArray(options?.unityStringLiterals) && options.unityStringLiterals.length > 0) {
+      literals = options.unityStringLiterals;
+    } else if (typeof options?.exePath === 'string' && options.exePath.trim()) {
+      literals = await extractUnityStringLiterals(
+        options.exePath,
+        options.fileSystem as IFileSystem | undefined,
+        {
+          signal: options.signal,
+          logger: options.logger,
+        }
+      );
+    }
+
+    if (literals.length === 0) {
+      throw new SaveCodecError(
+        'No Unity string literals available to discover AES save key',
+        'UNITY_AES_KEY_NOT_FOUND'
+      );
+    }
+
+    const maxDurationMs =
+      typeof options?.maxUnityAesDiscoveryMs === 'number' &&
+      Number.isFinite(options.maxUnityAesDiscoveryMs) &&
+      options.maxUnityAesDiscoveryMs > 0
+        ? options.maxUnityAesDiscoveryMs
+        : DEFAULT_MAX_DISCOVERY_MS;
+
+    const c0 = ciphertext.subarray(0, 16);
+    const c1Block = ciphertext.subarray(16, 32);
+    const c1IsFinal = ciphertext.length === 32;
+    const ecbBlock = ciphertext.subarray(0, 16);
+    const ecbIsFinal = ciphertext.length === 16;
+    const startTime = performance.now();
+    let checked = 0;
+
+    for (const keyBuf of generateCandidateKeys(literals)) {
+      checked += 1;
+      if ((checked & (CANCEL_CHECK_INTERVAL - 1)) === 0) {
+        if (options?.signal?.aborted || options?.shouldCancel?.()) {
+          throw createAbortError();
+        }
+        if (performance.now() - startTime > maxDurationMs) {
+          break;
+        }
+      }
+
+      const bits = keyBuf.length * 8;
+      const cbcAlg = `aes-${bits}-cbc` as UnityAesAlgorithm;
+      const ecbAlg = `aes-${bits}-ecb` as UnityAesAlgorithm;
+
+      // 1. CBC with prepended 16B IV (probe block 0 only so PKCS7 padding on short payloads never trips filter)
+      const cbcProbe = crypto.createDecipheriv(cbcAlg, keyBuf, c0);
+      cbcProbe.setAutoPadding(false);
+      const cbcChunk = cbcProbe.update(c1Block);
+      if (isPlausibleJsonPrefix(cbcChunk, c1IsFinal)) {
+        const hit = tryFullDecryptAndParse(ciphertext, keyBuf, cbcAlg, 'prepended-iv');
+        if (hit) {
+          const descriptor: UnityAesKeyDescriptor = {
+            keyHex: keyBuf.toString('hex'),
+            algorithm: cbcAlg,
+            ivMode: 'prepended-iv',
+            encoding,
+          };
+          return finalizeDecoded(hit.parsed, hit.plainText, descriptor, options);
+        }
+      }
+
+      // 2. ECB (no IV)
+      const ecbProbe = crypto.createDecipheriv(ecbAlg, keyBuf, null);
+      ecbProbe.setAutoPadding(false);
+      const ecbChunk = ecbProbe.update(ecbBlock);
+      if (isPlausibleJsonPrefix(ecbChunk, ecbIsFinal)) {
+        const hit = tryFullDecryptAndParse(ciphertext, keyBuf, ecbAlg, 'none');
+        if (hit) {
+          const descriptor: UnityAesKeyDescriptor = {
+            keyHex: keyBuf.toString('hex'),
+            algorithm: ecbAlg,
+            ivMode: 'none',
+            encoding,
+          };
+          return finalizeDecoded(hit.parsed, hit.plainText, descriptor, options);
+        }
+      }
+    }
+
+    throw new SaveCodecError(
+      'Unable to discover AES key for Unity encrypted JSON save file',
+      'UNITY_AES_KEY_NOT_FOUND'
+    );
+  }
+
+  static encode(jsonData: any, context?: SaveCodecContext): Buffer {
+    const attached =
+      jsonData && typeof jsonData === 'object'
+        ? ((jsonData as Record<symbol, unknown>)[UNITY_AES_JSON_WIRE_META] as
+            | UnityAesJsonWireMeta
+            | undefined)
+        : undefined;
+    const fallback = context?.options?.unityAesKey;
+    const meta: UnityAesJsonWireMeta | undefined =
+      attached ??
+      (fallback
+        ? {
+            ...fallback,
+            lineEnding: '\n',
+            indent: 2,
+            trailingNewline: false,
+          }
+        : undefined);
+
+    if (!meta || !meta.keyHex) {
+      throw new SaveCodecError(
+        'Missing Unity AES key metadata required to re-encode save file',
+        'UNITY_AES_KEY_NOT_FOUND'
+      );
+    }
+
+    const keyBuf = Buffer.from(meta.keyHex, 'hex');
+    if (keyBuf.length !== 16 && keyBuf.length !== 24 && keyBuf.length !== 32) {
+      throw new SaveCodecError('Invalid Unity AES key length', 'UNITY_AES_KEY_NOT_FOUND');
+    }
+
+    let payloadToSerialize: unknown = jsonData;
+    if (jsonData && typeof jsonData === 'object' && !Array.isArray(jsonData) && '_userMappings' in jsonData) {
+      const { _userMappings: _ignored, ...rest } = jsonData as Record<string, unknown>;
+      payloadToSerialize = rest;
+    }
+
+    let jsonText = JSON.stringify(payloadToSerialize, null, meta.indent ?? undefined);
+    if (meta.lineEnding === '\r\n') {
+      jsonText = jsonText.replace(/\r?\n/g, '\r\n');
+    }
+    if (meta.trailingNewline) {
+      jsonText += meta.lineEnding;
+    }
+
+    const plainBuf = Buffer.from(jsonText, 'utf8');
+    let rawCiphertext: Buffer;
+    if (meta.ivMode === 'prepended-iv') {
+      const iv = crypto.randomBytes(16);
+      const cipher = crypto.createCipheriv(meta.algorithm, keyBuf, iv);
+      rawCiphertext = Buffer.concat([iv, cipher.update(plainBuf), cipher.final()]);
+    } else {
+      const cipher = crypto.createCipheriv(meta.algorithm, keyBuf, null);
+      rawCiphertext = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
+    }
+
+    if (meta.encoding === 'base64') {
+      return Buffer.from(rawCiphertext.toString('base64'), 'utf8');
+    }
+    return rawCiphertext;
+  }
+}

@@ -15,6 +15,7 @@ import { UnityBinaryFormatterSaveCodec } from './unity-binary-formatter.js';
 import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
+import { UnityAesJsonSaveCodec, UNITY_AES_JSON_WIRE_META } from './unity-aes-json.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import {
@@ -52,6 +53,8 @@ export * from './unity-binary-formatter.js';
 export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
 export * from './unity-es3.js';
+export * from './unity-aes-json.js';
+export * from './unity-string-extractor.js';
 export * from './es3-key-extractor.js';
 export { RpgMakerRgssSaveCodec, RGSS_WIRE_META, type RpgMakerRgssWireMeta } from './rpg-maker-rgss.js';
 export {
@@ -131,6 +134,8 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'flash': 'flash-sol',
     'unity-es3': 'unity-es3',
     'es3': 'unity-es3',
+    'unity-aes-json': 'unity-aes-json',
+    'unity-aes': 'unity-aes-json',
     'generic': 'generic',
   }
 );
@@ -160,6 +165,9 @@ export function detectSaveStrategy(
   }
   if (Boolean(jsonData?.[ES3_WIRE_META])) {
     return 'unity-es3';
+  }
+  if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META])) {
+    return 'unity-aes-json';
   }
   if (Boolean(jsonData?.[RGSS_WIRE_META])) {
     return 'rpg-maker-rgss';
@@ -195,6 +203,9 @@ export function detectSaveStrategy(
     }
     if (UnityEs3SaveCodec.sniff(rawBuffer, options)) {
       return 'unity-es3';
+    }
+    if (UnityAesJsonSaveCodec.sniff(rawBuffer, options)) {
+      return 'unity-aes-json';
     }
   }
 
@@ -393,6 +404,10 @@ export async function decodeSaveFile(
     case 'es3':
       return UnityEs3SaveCodec.decode(rawBuffer, context);
 
+    case 'unity-aes-json':
+    case 'unity-aes':
+      return UnityAesJsonSaveCodec.decode(rawBuffer, context);
+
     case 'rpg-maker-rgss':
     case 'rgss':
     case 'rpg-maker-xp':
@@ -473,6 +488,10 @@ export async function encodeSaveFile(
     case 'unity-es3':
     case 'es3':
       return UnityEs3SaveCodec.encode(jsonData, context);
+
+    case 'unity-aes-json':
+    case 'unity-aes':
+      return UnityAesJsonSaveCodec.encode(jsonData, context);
 
     case 'rpg-maker-rgss':
     case 'rgss':
@@ -894,7 +913,8 @@ export async function applySaveUpdates(
         break;
       }
 
-      case 'unity-es3': {
+      case 'unity-es3':
+      case 'unity-aes-json': {
         applyUnityEs3Delta(
           decoded as Record<string, unknown>,
           tabId,

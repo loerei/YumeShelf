@@ -213,8 +213,9 @@ export function createMainWindow({
             win.setTitle('YumeShelf (Develop)');
         }
     });
-    win.webContents.on('console-message', (event, _level, message) => {
+    win.webContents.on('console-message', (event, _level, legacyMessage) => {
         if (win.isDestroyed() || (event as any)?.sender?.isDestroyed?.()) return;
+        const message = typeof (event as any)?.message === 'string' ? (event as any).message : legacyMessage;
         console.log(`[RENDERER-LOG] ${sanitizeUserPaths(message)}`);
     });
 

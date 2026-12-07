@@ -766,6 +766,12 @@ describe('SettingsSaveEditorTab', () => {
         apiOverrides
       );
 
+      const installedToggle = await screen.findByRole('button', {
+        name: /Installed & Active Models/,
+      });
+      expect(installedToggle.getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(installedToggle);
+
       await waitFor(() => {
         expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
       });
@@ -1047,9 +1053,16 @@ describe('SettingsSaveEditorTab', () => {
         expect(screen.getByText(/JA -> EN \(ja-en\)/)).toBeTruthy();
       });
 
-      // Uninstalled non-selected model (de-en) is hidden; installed model (en-vi) is shown in Installed & Active section
+      // Uninstalled non-selected model (de-en) is hidden; Installed & Active Models toggle is always visible and collapsed by default
       expect(screen.queryByText(/DE -> EN \(de-en\)/)).toBeNull();
-      expect(screen.getByText('Installed & Active Models')).toBeTruthy();
+      const installedToggle = screen.getByRole('button', { name: /Installed & Active Models/ });
+      expect(installedToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(installedToggle.textContent).toContain('1');
+      expect(screen.queryByText(/EN -> VI \(en-vi\)/)).toBeNull();
+
+      // Expanding shows installed model en-vi
+      fireEvent.click(installedToggle);
+      expect(installedToggle.getAttribute('aria-expanded')).toBe('true');
       expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
 
       const fromInput = screen.getByRole('combobox', { name: 'Source language' }) as HTMLInputElement;
@@ -1067,8 +1080,14 @@ describe('SettingsSaveEditorTab', () => {
 
       expect(toInput.value).toBe('VI');
       expect(screen.getAllByText(/JA -> EN \(ja-en\)/)).toHaveLength(1);
+      // en-vi appears in both the selected JA -> VI pivot route AND the expanded Installed & Active Models list
+      expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(2);
+      expect(screen.getByRole('button', { name: /Installed & Active Models/ })).toBeTruthy();
+
+      // Collapsing hides the Installed & Active Models list while keeping the route rows
+      fireEvent.click(installedToggle);
+      expect(installedToggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(1);
-      expect(screen.queryByText('Installed & Active Models')).toBeNull();
 
       // Search Source language by JP / Japanese / 日本語 aliases -> matches JA pill
       fireEvent.focus(fromInput);
@@ -1084,7 +1103,7 @@ describe('SettingsSaveEditorTab', () => {
       expect(screen.queryByRole('listbox', { name: 'Source language' })).toBeNull();
       expect(fromInput.value).toBe('JA');
 
-      // Selecting same language EN -> EN via keyboard Enter shows same-language hint while keeping installed en-vi visible below
+      // Selecting same language EN -> EN via keyboard Enter shows same-language hint while installed list can still be expanded
       fireEvent.focus(fromInput);
       fireEvent.change(fromInput, { target: { value: 'english' } });
       fireEvent.keyDown(fromInput, { key: 'Enter' });
@@ -1099,7 +1118,7 @@ describe('SettingsSaveEditorTab', () => {
       expect(toInput.value).toBe('EN');
 
       expect(screen.getByText(/No model download needed/i)).toBeTruthy();
-      expect(screen.getByText('Installed & Active Models')).toBeTruthy();
+      fireEvent.click(installedToggle);
       expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
     });
   });

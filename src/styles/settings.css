@@ -1134,6 +1134,41 @@
     flex-shrink: 0;
 }
 
+.bergamot-installed-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: inherit;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    align-self: flex-start;
+}
+
+.bergamot-installed-toggle:hover {
+    color: var(--accent);
+}
+
+.bergamot-installed-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.bergamot-installed-chevron {
+    font-size: 0.85rem;
+    color: var(--text-sub);
+    width: 0.75rem;
+    text-align: center;
+    flex-shrink: 0;
+}
+
 .bergamot-model-list {
     display: flex;
     flex-direction: column;

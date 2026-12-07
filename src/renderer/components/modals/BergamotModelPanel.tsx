@@ -52,7 +52,8 @@ export function BergamotModelPanel({
   onDeleteModel,
   onUnloadWorker,
 }: BergamotModelPanelProps): React.JSX.Element {
-  const [confirmingDeletePairId, setConfirmingDeletePairId] = useState<string | null>(null);
+  const [confirmingDeleteKey, setConfirmingDeleteKey] = useState<string | null>(null);
+  const [isInstalledExpanded, setIsInstalledExpanded] = useState(false);
   const [fromLang, setFromLang] = useState<string>('');
   const [toLang, setToLang] = useState<string>('');
   const [recentlyDeletedPairIds, setRecentlyDeletedPairIds] = useState<ReadonlySet<string>>(
@@ -61,7 +62,7 @@ export function BergamotModelPanel({
 
   const primaryActionRefs = useRef(new Map<string, HTMLButtonElement>());
   const confirmDeleteRefs = useRef(new Map<string, HTMLButtonElement>());
-  const focusedPairRef = useRef<string | null>(null);
+  const focusedRowKeyRef = useRef<string | null>(null);
   const prevStateByPairRef = useRef(new Map<string, string>());
 
   const availableFromLangs = useMemo(() => {
@@ -100,7 +101,8 @@ export function BergamotModelPanel({
 
   useEffect(() => {
     if (!isOpen) {
-      setConfirmingDeletePairId(null);
+      setConfirmingDeleteKey(null);
+      setIsInstalledExpanded(false);
       setRecentlyDeletedPairIds(new Set());
     }
   }, [isOpen]);
@@ -122,60 +124,62 @@ export function BergamotModelPanel({
       nextStates.set(model.pairId, effectiveState);
 
       const prevState = prevStateByPairRef.current.get(model.pairId);
+      const focusedKey = focusedRowKeyRef.current;
       if (
         prevState !== undefined &&
         prevState !== effectiveState &&
         (prevState === 'downloading' || effectiveState === 'downloading') &&
-        focusedPairRef.current === model.pairId &&
+        focusedKey !== null &&
+        focusedKey.endsWith(`:${model.pairId}`) &&
         isFocusEvicted()
       ) {
-        primaryActionRefs.current.get(model.pairId)?.focus();
+        primaryActionRefs.current.get(focusedKey)?.focus();
       }
     }
     prevStateByPairRef.current = nextStates;
   }, [models, pendingActionByPair]);
 
-  const focusPrimaryActionIfOwned = (pairId: string, wasOwned: boolean) => {
+  const focusPrimaryActionIfOwned = (rowKey: string, wasOwned: boolean) => {
     if (!wasOwned) return;
     queueMicrotask(() => {
-      if (isFocusEvicted() || document.activeElement === primaryActionRefs.current.get(pairId)) {
-        primaryActionRefs.current.get(pairId)?.focus();
+      if (isFocusEvicted() || document.activeElement === primaryActionRefs.current.get(rowKey)) {
+        primaryActionRefs.current.get(rowKey)?.focus();
       }
     });
   };
 
-  const isRowPrimaryFocused = (pairId: string) =>
+  const isRowPrimaryFocused = (rowKey: string) =>
     typeof document !== 'undefined' &&
     document.activeElement !== null &&
-    document.activeElement === primaryActionRefs.current.get(pairId);
+    document.activeElement === primaryActionRefs.current.get(rowKey);
 
-  const handleStartDownload = async (pairId: string) => {
+  const handleStartDownload = async (pairId: string, rowKey: string) => {
     if (pendingActionByPair[pairId]) return;
-    const wasFocused = isRowPrimaryFocused(pairId);
+    const wasFocused = isRowPrimaryFocused(rowKey);
     const downloadPromise = onDownloadModel(pairId);
-    focusPrimaryActionIfOwned(pairId, wasFocused);
+    focusPrimaryActionIfOwned(rowKey, wasFocused);
     await downloadPromise;
   };
 
-  const handleCancelDownload = async (pairId: string) => {
+  const handleCancelDownload = async (pairId: string, rowKey: string) => {
     if (pendingActionByPair[pairId] === 'cancelling') return;
-    const wasFocused = isRowPrimaryFocused(pairId);
+    const wasFocused = isRowPrimaryFocused(rowKey);
     await onCancelDownload(pairId);
-    focusPrimaryActionIfOwned(pairId, wasFocused);
+    focusPrimaryActionIfOwned(rowKey, wasFocused);
   };
 
-  const handleRequestDelete = (pairId: string) => {
-    setConfirmingDeletePairId(pairId);
-    queueMicrotask(() => confirmDeleteRefs.current.get(pairId)?.focus());
+  const handleRequestDelete = (rowKey: string) => {
+    setConfirmingDeleteKey(rowKey);
+    queueMicrotask(() => confirmDeleteRefs.current.get(rowKey)?.focus());
   };
 
-  const handleCancelDelete = (pairId: string) => {
+  const handleCancelDelete = (pairId: string, rowKey: string) => {
     if (pendingActionByPair[pairId] === 'deleting') return;
-    setConfirmingDeletePairId(null);
-    queueMicrotask(() => primaryActionRefs.current.get(pairId)?.focus());
+    setConfirmingDeleteKey(null);
+    queueMicrotask(() => primaryActionRefs.current.get(rowKey)?.focus());
   };
 
-  const handleConfirmDelete = async (pairId: string) => {
+  const handleConfirmDelete = async (pairId: string, rowKey: string) => {
     if (pendingActionByPair[pairId] === 'deleting') return;
     setRecentlyDeletedPairIds((prev) => {
       const next = new Set(prev);
@@ -183,23 +187,23 @@ export function BergamotModelPanel({
       return next;
     });
     await onDeleteModel(pairId);
-    setConfirmingDeletePairId((prev) => (prev === pairId ? null : prev));
-    queueMicrotask(() => primaryActionRefs.current.get(pairId)?.focus());
+    setConfirmingDeleteKey((prev) => (prev === rowKey ? null : prev));
+    queueMicrotask(() => primaryActionRefs.current.get(rowKey)?.focus());
   };
 
-  const setPrimaryActionRef = (pairId: string) => (el: HTMLButtonElement | null) => {
+  const setPrimaryActionRef = (rowKey: string) => (el: HTMLButtonElement | null) => {
     if (el) {
-      primaryActionRefs.current.set(pairId, el);
+      primaryActionRefs.current.set(rowKey, el);
     } else {
-      primaryActionRefs.current.delete(pairId);
+      primaryActionRefs.current.delete(rowKey);
     }
   };
 
-  const setConfirmDeleteRef = (pairId: string) => (el: HTMLButtonElement | null) => {
+  const setConfirmDeleteRef = (rowKey: string) => (el: HTMLButtonElement | null) => {
     if (el) {
-      confirmDeleteRefs.current.set(pairId, el);
+      confirmDeleteRefs.current.set(rowKey, el);
     } else {
-      confirmDeleteRefs.current.delete(pairId);
+      confirmDeleteRefs.current.delete(rowKey);
     }
   };
 
@@ -238,17 +242,24 @@ export function BergamotModelPanel({
     return [];
   }, [effectiveFrom, effectiveTo, modelsByPairId]);
 
-  const activeOtherModels = useMemo(() => {
-    const selectedIds = new Set(selectedRouteModels.map((m) => m.pairId));
+  const installedAndActiveModels = useMemo(() => {
     return models.filter(
       (model) =>
-        !selectedIds.has(model.pairId) &&
-        (model.state.kind === 'installed' ||
-          model.state.kind === 'downloading' ||
-          Boolean(pendingActionByPair[model.pairId]) ||
-          recentlyDeletedPairIds.has(model.pairId))
+        model.state.kind === 'installed' ||
+        model.state.kind === 'downloading' ||
+        Boolean(pendingActionByPair[model.pairId]) ||
+        recentlyDeletedPairIds.has(model.pairId)
     );
-  }, [models, selectedRouteModels, pendingActionByPair, recentlyDeletedPairIds]);
+  }, [models, pendingActionByPair, recentlyDeletedPairIds]);
+
+  const installedActiveCount = useMemo(() => {
+    return models.filter(
+      (model) =>
+        model.state.kind === 'installed' ||
+        model.state.kind === 'downloading' ||
+        Boolean(pendingActionByPair[model.pairId])
+    ).length;
+  }, [models, pendingActionByPair]);
 
   const handleFromLangChange = (next: string) => {
     setFromLang(next);
@@ -260,7 +271,8 @@ export function BergamotModelPanel({
     setRecentlyDeletedPairIds(new Set());
   };
 
-  const renderModelRow = (model: BergamotModelListItem) => {
+  const renderModelRow = (model: BergamotModelListItem, section: 'route' | 'installed') => {
+    const rowKey = `${section}:${model.pairId}`;
     const pending = pendingActionByPair[model.pairId];
     const progressEvent = downloadProgressByPair[model.pairId];
     const isDownloading =
@@ -281,12 +293,12 @@ export function BergamotModelPanel({
       isInstalled && model.state.kind === 'installed'
         ? model.state.sizeBytes
         : model.totalBytes;
-    const isConfirmingDelete = confirmingDeletePairId === model.pairId;
+    const isConfirmingDelete = confirmingDeleteKey === rowKey;
     const isDeleting = pending === 'deleting';
     const isCancelling = pending === 'cancelling';
 
     return (
-      <div key={model.pairId} className="bergamot-model-row">
+      <div key={rowKey} className="bergamot-model-row">
         <div className="bergamot-model-meta">
           <div className="bergamot-model-title-row">
             <span className="bergamot-model-pair">
@@ -334,14 +346,14 @@ export function BergamotModelPanel({
         <div className="settings-save-editor-actions bergamot-model-actions">
           {isDownloading ? (
             <button
-              ref={setPrimaryActionRef(model.pairId)}
+              ref={setPrimaryActionRef(rowKey)}
               type="button"
               className="secondary-btn"
               aria-disabled={isCancelling}
               onFocus={() => {
-                focusedPairRef.current = model.pairId;
+                focusedRowKeyRef.current = rowKey;
               }}
-              onClick={() => void handleCancelDownload(model.pairId)}
+              onClick={() => void handleCancelDownload(model.pairId, rowKey)}
             >
               {isCancelling
                 ? strings.setting_save_editor_bergamot_cancelling || 'Cancelling...'
@@ -351,11 +363,11 @@ export function BergamotModelPanel({
             isConfirmingDelete ? (
               <>
                 <button
-                  ref={setConfirmDeleteRef(model.pairId)}
+                  ref={setConfirmDeleteRef(rowKey)}
                   type="button"
                   className="secondary-btn"
                   aria-disabled={isDeleting}
-                  onClick={() => void handleConfirmDelete(model.pairId)}
+                  onClick={() => void handleConfirmDelete(model.pairId, rowKey)}
                 >
                   {isDeleting
                     ? strings.setting_save_editor_bergamot_deleting || 'Deleting...'
@@ -365,35 +377,35 @@ export function BergamotModelPanel({
                   type="button"
                   className="secondary-btn"
                   aria-disabled={isDeleting}
-                  onClick={() => handleCancelDelete(model.pairId)}
+                  onClick={() => handleCancelDelete(model.pairId, rowKey)}
                 >
                   {strings.setting_save_editor_bergamot_cancel || 'Cancel'}
                 </button>
               </>
             ) : (
               <button
-                ref={setPrimaryActionRef(model.pairId)}
+                ref={setPrimaryActionRef(rowKey)}
                 type="button"
                 className="secondary-btn"
                 aria-disabled={isDeleting}
                 onFocus={() => {
-                  focusedPairRef.current = model.pairId;
+                  focusedRowKeyRef.current = rowKey;
                 }}
-                onClick={() => handleRequestDelete(model.pairId)}
+                onClick={() => handleRequestDelete(rowKey)}
               >
                 {strings.setting_save_editor_bergamot_delete || 'Delete'}
               </button>
             )
           ) : (
             <button
-              ref={setPrimaryActionRef(model.pairId)}
+              ref={setPrimaryActionRef(rowKey)}
               type="button"
               className="secondary-btn"
               aria-disabled={Boolean(pending)}
               onFocus={() => {
-                focusedPairRef.current = model.pairId;
+                focusedRowKeyRef.current = rowKey;
               }}
-              onClick={() => void handleStartDownload(model.pairId)}
+              onClick={() => void handleStartDownload(model.pairId, rowKey)}
             >
               {strings.setting_save_editor_bergamot_download || 'Download'}
             </button>
@@ -465,21 +477,47 @@ export function BergamotModelPanel({
         </p>
       ) : selectedRouteModels.length > 0 ? (
         <div className="bergamot-model-list">
-          {selectedRouteModels.map(renderModelRow)}
+          {selectedRouteModels.map((model) => renderModelRow(model, 'route'))}
         </div>
       ) : null}
 
-      {activeOtherModels.length > 0 && (
-        <div className="setting-item setting-item-field">
-          <span className="setting-label">
+      <div className="setting-item setting-item-field">
+        <button
+          type="button"
+          className="setting-label bergamot-installed-toggle"
+          aria-expanded={isInstalledExpanded}
+          aria-controls="bergamot-installed-models-list"
+          onClick={() => {
+            setIsInstalledExpanded((prev) => {
+              if (prev) {
+                setRecentlyDeletedPairIds(new Set());
+              }
+              return !prev;
+            });
+          }}
+        >
+          <span className="bergamot-installed-chevron" aria-hidden="true">
+            {isInstalledExpanded ? '▾' : '▸'}
+          </span>
+          <span>
             {strings.setting_save_editor_bergamot_installed_models_label ||
               'Installed & Active Models'}
           </span>
-          <div className="bergamot-model-list">
-            {activeOtherModels.map(renderModelRow)}
+          <span className="bergamot-model-badge">{installedActiveCount}</span>
+        </button>
+
+        {isInstalledExpanded && (
+          <div id="bergamot-installed-models-list" className="bergamot-model-list">
+            {installedAndActiveModels.length > 0 ? (
+              installedAndActiveModels.map((model) => renderModelRow(model, 'installed'))
+            ) : (
+              <p className="settings-save-editor-provider-hint">
+                {strings.setting_save_editor_bergamot_empty || 'No offline models available.'}
+              </p>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       <div className="setting-item">
         <div className="bergamot-model-meta">

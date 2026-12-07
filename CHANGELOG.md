@@ -10,9 +10,11 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ### What Changed
 - Added a **Check for updates** button in Settings > Updates so you can check for new app versions manually, even when automatic updates are turned off.
+- Fixed the Settings panel scrollbar sitting slightly inset from the right border.
 
 ### For the Nerds
 - [updates] Exposed `checkForAppUpdate` (`update:check` IPC) in `src/preload.ts` and `src/shared/types/ipc.d.ts`, and wired manual update checking with in-flight deduplication and inline status feedback (`up-to-date`, `available`, `offline`, `unsupported` with Releases fallback link, and `error`) in `SettingsUpdatesTab` and `SettingsModal`.
+- [ui] Reset `scrollbar-gutter: auto` on `.settings-body` (`src/styles/settings.css`) so the inherited `.modal-body` `scrollbar-gutter: stable` does not reserve an extra 10px gap beside `.settings-scroll-body`'s scrollbar.
 
 ---
 

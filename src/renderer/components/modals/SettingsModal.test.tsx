@@ -1211,5 +1211,6 @@ describe('SettingsModal', () => {
     expect(css).toMatch(/\.category-actions\s*\{[^}]*position:\s*relative;/s);
     expect(css).toMatch(/\.settings-tab-btn:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--accent\);/s);
     expect(css).toMatch(/\.modal-backdrop\.settings-overlay\s*\{[^}]*display:\s*flex;/s);
+    expect(css).toMatch(/\.settings-body\s*\{[^}]*scrollbar-gutter:\s*auto;/s);
   });
 });

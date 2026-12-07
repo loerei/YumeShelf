@@ -36,7 +36,7 @@ jobs:
         id: setup-node
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           cache: 'pnpm'
 
       - name: Cache node-gyp Headers (Windows)
@@ -109,7 +109,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           cache: 'pnpm'
 
       - name: Setup Rust Toolchain
@@ -192,7 +192,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           cache: 'pnpm'
 
       - name: Setup Rust Toolchain
@@ -286,7 +286,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Determine Target Release Tag
         id: get_tag

@@ -18,54 +18,113 @@ export function createSafeDict<T = any>(): Record<string, T> {
   return Object.create(null);
 }
 
+type SanitizeFrame =
+  | { kind: 'array'; source: unknown[]; target: unknown[]; index: number }
+  | { kind: 'set'; iterator: IterableIterator<unknown>; target: Set<unknown> }
+  | { kind: 'object'; source: Record<string, unknown>; target: Record<string, unknown>; keys: string[]; index: number };
+
+function createSanitizeFrame(source: object, visited: Map<object, unknown>): { target: unknown; frame: SanitizeFrame } {
+  if (Array.isArray(source)) {
+    const target = new Array<unknown>(source.length);
+    visited.set(source, target);
+    return { target, frame: { kind: 'array', source, target, index: 0 } };
+  }
+  if (source instanceof Set) {
+    const target = new Set<unknown>();
+    visited.set(source, target);
+    return { target, frame: { kind: 'set', iterator: source.values(), target } };
+  }
+  const target: Record<string, unknown> = {};
+  visited.set(source, target);
+  return {
+    target,
+    frame: {
+      kind: 'object',
+      source: source as Record<string, unknown>,
+      target,
+      keys: Object.keys(source),
+      index: 0,
+    },
+  };
+}
+
 /**
- * Recursively sanitizes any object or array by removing dangerous prototype keys
- * (__proto__, constructor, prototype) and returning clean data structures.
+ * Iteratively sanitizes any object or array in left-to-right depth-first order,
+ * removing dangerous prototype keys (__proto__, constructor, prototype),
+ * preserving sparse array holes, and reusing targets for cyclic/shared references
+ * without risking call-stack overflow on deeply nested payloads.
  */
 export function sanitizeDeep<T = any>(val: T): T {
-  if (val === null || val === undefined) {
+  if (val === null || val === undefined || typeof val !== 'object') {
     return val;
   }
 
-  if (typeof val !== 'object') {
-    return val;
-  }
+  const visited = new Map<object, unknown>();
+  const initial = createSanitizeFrame(val as object, visited);
+  const stack: SanitizeFrame[] = [initial.frame];
 
-  if (Array.isArray(val)) {
-    return val.map((item) => sanitizeDeep(item)) as unknown as T;
-  }
-
-  // Handle Set
-  if (val instanceof Set) {
-    const safeSet = new Set();
-    for (const item of val) {
-      safeSet.add(sanitizeDeep(item));
+  const resolveChild = (child: unknown): unknown => {
+    if (child === null || child === undefined || typeof child !== 'object') {
+      return child;
     }
-    return safeSet as unknown as T;
-  }
+    const existing = visited.get(child);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const next = createSanitizeFrame(child, visited);
+    stack.push(next.frame);
+    return next.target;
+  };
 
-  // Handle plain objects / records
-  const result: Record<string, any> = {};
-  for (const [key, propVal] of Object.entries(val)) {
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+
+    if (frame.kind === 'array') {
+      if (frame.index >= frame.source.length) {
+        stack.pop();
+        continue;
+      }
+      const idx = frame.index;
+      frame.index += 1;
+      if (!(idx in frame.source)) {
+        continue;
+      }
+      frame.target[idx] = resolveChild(frame.source[idx]);
+      continue;
+    }
+
+    if (frame.kind === 'set') {
+      const nextItem = frame.iterator.next();
+      if (nextItem.done) {
+        stack.pop();
+        continue;
+      }
+      frame.target.add(resolveChild(nextItem.value));
+      continue;
+    }
+
+    if (frame.index >= frame.keys.length) {
+      stack.pop();
+      continue;
+    }
+    const key = frame.keys[frame.index];
+    frame.index += 1;
     if (isDangerousKey(key)) {
       continue;
     }
-    result[key] = sanitizeDeep(propVal);
+    frame.target[key] = resolveChild(frame.source[key]);
   }
 
-  return result as T;
+  return initial.target as T;
 }
 
 /**
  * Safely parses a JSON string, stripping dangerous prototype keys from all levels.
+ * Avoids JSON.parse's recursive reviver path, which can overflow V8's C++ stack on
+ * deeply nested payloads (e.g. depth >= 1500 on Node 26 / V8 14.6).
  */
 export function safeJsonParse(text: string): any {
-  const parsed = JSON.parse(text, (key, value) => {
-    if (isDangerousKey(key)) {
-      return undefined;
-    }
-    return value;
-  });
+  const parsed = JSON.parse(text);
   return sanitizeDeep(parsed);
 }
 

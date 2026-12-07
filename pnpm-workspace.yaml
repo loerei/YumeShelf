@@ -13,3 +13,6 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   extract-file-icon: true
+
+overrides:
+  yauzl: '^3.3.1'

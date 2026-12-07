@@ -90,6 +90,43 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
       assert.equal(sanitized.stats.prototype, undefined);
       assert.equal(({} as any).evil, undefined);
     });
+
+    it('sanitizeDeep handles cyclic references, preserves sparse array holes, and visits in left-to-right DFS order', () => {
+      // Cyclic graph
+      const cyclic: any = { name: 'loop' };
+      cyclic.self = cyclic;
+      const sanitizedCyclic = sanitizeDeep(cyclic);
+      assert.equal(sanitizedCyclic.name, 'loop');
+      assert.equal(sanitizedCyclic.self, sanitizedCyclic);
+      assert.notEqual(sanitizedCyclic, cyclic);
+
+      // Sparse array holes
+      // eslint-disable-next-line no-sparse-arrays
+      const sparse = [1, , 3];
+      const sanitizedSparse = sanitizeDeep(sparse);
+      assert.equal(sanitizedSparse.length, 3);
+      assert.equal(0 in sanitizedSparse, true);
+      assert.equal(1 in sanitizedSparse, false);
+      assert.equal(2 in sanitizedSparse, true);
+      assert.equal(sanitizedSparse[2], 3);
+
+      // Left-to-right depth-first order when earlier child getter mutates later sibling
+      const order: string[] = [];
+      const root: any = {
+        first: {
+          get trigger() {
+            order.push('first.trigger');
+            root.second = 'mutated';
+            return 'ok';
+          },
+        },
+        second: 'initial',
+      };
+      const sanitizedOrder = sanitizeDeep(root);
+      assert.deepEqual(order, ['first.trigger']);
+      assert.equal(sanitizedOrder.first.trigger, 'ok');
+      assert.equal(sanitizedOrder.second, 'mutated');
+    });
   });
 
   describe('Pure JSON Codec (pure-json)', () => {

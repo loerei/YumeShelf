@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.8.0] - working
+
+### What Changed
+- Added Offline NMT (Bergamot) as a local translation provider in Settings > Save Editor, allowing save field translation without external API keys or network requests after downloading language models.
+- Added a model manager in Settings > Save Editor to download, cancel, verify, and delete Mozilla Firefox Translations language-pair models (14 pairs covering Japanese, Chinese, Vietnamese, Korean, German, French, Spanish, and English, with automatic two-hop English pivot routing for non-English pairs).
+- Added manual worker unload and configurable idle auto-unload timeout to free memory when offline translation is not in use.
+- Added actionable missing-model and worker-crash guidance in the Save Editor translation bar instead of falling back to online providers.
+
+### For the Nerds
+- [bergamot] Added pinned 14-pair manifest and direct/pivot route planner (`src/main/save-editor/bergamot/model-manifest.ts`) plus streaming SHA-256 verified downloader/storage manager with HTTPS host allowlist, redirect validation, byte-ceiling guard, atomic swap/rollback, and MultiOS retry seams (`src/main/save-editor/bergamot/model-manager.ts`).
+- [worker] Added isolated Electron `utilityProcess` Marian WASM worker (`bergamot-worker.ts`, `MAX_LOADED_MODELS = 2` LRU, `app.asar.unpacked` resolution), 4-state `BergamotWorkerHost` (`idle | starting | ready | stopping`, `child.kill()` -> `killGraceMs` -> `forceKillPid`, idle unload timer, `before-quit` teardown), and `BergamotTranslationProvider` (`bergamot-provider.ts`) wired into `SaveEditorTranslationOrchestrator` and `package.json` `asarUnpack`.
+- [ipc] Added `translation-error-wire.ts` wire error codec for preserving `TranslationError` codes and `missingPairs` across Electron IPC, `BergamotIpcController` (`bergamot.controller.ts`) with 6 IPC channels, 10 Hz progress throttling, concurrency/unload locks, and `sanitizeUserPaths`, plus typed preload bindings (`src/preload.ts`, `src/shared/types/ipc.d.ts`).
+- [renderer] Added `useBergamotModels.ts` and `BergamotModelPanel.tsx` in Settings > Save Editor (`SettingsSaveEditorTab.tsx`, `SettingsModal.tsx`, `src/styles/settings.css`) with two-step delete confirmation, keyboard focus handoff, `isOpen` hydration, wire error decoding in `SaveEditorSearchBar.tsx`, and 5-locale parity (`en`, `ja`, `zh`, `vi`, `en.sample`).
+
+---
+
 ## [2.7.0] - 2026-12-06 — released
 
 ### What Changed

@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/types/ipc';
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import type { BergamotPairPendingAction } from './useBergamotModels';
+import { BergamotLanguageCombobox } from './BergamotLanguageCombobox';
 
 export interface BergamotModelPanelProps {
   strings: LocaleStrings;
@@ -429,35 +430,27 @@ export function BergamotModelPanel({
           {strings.setting_save_editor_bergamot_models_label || 'Offline Language Models'}
         </label>
         <div className="setting-control-zone setting-field-group bergamot-lang-filter">
-          <select
+          <BergamotLanguageCombobox
             id="bergamot-source-lang"
-            aria-label={strings.setting_save_editor_bergamot_from_label || 'Source language'}
+            ariaLabel={strings.setting_save_editor_bergamot_from_label || 'Source language'}
             value={effectiveFrom}
+            options={availableFromLangs}
             disabled={availableFromLangs.length === 0}
-            onChange={(e) => handleFromLangChange(e.target.value)}
-          >
-            {availableFromLangs.map((code) => (
-              <option key={code} value={code}>
-                {code.toUpperCase()}
-              </option>
-            ))}
-          </select>
+            align="left"
+            onChange={handleFromLangChange}
+          />
           <span className="bergamot-lang-arrow" aria-hidden="true">
             -&gt;
           </span>
-          <select
+          <BergamotLanguageCombobox
             id="bergamot-target-lang"
-            aria-label={strings.setting_save_editor_bergamot_to_label || 'Target language'}
+            ariaLabel={strings.setting_save_editor_bergamot_to_label || 'Target language'}
             value={effectiveTo}
+            options={availableToLangs}
             disabled={availableToLangs.length === 0}
-            onChange={(e) => handleToLangChange(e.target.value)}
-          >
-            {availableToLangs.map((code) => (
-              <option key={code} value={code}>
-                {code.toUpperCase()}
-              </option>
-            ))}
-          </select>
+            align="right"
+            onChange={handleToLangChange}
+          />
         </div>
       </div>
 

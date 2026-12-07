@@ -947,7 +947,8 @@ describe('SettingsSaveEditorTab', () => {
       expect(statusSpy).toHaveBeenCalledTimes(1);
 
       // Open delete confirmation & trigger an error banner
-      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      const deleteBtn = await screen.findByRole('button', { name: 'Delete' });
+      fireEvent.click(deleteBtn);
       expect(screen.getByRole('button', { name: 'Confirm' })).toBeTruthy();
       act(() => {
         emitProgress({ pairId: 'en-vi', status: 'error', message: 'Temporary error' });
@@ -1051,18 +1052,52 @@ describe('SettingsSaveEditorTab', () => {
       expect(screen.getByText('Installed & Active Models')).toBeTruthy();
       expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
 
-      const fromSelect = screen.getByLabelText('Source language') as HTMLSelectElement;
-      const toSelect = screen.getByLabelText('Target language') as HTMLSelectElement;
+      const fromInput = screen.getByRole('combobox', { name: 'Source language' }) as HTMLInputElement;
+      const toInput = screen.getByRole('combobox', { name: 'Target language' }) as HTMLInputElement;
+      expect(fromInput.value).toBe('JA');
+      expect(toInput.value).toBe('EN');
 
-      // Selecting pivot pair JA -> VI shows both hops once and hides the separate Installed & Active section
-      fireEvent.change(toSelect, { target: { value: 'vi' } });
+      // Search Target language by native/alias name ("Tiếng Việt") -> shows VI pill and selects pivot JA -> VI
+      fireEvent.focus(toInput);
+      fireEvent.change(toInput, { target: { value: 'Tiếng Việt' } });
+      const toListbox = screen.getByRole('listbox', { name: 'Target language' });
+      const viPill = within(toListbox).getByRole('option', { name: 'VI' });
+      expect(within(toListbox).getAllByRole('option')).toHaveLength(1);
+      fireEvent.click(viPill);
+
+      expect(toInput.value).toBe('VI');
       expect(screen.getAllByText(/JA -> EN \(ja-en\)/)).toHaveLength(1);
       expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(1);
       expect(screen.queryByText('Installed & Active Models')).toBeNull();
 
-      // Selecting same language EN -> EN shows same-language hint while keeping installed en-vi visible below
-      fireEvent.change(fromSelect, { target: { value: 'en' } });
-      fireEvent.change(toSelect, { target: { value: 'en' } });
+      // Search Source language by JP / Japanese / 日本語 aliases -> matches JA pill
+      fireEvent.focus(fromInput);
+      for (const alias of ['JP', 'Japanese', '日本語']) {
+        fireEvent.change(fromInput, { target: { value: alias } });
+        const fromListbox = screen.getByRole('listbox', { name: 'Source language' });
+        expect(within(fromListbox).getByRole('option', { name: 'JA' })).toBeTruthy();
+      }
+
+      // Escape closes dropdown and reverts uncommitted search text
+      fireEvent.change(fromInput, { target: { value: 'deutsch' } });
+      fireEvent.keyDown(fromInput, { key: 'Escape' });
+      expect(screen.queryByRole('listbox', { name: 'Source language' })).toBeNull();
+      expect(fromInput.value).toBe('JA');
+
+      // Selecting same language EN -> EN via keyboard Enter shows same-language hint while keeping installed en-vi visible below
+      fireEvent.focus(fromInput);
+      fireEvent.change(fromInput, { target: { value: 'english' } });
+      fireEvent.keyDown(fromInput, { key: 'Enter' });
+      expect(fromInput.value).toBe('EN');
+
+      fireEvent.focus(toInput);
+      fireEvent.change(toInput, { target: { value: 'en' } });
+      // IME composing Enter does not commit early
+      fireEvent.keyDown(toInput, { key: 'Enter', isComposing: true, keyCode: 229 });
+      expect(screen.getByRole('listbox', { name: 'Target language' })).toBeTruthy();
+      fireEvent.keyDown(toInput, { key: 'Enter' });
+      expect(toInput.value).toBe('EN');
+
       expect(screen.getByText(/No model download needed/i)).toBeTruthy();
       expect(screen.getByText('Installed & Active Models')).toBeTruthy();
       expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();

@@ -6,17 +6,18 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.9.1] - working
+## [2.10.0] - 2026-12-07 — released
 
 ### What Changed
-- Stopped prompting for an ES3 password on non-ES3 Unity saves encrypted as Base64 text.
-- Added automatic decryption and save editing for Unity games that encrypt JSON saves with standard AES wrappers (`AESCryptoUtil`-style Base64/binary CBC & ECB).
-- Nested objects and arrays inside JSON save files (`pure-json`, `keyed-json`, `unity-aes-json`, `unity-binary-formatter`, `generic`) now appear as editable tabs and fields instead of being omitted.
+- Supports more encrypted Unity saves.
+- Fixed some saves missing fields in the Save Editor.
+- Fixed false password prompts on some Unity saves.
 
 ### For the Nerds
-- [fix] Updated `UnityEs3SaveCodec.sniff` in `@yumeshelf/engine` to reject any 16-byte-aligned non-JSON plain text buffer (such as Base64-encoded custom AES saves or plain text files) instead of falling through to the binary AES-CBC heuristic, aligning `sniff` with `isCandidateSaveFile`.
-- [feat] Added `UnityAesJsonSaveCodec` (`unity-aes-json`) and shared `extractUnityStringLiterals` (IL2CPP `global-metadata.dat` + Mono `#US` heap) in `@yumeshelf/engine`, with key derivation across raw UTF-8, `Substring(0, 16/32)` prefix truncation, zero-padding, Base64/Hex, UTF-16LE, MD5, and SHA-256, plus round-trip formatting preservation and an in-memory `unityAesKeyCache` in `src/main/save-editor/`.
-- [feat] Added shared recursive `extractGenericJsonSchema` and delimiter-safe `applyGenericJsonDelta` in `packages/yume-engine/src/save-codecs/schema/generic-json.ts` (with cycle, depth, visit, bounds, and prototype-pollution guards) for `pure-json`, `keyed-json`, `unity-binary-formatter`, `generic`, and `unity-aes-json`, removing the temporary `unity-aes-json` routing through `unity-es3`.
+- [save-codecs] Added `UnityAesJsonSaveCodec` (`unity-aes-json`) and `extractUnityStringLiterals` (IL2CPP `global-metadata.dat` + Mono `#US` heap) to auto-discover AES-CBC/ECB keys from Unity string literals and preserve JSON formatting on round-trip.
+- [save-codecs] Replaced flat generic-JSON schema extraction and delta updates with recursive `extractGenericJsonSchema` and delimiter-safe `applyGenericJsonDelta` (`generic-json.ts`) across `pure-json`, `keyed-json`, `unity-binary-formatter`, `generic`, and `unity-aes-json`.
+- [save-codecs] Updated `UnityEs3SaveCodec.sniff` to reject 16-byte-aligned plain text buffers instead of matching them as AES-CBC.
+- [save-editor] Added `UnityAesJsonFormat` with an `mtime`-invalidated `unityAesKeyCache` and forwarded `AbortSignal` through `SaveDataEngine.loadSave` and `writeSave`.
 
 ---
 

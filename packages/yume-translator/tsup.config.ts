@@ -1,7 +1,12 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/types.ts', 'src/retry.ts'],
+  entry: {
+    index: 'src/index.ts',
+    types: 'src/types.ts',
+    retry: 'src/retry.ts',
+    bergamot: 'src/bergamot/index.ts',
+  },
   format: ['esm', 'cjs'],
   dts: {
     compilerOptions: {

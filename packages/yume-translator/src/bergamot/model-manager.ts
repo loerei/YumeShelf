@@ -3,7 +3,6 @@ import { once } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Writable } from 'node:stream';
-import type { BergamotModelListItem, BergamotModelState } from '../../../shared/types/ipc';
 import {
   ALLOWED_MODEL_HOSTS,
   BERGAMOT_MODEL_MANIFEST,
@@ -12,7 +11,27 @@ import {
   isSafeArtifactFilename,
   type BergamotArtifactSpec,
   type BergamotModelManifestEntry,
-} from './model-manifest';
+} from './model-manifest.js';
+
+export type BergamotModelState =
+  | { readonly kind: 'not-installed' }
+  | {
+      readonly kind: 'downloading';
+      readonly downloadedBytes: number;
+      readonly totalBytes: number;
+      readonly percent: number;
+    }
+  | { readonly kind: 'installed'; readonly sizeBytes: number };
+
+export interface BergamotModelListItem {
+  readonly pairId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly version: string;
+  readonly license: string;
+  readonly totalBytes: number;
+  readonly state: BergamotModelState;
+}
 
 export const MAX_REDIRECTS = 5;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;

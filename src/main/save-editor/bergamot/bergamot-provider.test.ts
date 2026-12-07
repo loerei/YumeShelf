@@ -2,21 +2,20 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TranslationError, TranslationPipeline } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
-import type { BergamotModelListItem } from '../../../shared/types/ipc';
-import { BERGAMOT_MODEL_MANIFEST } from './model-manifest';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import {
+  BERGAMOT_MODEL_MANIFEST,
+  BergamotTranslationProvider,
+  BergamotWorkerHost,
   MAX_LOADED_MODELS,
   createBergamotWorkerMessageHandler,
   resolveBergamotWasmAssets,
   type BergamotLoadedModel,
+  type BergamotModelListItem,
+  type BergamotWorkerProcess,
   type BergamotWorkerRequest,
   type BergamotWorkerResponse,
-} from './bergamot-worker';
-import {
-  BergamotWorkerHost,
-  type BergamotWorkerProcess,
-} from './bergamot-worker-host';
-import { BergamotTranslationProvider } from './bergamot-provider';
+} from '@yumeshelf/translator/bergamot';
 
 class FakeUtilityProcess extends EventEmitter implements BergamotWorkerProcess {
   readonly pid?: number;
@@ -394,7 +393,7 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
       return proc;
     });
 
-    const host = new BergamotWorkerHost({ spawnProcess });
+    const host = new BergamotWorkerHost({ spawnProcess, sanitizeMessage: sanitizeUserPaths });
     await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy((err: unknown) => {
       if (!(err instanceof TranslationError)) return false;
       expect(err.message).toContain('<USER_DIR>');

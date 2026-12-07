@@ -1,8 +1,6 @@
-import * as path from 'node:path';
-import { TranslationError } from '@yumeshelf/translator';
-import type { TranslationLogger } from '@yumeshelf/translator/types';
-import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
-import type { BergamotWorkerRequest, BergamotWorkerResponse } from './bergamot-worker';
+import { TranslationError } from '../errors.js';
+import type { TranslationLogger } from '../types.js';
+import type { BergamotWorkerRequest, BergamotWorkerResponse } from './bergamot-worker.js';
 
 export const DEFAULT_WORKER_START_TIMEOUT_MS = 15_000;
 export const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 300_000;
@@ -30,10 +28,11 @@ export interface BergamotWorkerStatus {
 }
 
 export interface BergamotWorkerHostOptions {
+  readonly spawnProcess: (modulePath: string) => BergamotWorkerProcess;
   readonly workerScriptPath?: string;
-  readonly spawnProcess?: (modulePath: string) => BergamotWorkerProcess;
   readonly forceKillPid?: (pid: number) => void;
   readonly logger?: TranslationLogger;
+  readonly sanitizeMessage?: (message: string) => string;
   readonly startTimeoutMs?: number;
   readonly idleTimeoutMs?: number;
   readonly cancelGraceMs?: number;
@@ -46,34 +45,13 @@ interface PendingRequest {
   readonly cleanup: () => void;
 }
 
-function defaultSpawnProcess(modulePath: string): BergamotWorkerProcess {
-  // Lazy require so unit tests running under plain Node without Electron do not fail on import.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { utilityProcess } = require('electron') as typeof import('electron');
-  return utilityProcess.fork(modulePath);
-}
-
 function defaultForceKillPid(pid: number): void {
   process.kill(pid, 'SIGKILL');
 }
 
-const DEFAULT_LOGGER: TranslationLogger = {
-  warn: (message, context) => {
-    const safeMsg = sanitizeUserPaths(message);
-    if (context !== undefined) {
-      console.warn(safeMsg, context);
-    } else {
-      console.warn(safeMsg);
-    }
-  },
-  error: (message, context) => {
-    const safeMsg = sanitizeUserPaths(message);
-    if (context !== undefined) {
-      console.error(safeMsg, context);
-    } else {
-      console.error(safeMsg);
-    }
-  },
+const NOOP_LOGGER: TranslationLogger = {
+  warn: () => {},
+  error: () => {},
 };
 
 function clampPositiveIdleTimeout(value: number): number {
@@ -117,6 +95,7 @@ export class BergamotWorkerHost {
   readonly #spawnProcess: (modulePath: string) => BergamotWorkerProcess;
   readonly #forceKillPid: (pid: number) => void;
   readonly #logger: TranslationLogger;
+  readonly #sanitizeMessage: (message: string) => string;
   readonly #startTimeoutMs: number;
   readonly #cancelGraceMs: number;
   readonly #killGraceMs: number;
@@ -145,11 +124,12 @@ export class BergamotWorkerHost {
   #boundOnMessage: ((message: unknown) => void) | null = null;
   #boundOnExit: ((code: number) => void) | null = null;
 
-  constructor(options: BergamotWorkerHostOptions = {}) {
-    this.#workerScriptPath = options.workerScriptPath ?? path.join(__dirname, 'bergamot-worker.js');
-    this.#spawnProcess = options.spawnProcess ?? defaultSpawnProcess;
+  constructor(options: BergamotWorkerHostOptions) {
+    this.#workerScriptPath = options.workerScriptPath ?? 'bergamot-worker.js';
+    this.#spawnProcess = options.spawnProcess;
     this.#forceKillPid = options.forceKillPid ?? defaultForceKillPid;
-    this.#logger = options.logger ?? DEFAULT_LOGGER;
+    this.#logger = options.logger ?? NOOP_LOGGER;
+    this.#sanitizeMessage = options.sanitizeMessage ?? ((message) => message);
     this.#startTimeoutMs = options.startTimeoutMs ?? DEFAULT_WORKER_START_TIMEOUT_MS;
     this.#idleTimeoutMs = clampPositiveIdleTimeout(options.idleTimeoutMs ?? DEFAULT_WORKER_IDLE_TIMEOUT_MS);
     this.#cancelGraceMs = options.cancelGraceMs ?? DEFAULT_WORKER_CANCEL_GRACE_MS;
@@ -299,7 +279,7 @@ export class BergamotWorkerHost {
       }
       this.#pendingRequests.delete(msg.requestId);
       pending.cleanup();
-      const safeMessage = sanitizeUserPaths(msg.message);
+      const safeMessage = this.#sanitizeMessage(msg.message);
       const code = msg.code === 'ABORTED' ? 'ABORTED' : 'UPSTREAM_ERROR';
       pending.reject(new TranslationError(code, safeMessage));
       if (this.#state === 'ready' && this.#pendingRequests.size === 0) {
@@ -340,7 +320,7 @@ export class BergamotWorkerHost {
 
     const crashErr = new TranslationError(
       'WORKER_CRASHED',
-      sanitizeUserPaths(`Bergamot worker exited unexpectedly with code ${exitCode}`)
+      this.#sanitizeMessage(`Bergamot worker exited unexpectedly with code ${exitCode}`)
     );
 
     const rejectStart = this.#rejectStart;
@@ -430,7 +410,7 @@ export class BergamotWorkerHost {
         }
         this.#logger.error('[bergamot-worker] Failed to SIGKILL worker process', {
           pid,
-          error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+          error: this.#sanitizeMessage(err instanceof Error ? err.message : String(err)),
         });
         this.#finalizeStop();
       }
@@ -591,7 +571,7 @@ export class BergamotWorkerHost {
         reject(
           new TranslationError(
             'WORKER_CRASHED',
-            sanitizeUserPaths(err instanceof Error ? err.message : String(err))
+            this.#sanitizeMessage(err instanceof Error ? err.message : String(err))
           )
         );
       }

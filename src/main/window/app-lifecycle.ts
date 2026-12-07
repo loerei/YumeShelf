@@ -1,5 +1,4 @@
-import type { BergamotModelManager } from '../save-editor/bergamot/model-manager';
-import type { BergamotWorkerHost } from '../save-editor/bergamot/bergamot-worker-host';
+import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export function attachProcessDiagnostics(app: any): void {

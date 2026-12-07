@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.8.0] - working
+## [2.8.0] - 2026-12-07 — released
 
 ### What Changed
 Don't want to set up API keys or hit rate limits just to translate save labels?

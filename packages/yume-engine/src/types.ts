@@ -246,10 +246,19 @@ export interface SaveCodecOptions {
   runnerOptions?: import('./process/types.js').ProcessRunOptions;
   originalBinPath?: string;
   originalSavePath?: string;
+  exePath?: string;
   exeDir?: string;
   saveDir?: string;
   dataDir?: string;
   langDataDir?: string;
+  fileSystem?: IFileSystem;
+  signal?: AbortSignal;
+  unityAesKey?: import('./save-codecs/unity-aes-json.js').UnityAesKeyDescriptor;
+  unityStringLiterals?: string[];
+  maxUnityAesDiscoveryMs?: number;
+  onUnityAesKeyMatched?: (
+    descriptor: import('./save-codecs/unity-aes-json.js').UnityAesKeyDescriptor
+  ) => void;
   paths?: {
     exeDir?: string;
     saveDir?: string;
@@ -270,7 +279,8 @@ export type CanonicalSaveStrategy =
   | 'pure-json'
   | 'keyed-json'
   | 'flash-sol'
-  | 'unity-es3';
+  | 'unity-es3'
+  | 'unity-aes-json';
 
 export type ShorthandSaveStrategy =
   | 'renpy'
@@ -304,6 +314,7 @@ export type ShorthandSaveStrategy =
   | 'sol'
   | 'flash'
   | 'es3'
+  | 'unity-aes'
   | 'generic';
 
 export type SupportedSaveStrategy = CanonicalSaveStrategy | ShorthandSaveStrategy;

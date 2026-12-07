@@ -10,9 +10,11 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ### What Changed
 - Stopped prompting for an ES3 password on non-ES3 Unity saves encrypted as Base64 text.
+- Added automatic decryption and save editing for Unity games that encrypt JSON saves with standard AES wrappers (`AESCryptoUtil`-style Base64/binary CBC & ECB).
 
 ### For the Nerds
 - [fix] Updated `UnityEs3SaveCodec.sniff` in `@yumeshelf/engine` to reject any 16-byte-aligned non-JSON plain text buffer (such as Base64-encoded custom AES saves or plain text files) instead of falling through to the binary AES-CBC heuristic, aligning `sniff` with `isCandidateSaveFile`.
+- [feat] Added `UnityAesJsonSaveCodec` (`unity-aes-json`) and shared `extractUnityStringLiterals` (IL2CPP `global-metadata.dat` + Mono `#US` heap) in `@yumeshelf/engine`, with key derivation across raw UTF-8, `Substring(0, 16/32)` prefix truncation, zero-padding, Base64/Hex, UTF-16LE, MD5, and SHA-256, plus round-trip formatting preservation and an in-memory `unityAesKeyCache` in `src/main/save-editor/`.
 
 ---
 

@@ -684,23 +684,30 @@ describe('UnityEs3SaveCodec & Schema', () => {
       assert.equal(UnityEs3SaveCodec.sniff(base64Ciphertext, { engine: 'unity' }), false);
       assert.equal(
         detectSaveStrategy('Option_Data.json', base64Ciphertext, undefined, { engine: 'unity' }),
-        'pure-json'
+        'unity-aes-json'
       );
       assert.equal(
         detectSaveStrategy('Save01.dat', base64Ciphertext, undefined, { engine: 'unity' }),
-        null
+        'unity-aes-json'
       );
       assert.equal(
         isCandidateSaveFile('Save01.dat', base64Ciphertext, {
           engine: 'unity',
           byteLength: base64Ciphertext.length,
         }),
-        false
+        true
       );
 
       const plainTextAligned = Buffer.from('This is a 48-byte plain text file, not AES-CBC!!', 'utf8');
       assert.equal(plainTextAligned.length, 48);
       assert.equal(UnityEs3SaveCodec.sniff(plainTextAligned, { engine: 'unity' }), false);
+      assert.equal(
+        isCandidateSaveFile('Save01.dat', plainTextAligned, {
+          engine: 'unity',
+          byteLength: plainTextAligned.length,
+        }),
+        false
+      );
 
       const whitespaceAligned = Buffer.from(' '.repeat(32), 'utf8');
       assert.equal(UnityEs3SaveCodec.sniff(whitespaceAligned, { engine: 'unity' }), false);

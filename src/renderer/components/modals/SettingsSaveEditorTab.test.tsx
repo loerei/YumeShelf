@@ -1119,7 +1119,7 @@ describe('SettingsSaveEditorTab', () => {
       expect(screen.getByText(/EN -> VI/)).toBeTruthy();
     });
 
-    it('Quick Install Common preset downloads CJK -> EN plus UI language target with concurrency limit 2', async () => {
+    it('Quick Install Common preset downloads bidirectional CJK pairs plus UI language target with concurrency limit 2', async () => {
       let inFlight = 0;
       let maxInFlight = 0;
       const downloadedPairs: string[] = [];
@@ -1135,6 +1135,15 @@ describe('SettingsSaveEditorTab', () => {
             license: 'MPL-2.0',
             totalBytes: 40 * 1024 * 1024,
             state: { kind: 'installed', sizeBytes: 40 * 1024 * 1024 },
+          },
+          {
+            pairId: 'en-ja',
+            from: 'en',
+            to: 'ja',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 35 * 1024 * 1024,
+            state: { kind: 'not-installed' },
           },
           {
             pairId: 'zh-en',
@@ -1202,27 +1211,35 @@ describe('SettingsSaveEditorTab', () => {
       const commonBtn = await screen.findByRole('button', {
         name: /Install Common Models \(Recommended\)/,
       });
-      expect(commonBtn.textContent).toContain('~106 MB');
-      expect(commonBtn.getAttribute('data-tooltip')).toBe('JA -> EN, ZH -> EN, KO -> EN, EN -> VI');
+      expect(commonBtn.textContent).toContain('~141 MB');
+      expect(commonBtn.getAttribute('data-tooltip')).toBe(
+        'JA -> EN, EN -> JA, ZH -> EN, KO -> EN, EN -> VI'
+      );
 
       fireEvent.click(commonBtn);
 
-      // Only 2 downloads should start concurrently even though 3 are queued (zh-en, ko-en, en-vi)
+      // Only 2 downloads should start concurrently even though 4 are queued (en-ja, zh-en, ko-en, en-vi)
       await waitFor(() => {
-        expect(downloadedPairs).toEqual(['zh-en', 'ko-en']);
+        expect(downloadedPairs).toEqual(['en-ja', 'zh-en']);
       });
       expect(maxInFlight).toBe(2);
-      expect(screen.getByText('Downloading 0/3...')).toBeTruthy();
+      expect(screen.getByText('Downloading 0/4...')).toBeTruthy();
 
-      // Finish first download -> en-vi starts next
+      // Finish first download -> ko-en starts next
       await act(async () => {
         resolvers.shift()?.();
       });
       await waitFor(() => {
-        expect(downloadedPairs).toEqual(['zh-en', 'ko-en', 'en-vi']);
+        expect(downloadedPairs).toEqual(['en-ja', 'zh-en', 'ko-en']);
       });
 
-      // Finish remaining two downloads
+      // Finish remaining downloads
+      await act(async () => {
+        resolvers.shift()?.();
+      });
+      await waitFor(() => {
+        expect(downloadedPairs).toEqual(['en-ja', 'zh-en', 'ko-en', 'en-vi']);
+      });
       await act(async () => {
         while (resolvers.length > 0) {
           resolvers.shift()?.();

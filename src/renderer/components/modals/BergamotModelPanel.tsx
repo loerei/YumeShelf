@@ -27,7 +27,7 @@ export interface BergamotModelPanelProps {
   onUnloadWorker: () => Promise<void>;
 }
 
-const COMMON_SOURCE_PAIRS = ['ja-en', 'zh-en', 'ko-en'] as const;
+const COMMON_CJK_PAIRS = ['ja-en', 'en-ja', 'zh-en', 'en-zh', 'ko-en', 'en-ko'] as const;
 const BATCH_DOWNLOAD_CONCURRENCY = 2;
 
 type BatchPresetKind = 'common' | 'all';
@@ -305,7 +305,7 @@ export function BergamotModelPanel({
   }, [models, pendingActionByPair]);
 
   const commonModels = useMemo(() => {
-    const pairIds: string[] = [...COMMON_SOURCE_PAIRS];
+    const pairIds: string[] = [...COMMON_CJK_PAIRS];
     const primaryUiLang = normalizeUiLanguage(uiLanguage);
     if (primaryUiLang !== 'en') {
       const pivotTargetPair = `en-${primaryUiLang}`;

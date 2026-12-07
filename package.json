@@ -7,7 +7,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
-  "packageManager": "pnpm@10.6.2",
+  "packageManager": "pnpm@10.34.9",
   "scripts": {
     "ensure:playtime-helper": "node scripts/ensure-playtime-helper.js",
     "ensure:playtime-helper:universal": "node scripts/ensure-playtime-helper-universal.js",

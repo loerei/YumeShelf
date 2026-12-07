@@ -1,6 +1,13 @@
 packages:
   - 'packages/*'
 
+nodeLinker: hoisted
+shamefullyHoist: true
+hoistPattern:
+  - '*'
+publicHoistPattern:
+  - '*'
+
 onlyBuiltDependencies:
   - electron
   - electron-winstaller

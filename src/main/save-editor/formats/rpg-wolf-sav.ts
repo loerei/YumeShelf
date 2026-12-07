@@ -5,8 +5,8 @@ import { YumeEngine } from '@yumeshelf/engine';
 const metadataCache = new Map<string, { dbFile: string | null; mtime: number; customNames: Record<number, string> }>();
 
 class RpgWolfSavFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'wolf-sav';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'wolf-sav';
     }
 
     async decode(rawData: Buffer, paths: any, fileName: string): Promise<any> {

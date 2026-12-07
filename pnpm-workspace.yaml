@@ -14,4 +14,5 @@ allowBuilds:
   esbuild: true
   extract-file-icon: true
 
-sideEffectsCache: false
+overrides:
+  yauzl: '^3.3.1'

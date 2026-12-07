@@ -312,4 +312,27 @@ describe('SaveEditorTranslationOrchestrator (Real Pipeline + Cache + SecretStore
     });
     expect(JSON.stringify(status)).not.toContain('SUPER_SECRET_AZURE_KEY');
   });
+
+  it('persists bergamot.idleTimeoutMs via updateConfig and propagates normalized timeout to BergamotWorkerHost.setIdleTimeoutMs', async () => {
+    const { libraryState, translationCache, secretStore } = createTestHarness();
+    const setIdleTimeoutMs = vi.fn();
+
+    const orchestrator = createSaveEditorTranslationOrchestrator({
+      libraryState,
+      secretStore,
+      translationCache,
+      bergamotWorkerHost: { setIdleTimeoutMs },
+    });
+
+    const status = await orchestrator.updateConfig({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 120_000 },
+    });
+
+    expect(status.config).toEqual({
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 120_000 },
+    });
+    expect(setIdleTimeoutMs).toHaveBeenCalledWith(120_000);
+  });
 });

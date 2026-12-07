@@ -83,6 +83,7 @@ function renderTab(
   const result = render(
     <SettingsSaveEditorTab
       strings={DEFAULT_STRINGS}
+      uiLanguage={overrides.uiLanguage}
       isOpen={overrides.isOpen ?? true}
       electronAPI={overrides.electronAPI ?? api}
       autoAllowLargeSaves={overrides.autoAllowLargeSaves ?? false}
@@ -1116,6 +1117,206 @@ describe('SettingsSaveEditorTab', () => {
       expect(screen.getByText(/No model download needed/i)).toBeTruthy();
       fireEvent.click(installedToggle);
       expect(screen.getByText(/EN -> VI/)).toBeTruthy();
+    });
+
+    it('Quick Install Common preset downloads CJK -> EN plus UI language target with concurrency limit 2', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const downloadedPairs: string[] = [];
+      const resolvers: Array<() => void> = [];
+
+      const { apiOverrides } = createBergamotFixtures({
+        models: [
+          {
+            pairId: 'ja-en',
+            from: 'ja',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'installed', sizeBytes: 40 * 1024 * 1024 },
+          },
+          {
+            pairId: 'zh-en',
+            from: 'zh',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'ko-en',
+            from: 'ko',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'en-vi',
+            from: 'en',
+            to: 'vi',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 26 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'de-en',
+            from: 'de',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+        ],
+      });
+
+      apiOverrides.downloadBergamotModel = vi.fn((pairId: string) => {
+        downloadedPairs.push(pairId);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>((resolve) => {
+          resolvers.push(() => {
+            inFlight -= 1;
+            resolve({ ok: true, sizeBytes: 30 * 1024 * 1024 });
+          });
+        });
+      });
+
+      renderTab(
+        {
+          uiLanguage: 'vi',
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      const commonBtn = await screen.findByRole('button', {
+        name: /Install Common Models \(Recommended\)/,
+      });
+      expect(commonBtn.textContent).toContain('~106 MB');
+      expect(commonBtn.getAttribute('data-tooltip')).toBe('JA -> EN, ZH -> EN, KO -> EN, EN -> VI');
+
+      fireEvent.click(commonBtn);
+
+      // Only 2 downloads should start concurrently even though 3 are queued (zh-en, ko-en, en-vi)
+      await waitFor(() => {
+        expect(downloadedPairs).toEqual(['zh-en', 'ko-en']);
+      });
+      expect(maxInFlight).toBe(2);
+      expect(screen.getByText('Downloading 0/3...')).toBeTruthy();
+
+      // Finish first download -> en-vi starts next
+      await act(async () => {
+        resolvers.shift()?.();
+      });
+      await waitFor(() => {
+        expect(downloadedPairs).toEqual(['zh-en', 'ko-en', 'en-vi']);
+      });
+
+      // Finish remaining two downloads
+      await act(async () => {
+        while (resolvers.length > 0) {
+          resolvers.shift()?.();
+        }
+      });
+
+      await waitFor(() => {
+        expect(commonBtn.hasAttribute('disabled')).toBe(true);
+        expect(commonBtn.textContent).toContain('All Installed');
+      });
+      // Non-common model de-en was not downloaded
+      expect(downloadedPairs).not.toContain('de-en');
+    });
+
+    it('Quick Install "I Pay for the Storage" can cancel in-flight and queued downloads', async () => {
+      const startedPairs: string[] = [];
+      const cancelledPairs: string[] = [];
+      const pendingResolvers = new Map<string, () => void>();
+
+      const { apiOverrides } = createBergamotFixtures({
+        models: [
+          {
+            pairId: 'ja-en',
+            from: 'ja',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'zh-en',
+            from: 'zh',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 40 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'de-en',
+            from: 'de',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+        ],
+      });
+
+      apiOverrides.downloadBergamotModel = vi.fn((pairId: string) => {
+        startedPairs.push(pairId);
+        return new Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>((resolve) => {
+          pendingResolvers.set(pairId, () => resolve({ ok: true, cancelled: true }));
+        });
+      });
+      apiOverrides.cancelBergamotDownload = vi.fn(async (pairId: string) => {
+        cancelledPairs.push(pairId);
+        pendingResolvers.get(pairId)?.();
+        return { cancelled: true };
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      const allBtn = await screen.findByRole('button', { name: /I Pay for the Storage/ });
+      expect(allBtn.textContent).toContain('~105 MB');
+      fireEvent.click(allBtn);
+
+      await waitFor(() => {
+        expect(startedPairs).toEqual(['ja-en', 'zh-en']);
+      });
+
+      const batchStatus = screen
+        .getByText('Downloading 0/3...')
+        .closest('.bergamot-quick-install-status') as HTMLElement;
+      const cancelBtn = within(batchStatus).getByRole('button', { name: 'Cancel' });
+      fireEvent.click(cancelBtn);
+
+      await waitFor(() => {
+        expect(cancelledPairs.sort()).toEqual(['ja-en', 'zh-en']);
+      });
+
+      // Queued de-en must never start after cancellation
+      expect(startedPairs).toEqual(['ja-en', 'zh-en']);
     });
   });
 });

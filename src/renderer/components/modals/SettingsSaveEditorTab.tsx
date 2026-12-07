@@ -16,6 +16,7 @@ import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotMo
 
 export interface SettingsSaveEditorTabProps {
   strings: LocaleStrings;
+  uiLanguage?: string;
   isOpen: boolean;
   electronAPI?: ElectronAPI;
   bergamot?: UseBergamotModelsResult;
@@ -58,6 +59,7 @@ const OPENAI_BASE_URL_PRESETS = [
 
 export function SettingsSaveEditorTab({
   strings,
+  uiLanguage,
   isOpen,
   electronAPI,
   bergamot,
@@ -426,6 +428,7 @@ export function SettingsSaveEditorTab({
       {provider === 'bergamot' && (
         <BergamotModelPanel
           strings={strings}
+          uiLanguage={uiLanguage}
           isOpen={isOpen}
           models={bergamotModels.models}
           downloadProgressByPair={bergamotModels.downloadProgressByPair}

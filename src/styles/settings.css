@@ -1418,3 +1418,36 @@
     justify-content: space-between;
     gap: 0.5rem;
 }
+
+.bergamot-quick-install-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.bergamot-quick-install-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.bergamot-quick-install-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.bergamot-quick-install-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.bergamot-quick-install-size {
+    font-size: 0.75rem;
+    color: var(--text-sub);
+    font-variant-numeric: tabular-nums;
+}

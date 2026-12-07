@@ -10,6 +10,7 @@ import { BergamotLanguageCombobox } from './BergamotLanguageCombobox';
 
 export interface BergamotModelPanelProps {
   strings: LocaleStrings;
+  uiLanguage?: string;
   isOpen: boolean;
   models: readonly BergamotModelListItem[];
   downloadProgressByPair: Readonly<Record<string, BergamotDownloadProgressEvent>>;
@@ -26,6 +27,23 @@ export interface BergamotModelPanelProps {
   onUnloadWorker: () => Promise<void>;
 }
 
+const COMMON_SOURCE_PAIRS = ['ja-en', 'zh-en', 'ko-en'] as const;
+const BATCH_DOWNLOAD_CONCURRENCY = 2;
+
+type BatchPresetKind = 'common' | 'all';
+
+interface BatchDownloadState {
+  readonly kind: BatchPresetKind;
+  readonly total: number;
+  readonly completed: number;
+  readonly isCancelling: boolean;
+}
+
+function normalizeUiLanguage(lang: string | undefined): string {
+  if (!lang) return 'en';
+  return lang.trim().toLowerCase().split(/[-_]/)[0] || 'en';
+}
+
 function formatSizeMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
   return mb >= 10 ? `${mb.toFixed(0)} MB` : `${mb.toFixed(1)} MB`;
@@ -37,6 +55,7 @@ function formatIdleMinutes(idleTimeoutMs: number): number {
 
 export function BergamotModelPanel({
   strings,
+  uiLanguage,
   isOpen,
   models,
   downloadProgressByPair,
@@ -59,11 +78,35 @@ export function BergamotModelPanel({
   const [recentlyDeletedPairIds, setRecentlyDeletedPairIds] = useState<ReadonlySet<string>>(
     () => new Set()
   );
+  const [batchState, setBatchState] = useState<BatchDownloadState | null>(null);
 
   const primaryActionRefs = useRef(new Map<string, HTMLButtonElement>());
   const confirmDeleteRefs = useRef(new Map<string, HTMLButtonElement>());
   const focusedRowKeyRef = useRef<string | null>(null);
   const prevStateByPairRef = useRef(new Map<string, string>());
+  const isMountedRef = useRef(true);
+  const batchCancelledRef = useRef(false);
+  const batchStoppedOnErrorRef = useRef(false);
+  const batchActivePairsRef = useRef(new Set<string>());
+  const prevActionErrorRef = useRef<string | null>(actionError);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      actionError &&
+      actionError !== prevActionErrorRef.current &&
+      batchActivePairsRef.current.size > 0
+    ) {
+      batchStoppedOnErrorRef.current = true;
+    }
+    prevActionErrorRef.current = actionError;
+  }, [actionError]);
 
   const availableFromLangs = useMemo(() => {
     const seen = new Set<string>();
@@ -260,6 +303,106 @@ export function BergamotModelPanel({
         Boolean(pendingActionByPair[model.pairId])
     ).length;
   }, [models, pendingActionByPair]);
+
+  const commonModels = useMemo(() => {
+    const pairIds: string[] = [...COMMON_SOURCE_PAIRS];
+    const primaryUiLang = normalizeUiLanguage(uiLanguage);
+    if (primaryUiLang !== 'en') {
+      const pivotTargetPair = `en-${primaryUiLang}`;
+      if (!pairIds.includes(pivotTargetPair)) {
+        pairIds.push(pivotTargetPair);
+      }
+    }
+    return pairIds
+      .map((pairId) => modelsByPairId.get(pairId))
+      .filter((model): model is BergamotModelListItem => Boolean(model));
+  }, [modelsByPairId, uiLanguage]);
+
+  const missingCommonModels = useMemo(
+    () => commonModels.filter((model) => model.state.kind !== 'installed'),
+    [commonModels]
+  );
+
+  const missingAllModels = useMemo(
+    () => models.filter((model) => model.state.kind !== 'installed'),
+    [models]
+  );
+
+  const missingCommonBytes = useMemo(
+    () => missingCommonModels.reduce((sum, model) => sum + model.totalBytes, 0),
+    [missingCommonModels]
+  );
+
+  const missingAllBytes = useMemo(
+    () => missingAllModels.reduce((sum, model) => sum + model.totalBytes, 0),
+    [missingAllModels]
+  );
+
+  const commonPairsTooltip = useMemo(
+    () => commonModels.map((m) => `${m.from.toUpperCase()} -> ${m.to.toUpperCase()}`).join(', '),
+    [commonModels]
+  );
+
+  const handleStartBatch = async (
+    kind: BatchPresetKind,
+    targetModels: readonly BergamotModelListItem[]
+  ) => {
+    if (batchState) return;
+    const queue = targetModels
+      .filter(
+        (model) =>
+          model.state.kind !== 'installed' &&
+          model.state.kind !== 'downloading' &&
+          !pendingActionByPair[model.pairId]
+      )
+      .map((model) => model.pairId);
+    if (queue.length === 0) return;
+
+    batchCancelledRef.current = false;
+    batchStoppedOnErrorRef.current = false;
+    batchActivePairsRef.current.clear();
+
+    const total = queue.length;
+    let cursor = 0;
+    let completed = 0;
+    setBatchState({ kind, total, completed: 0, isCancelling: false });
+
+    const runWorker = async () => {
+      while (cursor < queue.length) {
+        if (batchCancelledRef.current || batchStoppedOnErrorRef.current || !isMountedRef.current) {
+          return;
+        }
+        const pairId = queue[cursor++];
+        batchActivePairsRef.current.add(pairId);
+        try {
+          await onDownloadModel(pairId);
+          completed += 1;
+          if (isMountedRef.current) {
+            setBatchState((prev) => (prev ? { ...prev, completed } : null));
+          }
+        } catch {
+          batchStoppedOnErrorRef.current = true;
+        } finally {
+          batchActivePairsRef.current.delete(pairId);
+        }
+      }
+    };
+
+    const workerCount = Math.min(BATCH_DOWNLOAD_CONCURRENCY, queue.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+    if (isMountedRef.current) {
+      setBatchState(null);
+    }
+  };
+
+  const handleCancelBatch = async () => {
+    if (!batchState || batchState.isCancelling) return;
+    batchCancelledRef.current = true;
+    setBatchState((prev) => (prev ? { ...prev, isCancelling: true } : null));
+    const activePairs = Array.from(batchActivePairsRef.current);
+    await Promise.all(activePairs.map((pairId) => onCancelDownload(pairId)));
+  };
 
   const handleFromLangChange = (next: string) => {
     setFromLang(next);
@@ -480,6 +623,74 @@ export function BergamotModelPanel({
           {selectedRouteModels.map((model) => renderModelRow(model, 'route'))}
         </div>
       ) : null}
+
+      {models.length > 0 && (
+        <div className="setting-item setting-item-field bergamot-quick-install">
+          <div className="bergamot-quick-install-header">
+            <span className="setting-label">
+              {strings.setting_save_editor_bergamot_quick_install_label || 'Quick Install'}
+            </span>
+            {batchState && (
+              <div className="bergamot-quick-install-status">
+                <span className="bergamot-model-badge">
+                  {(
+                    strings.setting_save_editor_bergamot_batch_progress ||
+                    'Downloading {completed}/{total}...'
+                  )
+                    .replace('{completed}', String(batchState.completed))
+                    .replace('{total}', String(batchState.total))}
+                </span>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  aria-disabled={batchState.isCancelling}
+                  onClick={() => void handleCancelBatch()}
+                >
+                  {batchState.isCancelling
+                    ? strings.setting_save_editor_bergamot_cancelling || 'Cancelling...'
+                    : strings.setting_save_editor_bergamot_cancel || 'Cancel'}
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="bergamot-quick-install-actions">
+            {commonModels.length > 0 && (
+              <button
+                type="button"
+                className="secondary-btn bergamot-quick-install-btn"
+                data-tooltip={commonPairsTooltip || undefined}
+                disabled={Boolean(batchState) || missingCommonModels.length === 0}
+                onClick={() => void handleStartBatch('common', commonModels)}
+              >
+                <span>
+                  {strings.setting_save_editor_bergamot_install_common ||
+                    'Install Common Models (Recommended)'}
+                </span>
+                <span className="bergamot-quick-install-size">
+                  {missingCommonModels.length === 0
+                    ? strings.setting_save_editor_bergamot_batch_installed || 'All Installed'
+                    : `~${formatSizeMb(missingCommonBytes)}`}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="secondary-btn bergamot-quick-install-btn"
+              disabled={Boolean(batchState) || missingAllModels.length === 0}
+              onClick={() => void handleStartBatch('all', models)}
+            >
+              <span>
+                {strings.setting_save_editor_bergamot_install_all || 'I Pay for the Storage'}
+              </span>
+              <span className="bergamot-quick-install-size">
+                {missingAllModels.length === 0
+                  ? strings.setting_save_editor_bergamot_batch_installed || 'All Installed'
+                  : `~${formatSizeMb(missingAllBytes)}`}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="setting-item setting-item-field">
         <button

@@ -302,7 +302,7 @@ export function BergamotModelPanel({
         <div className="bergamot-model-meta">
           <div className="bergamot-model-title-row">
             <span className="bergamot-model-pair">
-              {model.from.toUpperCase()} -&gt; {model.to.toUpperCase()} ({model.pairId})
+              {model.from.toUpperCase()} -&gt; {model.to.toUpperCase()}
             </span>
             <span className="bergamot-model-size">{formatSizeMb(displaySizeBytes)}</span>
             {isInstalled && (

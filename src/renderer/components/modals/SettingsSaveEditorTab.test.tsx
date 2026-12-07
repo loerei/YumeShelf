@@ -645,7 +645,7 @@ describe('SettingsSaveEditorTab', () => {
       // Pivot notice and model rows rendered
       expect(screen.getByText(/translate through English/i)).toBeTruthy();
       await waitFor(() => {
-        expect(screen.getByText(/JA -> EN \(ja-en\)/)).toBeTruthy();
+        expect(screen.getByText(/JA -> EN/)).toBeTruthy();
       });
 
       // Focus Download button and start download -> focus transfers to Cancel, progressbar rendered
@@ -693,7 +693,7 @@ describe('SettingsSaveEditorTab', () => {
         downloadDeferred.resolve({ ok: true, sizeBytes: 30_000_000 });
       });
 
-      const jaRow = screen.getByText(/JA -> EN \(ja-en\)/).closest('.bergamot-model-row') as HTMLElement;
+      const jaRow = screen.getByText(/JA -> EN/).closest('.bergamot-model-row') as HTMLElement;
       const jaDeleteBtn = within(jaRow).getByRole('button', { name: 'Delete' });
       await waitFor(() => {
         expect(document.activeElement).toBe(jaDeleteBtn);
@@ -773,10 +773,10 @@ describe('SettingsSaveEditorTab', () => {
       fireEvent.click(installedToggle);
 
       await waitFor(() => {
-        expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+        expect(screen.getByText(/EN -> VI/)).toBeTruthy();
       });
 
-      const viRow = screen.getByText(/EN -> VI \(en-vi\)/).closest('.bergamot-model-row') as HTMLElement;
+      const viRow = screen.getByText(/EN -> VI/).closest('.bergamot-model-row') as HTMLElement;
       const deleteBtn = within(viRow).getByRole('button', { name: 'Delete' });
       deleteBtn.focus();
       fireEvent.click(deleteBtn);
@@ -1050,20 +1050,20 @@ describe('SettingsSaveEditorTab', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/JA -> EN \(ja-en\)/)).toBeTruthy();
+        expect(screen.getByText(/JA -> EN/)).toBeTruthy();
       });
 
       // Uninstalled non-selected model (de-en) is hidden; Installed & Active Models toggle is always visible and collapsed by default
-      expect(screen.queryByText(/DE -> EN \(de-en\)/)).toBeNull();
+      expect(screen.queryByText(/DE -> EN/)).toBeNull();
       const installedToggle = screen.getByRole('button', { name: /Installed & Active Models/ });
       expect(installedToggle.getAttribute('aria-expanded')).toBe('false');
       expect(installedToggle.textContent).toContain('1');
-      expect(screen.queryByText(/EN -> VI \(en-vi\)/)).toBeNull();
+      expect(screen.queryByText(/EN -> VI/)).toBeNull();
 
       // Expanding shows installed model en-vi
       fireEvent.click(installedToggle);
       expect(installedToggle.getAttribute('aria-expanded')).toBe('true');
-      expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+      expect(screen.getByText(/EN -> VI/)).toBeTruthy();
 
       const fromInput = screen.getByRole('combobox', { name: 'Source language' }) as HTMLInputElement;
       const toInput = screen.getByRole('combobox', { name: 'Target language' }) as HTMLInputElement;
@@ -1079,15 +1079,15 @@ describe('SettingsSaveEditorTab', () => {
       fireEvent.click(viPill);
 
       expect(toInput.value).toBe('VI');
-      expect(screen.getAllByText(/JA -> EN \(ja-en\)/)).toHaveLength(1);
+      expect(screen.getAllByText(/JA -> EN/)).toHaveLength(1);
       // en-vi appears in both the selected JA -> VI pivot route AND the expanded Installed & Active Models list
-      expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(2);
+      expect(screen.getAllByText(/EN -> VI/)).toHaveLength(2);
       expect(screen.getByRole('button', { name: /Installed & Active Models/ })).toBeTruthy();
 
       // Collapsing hides the Installed & Active Models list while keeping the route rows
       fireEvent.click(installedToggle);
       expect(installedToggle.getAttribute('aria-expanded')).toBe('false');
-      expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(1);
+      expect(screen.getAllByText(/EN -> VI/)).toHaveLength(1);
 
       // Search Source language by JP / Japanese / 日本語 aliases -> matches JA pill
       fireEvent.focus(fromInput);
@@ -1119,7 +1119,7 @@ describe('SettingsSaveEditorTab', () => {
 
       expect(screen.getByText(/No model download needed/i)).toBeTruthy();
       fireEvent.click(installedToggle);
-      expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+      expect(screen.getByText(/EN -> VI/)).toBeTruthy();
     });
   });
 });

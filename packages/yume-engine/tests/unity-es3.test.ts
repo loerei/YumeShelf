@@ -677,6 +677,45 @@ describe('UnityEs3SaveCodec & Schema', () => {
       assert.equal(UnityEs3SaveCodec.sniff(alignedBuf, { engine: 'unity' }), false);
     });
 
+    it('rejects 16-byte-aligned plain text and Base64 payloads instead of misclassifying them as encrypted ES3', () => {
+      const base64Ciphertext = Buffer.from(crypto.randomBytes(384).toString('base64'), 'utf8');
+      assert.equal(base64Ciphertext.length, 512);
+      assert.equal(base64Ciphertext.length % 16, 0);
+      assert.equal(UnityEs3SaveCodec.sniff(base64Ciphertext, { engine: 'unity' }), false);
+      assert.equal(
+        detectSaveStrategy('Option_Data.json', base64Ciphertext, undefined, { engine: 'unity' }),
+        'pure-json'
+      );
+      assert.equal(
+        detectSaveStrategy('Save01.dat', base64Ciphertext, undefined, { engine: 'unity' }),
+        null
+      );
+      assert.equal(
+        isCandidateSaveFile('Save01.dat', base64Ciphertext, {
+          engine: 'unity',
+          byteLength: base64Ciphertext.length,
+        }),
+        false
+      );
+
+      const plainTextAligned = Buffer.from('This is a 48-byte plain text file, not AES-CBC!!', 'utf8');
+      assert.equal(plainTextAligned.length, 48);
+      assert.equal(UnityEs3SaveCodec.sniff(plainTextAligned, { engine: 'unity' }), false);
+
+      const whitespaceAligned = Buffer.from(' '.repeat(32), 'utf8');
+      assert.equal(UnityEs3SaveCodec.sniff(whitespaceAligned, { engine: 'unity' }), false);
+
+      // Valid UTF-8 containing a literal U+FFFD (EF BF BD) is still plain text, not binary ciphertext
+      const literalReplacementCharAligned = Buffer.from('Plain text with \uFFFD replacement!', 'utf8');
+      assert.equal(literalReplacementCharAligned.length, 32);
+      assert.equal(UnityEs3SaveCodec.sniff(literalReplacementCharAligned, { engine: 'unity' }), false);
+
+      // Invalid UTF-8 bytes remain eligible for the binary AES-CBC heuristic
+      const invalidUtf8Aligned = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.alloc(30, 0x41)]);
+      assert.equal(invalidUtf8Aligned.length, 32);
+      assert.equal(UnityEs3SaveCodec.sniff(invalidUtf8Aligned, { engine: 'unity' }), true);
+    });
+
     it('completes normalizeEs3Json and sniff in bounded O(N) linear time on unclosed and non-key bracket floods', () => {
       const unclosed = '{'.repeat(16_384);
       const nonKeyBraces = '{ ' + '{1} '.repeat(2_048) + '}';

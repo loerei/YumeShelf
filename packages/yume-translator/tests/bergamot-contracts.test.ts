@@ -46,6 +46,27 @@ describe('@yumeshelf/translator/bergamot dual-format contracts', () => {
     const route = esm.planBergamotRoute('ja', 'vi', ['ja-en', 'en-vi']);
     assert.deepEqual(route, { kind: 'pivot', pairs: ['ja-en', 'en-vi'] });
 
+    for (const pairId of ['ru-en', 'en-ru', 'pt-en', 'en-pt']) {
+      const entry = esm.getBergamotManifestEntry(pairId);
+      assert.ok(entry, `missing manifest entry for ${pairId}`);
+      assert.equal(
+        entry.totalBytes,
+        entry.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0),
+        `totalBytes mismatch for ${pairId}`
+      );
+      for (const artifact of entry.artifacts) {
+        assert.match(artifact.sha256, esm.SHA256_HEX_REGEX);
+      }
+    }
+    assert.deepEqual(esm.planBergamotRoute('ru', 'vi', ['ru-en', 'en-vi']), {
+      kind: 'pivot',
+      pairs: ['ru-en', 'en-vi'],
+    });
+    assert.deepEqual(esm.planBergamotRoute('pt', 'en', ['pt-en']), {
+      kind: 'direct',
+      pairs: ['pt-en'],
+    });
+
     const assets = cjs.resolveBergamotWasmAssets(
       'C:\\app\\resources\\app.asar\\node_modules\\@browsermt\\bergamot-translator\\package.json'
     );
@@ -95,5 +116,39 @@ describe('@yumeshelf/translator/bergamot dual-format contracts', () => {
 
     assert.deepEqual(result, ['[ja-en] こんにちは']);
     await host.dispose();
+  });
+
+  it('detectBergamotSourceLang distinguishes CJK, vi, ru, and Latin languages (es/pt/de/fr/en) with NFC normalization', () => {
+    const detect = esm.detectBergamotSourceLang;
+
+    assert.equal(detect(['ゴールド', '剣'], 'en', []), 'ja');
+    assert.equal(detect(['金币', '生命值'], 'en', []), 'zh');
+    assert.equal(detect(['剣', '金'], 'en', ['ja-en']), 'ja');
+    assert.equal(detect(['골드', '체력'], 'en', []), 'ko');
+    assert.equal(detect(['Золото', 'Здоровье', 'Меч'], 'en', []), 'ru');
+    assert.equal(detect(['Здоров\'я', 'Рівень', 'Збереження'], 'en', []), 'uk');
+    assert.equal(detect(['Vàng', 'Kiếm', 'Cấp độ'], 'en', []), 'vi');
+    assert.equal(detect(['Tên', 'Lên'], 'en', []), 'vi');
+
+    // Latin languages (including French/Portuguese circumflexes that must not collide with Vietnamese)
+    assert.equal(detect(['Nivel', 'Oro', 'Poción de vida', 'Guardar partida'], 'en', []), 'es');
+    assert.equal(detect(['Nível', 'Ouro', 'Poção de vida', 'Não salvo'], 'en', []), 'pt');
+    assert.equal(detect(['Goldmünzen', 'Gesundheit', 'Stufe', 'Schwert'], 'en', []), 'de');
+    assert.equal(detect(['Épée du château', 'Niveau', 'Compétence', 'Sauvegarde'], 'en', []), 'fr');
+    assert.equal(detect(['Énergie'], 'en', []), 'fr');
+    assert.equal(detect(['Você ganhou'], 'en', []), 'pt');
+
+    // NFD decomposed input normalization
+    assert.equal(detect(['Pocio\u0301n de vida', 'Guardar partida'], 'en', []), 'es');
+    assert.equal(detect(['Poc\u0327a\u0303o de vida', 'Na\u0303o salvo'], 'en', []), 'pt');
+
+    // Ambiguous es/pt tie-breaker uses installed pair preference
+    assert.equal(detect(['Vida', 'Espada'], 'en', ['pt-en']), 'pt');
+    assert.equal(detect(['Vida', 'Espada'], 'en', ['es-en']), 'es');
+
+    // English defaults and loanword resistance
+    assert.equal(detect(['Health', 'Mana', 'Gold', 'Sword'], 'vi', []), 'en');
+    assert.equal(detect(['HP', 'MP', 'ATK', 'LV 10'], 'vi', []), 'en');
+    assert.equal(detect(['Doppelgänger', 'Health', 'Mana'], 'vi', []), 'en');
   });
 });

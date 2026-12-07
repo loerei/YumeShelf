@@ -8,7 +8,11 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ## [2.9.0] - working
 
+### What Changed
+- Added Russian (`ru`) and Portuguese (`pt`) offline translation model pairs to Bergamot, and improved automatic source language detection for Spanish, Portuguese, German, and French save labels.
+
 ### For the Nerds
+- [bergamot] Added verified Mozilla Firefox Translations pairs `ru-en`, `en-ru`, `pt-en`, and `en-pt` (with pinned GCS URLs, byte sizes, and SHA-256 digests) to `BERGAMOT_MODEL_MANIFEST`, added `ru`/`pt` search aliases in `BergamotLanguageCombobox.tsx`, and upgraded `detectBergamotSourceLang` with NFC normalization, strict Vietnamese-exclusive diacritic detection (avoiding `â`/`ê`/`ô` collisions with French/Portuguese), and lightweight Latin-script scoring for `es`/`pt`/`de`/`fr` with installed-pair tie-breaking.
 - [deps] Upgraded `@types/node` to `^26.6.11` across all workspace packages, bumped 13 patch/minor dependencies (including `vite`, `vitest`, `electron-builder`, `electron-updater`, `js-yaml`, `semver`, `@tanstack/react-virtual`), raised `engines.node` to `>=22.12.0` to match Vite/Vitest minimums, and removed 3 unused deprecated packages (`@types/dotenv`, `@types/electron`, `lodash.isequal`).
 - [deps] Upgraded runtime and dev major dependencies to `latest`: `argparse` (`2.0.1` -> `^3.0.4`), `dotenv` (`17.4.2` -> `^18.0.10`), `fs-extra` (`10.1.0` -> `^11.4.1`), and `concurrently` (`9.2.4` -> `^10.1.0`).
 - [deps] Upgraded `typescript` (`6.0.3` -> `^7.0.2`) and `tsup` (`8.5.1` -> `^9.0.0`) across all workspace packages; switched `@yumeshelf/engine` and `@yumeshelf/translator` declaration builds from `tsup` `rollup-plugin-dts` to native `tsc --emitDeclarationOnly` with `tsBuildInfoFile` inside `dist/`, and updated `@yumeshelf/translator/bergamot` declaration path to `./dist/bergamot/index.d.ts`.

@@ -24,34 +24,170 @@ const HIRAGANA_OR_KATAKANA_RE = /[\u3040-\u309F\u30A0-\u30FF]/;
 const HANGUL_RE = /[\uAC00-\uD7AF\u1100-\u11FF]/;
 const CJK_IDEOGRAPH_RE = /[\u4E00-\u9FFF]/;
 const CYRILLIC_RE = /[\u0400-\u04FF]/;
-const VIETNAMESE_DIACRITIC_RE = /[ăâđêôơưĂÂĐÊÔƠƯ]/;
+const UKRAINIAN_CYRILLIC_RE = /[єіїґЄІЇҐ]/;
+const OTHER_NON_RUSSIAN_CYRILLIC_RE = /[ўЎђјљњћџЂЈЉЊЋЏ]/;
+// Strictly Vietnamese-exclusive letters and precomposed tone-marked vowels (avoids colliding with fr/pt â/ê/ô)
+const VIETNAMESE_EXCLUSIVE_RE = /[ăđơưĂĐƠƯ\u1EA0-\u1EF9]/;
+
+type LatinCandidateLang = 'de' | 'fr' | 'es' | 'pt' | 'vi';
+const LATIN_CANDIDATES: readonly LatinCandidateLang[] = ['de', 'fr', 'es', 'pt', 'vi'];
+const LATIN_WORD_RE = /[\p{L}]+/gu;
+
+const ENGLISH_MARKERS: ReadonlySet<string> = new Set([
+  'the', 'and', 'of', 'to', 'in', 'for', 'with', 'from', 'this', 'that', 'is', 'are',
+  'health', 'mana', 'gold', 'level', 'sword', 'item', 'items', 'save', 'skill', 'skills',
+  'player', 'money', 'coins', 'quest', 'weapon', 'armor', 'inventory', 'attack', 'defense',
+]);
+
+const LATIN_WORD_MARKERS: Readonly<Record<LatinCandidateLang, { strong: ReadonlySet<string>; shared: ReadonlySet<string> }>> = {
+  de: {
+    strong: new Set([
+      'der', 'die', 'das', 'und', 'mit', 'für', 'von', 'auf', 'aus', 'ein', 'eine', 'nicht',
+      'ist', 'sind', 'stufe', 'leben', 'geld', 'kraft', 'schwert', 'trank', 'speichern',
+      'spielstand', 'gegenstand', 'ausrüstung', 'fähigkeiten', 'gesundheit', 'münzen', 'waffe',
+    ]),
+    shared: new Set(['in', 'zu', 'im', 'am']),
+  },
+  fr: {
+    strong: new Set([
+      'le', 'les', 'des', 'du', 'une', 'et', 'dans', 'pour', 'avec', 'sur', 'pas', 'est',
+      'sont', 'niveau', 'épée', 'énergie', 'magie', 'objet', 'objets', 'sauvegarde', 'compétence',
+      'équipement', 'pièces', 'santé', 'quête', 'arme', 'armure', 'inventaire', 'argent',
+      'personnage', 'joueur', 'partie', 'bouclier',
+    ]),
+    shared: new Set(['la', 'un', 'de', 'vie', 'or']),
+  },
+  es: {
+    strong: new Set([
+      'el', 'los', 'las', 'del', 'una', 'unos', 'unas', 'con', 'sin', 'pero', 'más', 'son',
+      'nivel', 'oro', 'poción', 'objeto', 'objetos', 'habilidad', 'guardar', 'partida',
+      'dinero', 'monedas', 'salud', 'misión', 'arma', 'armadura', 'inventario', 'personaje',
+    ]),
+    shared: new Set(['la', 'un', 'de', 'por', 'para', 'está', 'vida', 'espada']),
+  },
+  pt: {
+    strong: new Set([
+      'os', 'das', 'dos', 'uma', 'uns', 'umas', 'com', 'sem', 'mais', 'não', 'são', 'você',
+      'nível', 'ouro', 'poção', 'habilidade', 'salvar', 'dinheiro', 'moedas', 'equipamento',
+      'personagem', 'saúde', 'missão', 'armadura', 'inventário', 'ataque', 'defesa', 'jogo',
+      'itens', 'força', 'ganhou',
+    ]),
+    shared: new Set(['de', 'por', 'para', 'está', 'vida', 'espada', 'arma']),
+  },
+  vi: {
+    strong: new Set([
+      'không', 'tên', 'lên', 'vàng', 'máu', 'ngày', 'mê', 'sông', 'tô', 'khô', 'môn', 'bên', 'đồ',
+    ]),
+    shared: new Set(['cô', 'ô', 'ê']),
+  },
+};
+
+function countMatches(sample: string, re: RegExp): number {
+  const matches = sample.match(re);
+  return matches ? matches.length : 0;
+}
+
+function detectLatinSourceLang(sample: string, installedSet: ReadonlySet<string>): string {
+  const scores: Record<LatinCandidateLang, number> = { de: 0, fr: 0, es: 0, pt: 0, vi: 0 };
+
+  // Distinctive diacritics and punctuation
+  scores.de += countMatches(sample, /[äöüßÄÖÜ]/g) * 3;
+  scores.es += countMatches(sample, /[ñÑ¿¡]/g) * 4;
+  scores.pt += countMatches(sample, /[ãõÃÕ]/g) * 4;
+  scores.fr += countMatches(sample, /[œæùîûŒÆÙÎÛ]/g) * 3;
+
+  // Shared diacritics with lighter weight
+  const cedilla = countMatches(sample, /[çÇ]/g);
+  scores.fr += cedilla;
+  scores.pt += cedilla;
+
+  const circumflex = countMatches(sample, /[âêôÂÊÔ]/g);
+  scores.fr += circumflex;
+  scores.pt += circumflex;
+  scores.vi += circumflex;
+
+  const grave = countMatches(sample, /[àèÀÈ]/g);
+  scores.fr += grave;
+
+  const eAcute = countMatches(sample, /[éÉ]/g);
+  scores.fr += eAcute;
+  scores.es += eAcute;
+  scores.pt += eAcute;
+
+  const otherAcute = countMatches(sample, /[áíóúÁÍÓÚ]/g);
+  scores.es += otherAcute;
+  scores.pt += otherAcute;
+
+  let enScore = 0;
+  const words = sample.toLowerCase().match(LATIN_WORD_RE) ?? [];
+  for (const word of words) {
+    if (ENGLISH_MARKERS.has(word)) {
+      enScore += 2;
+    }
+    for (const lang of LATIN_CANDIDATES) {
+      const markers = LATIN_WORD_MARKERS[lang];
+      if (markers.strong.has(word)) {
+        scores[lang] += 2;
+      } else if (markers.shared.has(word)) {
+        scores[lang] += 1;
+      }
+    }
+  }
+
+  let bestLang: LatinCandidateLang | null = null;
+  let bestScore = 0;
+  for (const lang of LATIN_CANDIDATES) {
+    const score = scores[lang];
+    if (score > bestScore) {
+      bestScore = score;
+      bestLang = lang;
+    } else if (score > 0 && score === bestScore && bestLang !== null) {
+      const currInstalled = installedSet.has(`${lang}-en`);
+      const bestInstalled = installedSet.has(`${bestLang}-en`);
+      if (currInstalled && !bestInstalled) {
+        bestLang = lang;
+      }
+    }
+  }
+
+  if (bestLang && bestScore >= 2 && bestScore > enScore) {
+    return bestLang;
+  }
+  return 'en';
+}
 
 export function detectBergamotSourceLang(
   texts: readonly string[],
   _targetLang: string,
   installedPairIds: readonly string[]
 ): string {
-  const sample = texts.join(' ');
+  const sample = texts.join(' ').normalize('NFC');
   if (HIRAGANA_OR_KATAKANA_RE.test(sample)) {
     return 'ja';
   }
   if (HANGUL_RE.test(sample)) {
     return 'ko';
   }
+  const installedSet = new Set(installedPairIds);
   if (CJK_IDEOGRAPH_RE.test(sample)) {
-    const installedSet = new Set(installedPairIds);
     if (installedSet.has('ja-en') && !installedSet.has('zh-en')) {
       return 'ja';
     }
     return 'zh';
   }
-  if (VIETNAMESE_DIACRITIC_RE.test(sample)) {
+  if (VIETNAMESE_EXCLUSIVE_RE.test(sample)) {
     return 'vi';
   }
   if (CYRILLIC_RE.test(sample)) {
+    if (UKRAINIAN_CYRILLIC_RE.test(sample)) {
+      return 'uk';
+    }
+    if (OTHER_NON_RUSSIAN_CYRILLIC_RE.test(sample)) {
+      return 'und';
+    }
     return 'ru';
   }
-  return 'en';
+  return detectLatinSourceLang(sample, installedSet);
 }
 
 export class BergamotTranslationProvider implements TranslationProvider {

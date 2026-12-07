@@ -1,8 +1,9 @@
 # PRD: Unreal Engine GVAS (`.sav`) Binary Save Codec
 
 - **Change Mode:** `BROWNFIELD`
-- **Review Status:** `TO_BE_REVIEWED`
-- **Reviewed-At-Commit:** `94b4958`
+- **Spec Depth:** `CONCRETE`
+- **Review Status:** `REVIEWED`
+- **Reviewed-At-Commit:** `dfd531f4d5b4c8eace2b418352382479166f95ec`
 
 ## Problem Statement
 1. **`.sav` Strategy Collision (`wolf-sav` Catch-All)**: `detectSaveStrategy()` in [`packages/yume-engine/src/save-codecs/index.ts`](file:///d:/Projects/YumeShelf/packages/yume-engine/src/save-codecs/index.ts) maps every `.sav` filename unconditionally to `'wolf-sav'`, and [`RpgWolfSavFormat.match()`](file:///d:/Projects/YumeShelf/src/main/save-editor/formats/rpg-wolf-sav.ts) ignores `rawData`. As a result, Unreal Engine `.sav` files inside `%LocalAppData%\<GameName>\Saved\SaveGames` (already resolved by `resolveUnrealSave()`) are misrouted to `WolfSavSaveCodec` and fail schema extraction.
@@ -12,18 +13,18 @@
 ## Solution
 Implement an independent Unreal Engine GVAS codec in `@yumeshelf/engine` and wire `.sav` magic-byte disambiguation through `SaveDataEngine`:
 1. **GVAS v2/v3 Binary Parser, Containers & Lossless Serializer (`01`)**: Build `UnrealGvasSaveCodec` (`packages/yume-engine/src/save-codecs/unreal-gvas.ts`) supporting UE4/UE5.0-5.3 legacy `FPropertyTag` headers and UE5.4+ `FPropertyTypeName` + `EPropertyTagFlags`, scalars, enums, `ArrayProperty`, `StructProperty`, `SetProperty`, `MapProperty`, and lossless `__rawBase64` fallback for unrecognized complex properties.
-2. **`.sav` `"GVAS"` Magic Disambiguation & Schema Projection (`02`)**: Prioritize 4-byte `"GVAS"` magic inspection in `detectSaveStrategy()` before `'wolf-sav'`, register `'unreal-gvas'` in `YumeEngine`, and project flattened/nested GVAS properties through `extractSaveSchema` and `applySaveUpdates`.
-3. **Main-Process Format Adapter, `.sav` Listing Continuity & Docs (`03`)**: Add thin `src/main/save-editor/formats/unreal-gvas.ts`, forward `rawData`/`jsonData`/`options` in `RpgWolfSavFormat.match()` while keeping extension-only `.sav` listing working in `SaveDataEngine.listSaveFiles()`, verify side-by-side UE5 GVAS vs. Wolf `.sav` saves, and update `packages/yume-engine/README.md`.
+2. **`.sav` `"GVAS"` Magic Disambiguation & Modular Schema Projection (`02`)**: Prioritize `GVAS_WIRE_META` (`Symbol.for('yumeshelf.gvasWireMeta')`) in Step 1 and 4-byte `"GVAS"` magic inspection in `detectSaveStrategy()` ahead of `'wolf-sav'`, register `'unreal-gvas'` in `YumeEngine`, and project flattened/nested GVAS properties via modular `packages/yume-engine/src/save-codecs/schema/unreal-gvas.ts` (reusing `escapeGenericJsonSegment` / `parseGenericJsonPath` from `generic-json.ts` while skipping opaque `{ __rawBase64 }` blobs).
+3. **Main-Process Format Adapter, `.sav` Listing Continuity & Docs (`03`)**: Add thin `src/main/save-editor/formats/unreal-gvas.ts` extending `EngineBackedSaveFormat`, forward `rawData`/`jsonData`/`options` in `RpgWolfSavFormat.match()` while keeping extension-only `.sav` listing working in `SaveDataEngine.listSaveFiles()`, verify side-by-side UE5 GVAS vs. Wolf `.sav` saves, and update `packages/yume-engine/README.md` and `CHANGELOG.md`.
 
 ## User Stories
 1. As a player with Unreal Engine 4 or 5 games using uncompressed GVAS `.sav` files, I want YumeShelf to decode saved variables, booleans, enums, strings, and containers automatically instead of routing them to `WolfSavSaveCodec`.
 2. As a player editing a scalar value (e.g., `EndingCode` or `PlatformAssigned`) in an Unreal `.sav`, I want untouched header metadata, custom versions, and binary structs preserved byte-for-byte on save so the game loads cleanly without corruption.
 
 ## Implementation Decisions
-- **Headless Boundary**: GVAS header parsing, `FPropertyTypeName` recursion, `FPropertyTag` decoding/encoding, and `"GVAS"` magic sniffing MUST reside strictly inside `packages/yume-engine/`. `src/main/save-editor/formats/unreal-gvas.ts` remains a thin adapter delegating to `YumeEngine`.
-- **Independent Epic Isolation (Zero Coupling with Epic 12)**: Requires no `library-state` schema migration and no UI password prompts.
-- **Listing vs. Dispatch Continuity**: When `rawData` is omitted (extension-only filtering in `SaveDataEngine.listSaveFiles()` and `isSupportedSaveFile()`), `.sav` continues to match cleanly so both Wolf RPG and Unreal `.sav` files are listed; when `rawData` is provided (`loadSave` / `writeSave`), `"GVAS"` magic routes deterministically to `'unreal-gvas'`.
-- **Metadata Preservation via Hidden Envelope**: Store GVAS header, `CustomVersions`, `SaveGameClassName`, property ordering, `FPropertyTypeName` trees, and tag flags in non-enumerable symbol/WeakMap metadata (stripped from normalized DTOs and JSON exports) so `encode()` reproduces exact binaries without leaking header internals as editable save fields.
+- **Headless Boundary**: GVAS header parsing, `FPropertyTypeName` recursion, `FPropertyTag` decoding/encoding, schema projection (`schema/unreal-gvas.ts`), and `"GVAS"` magic sniffing MUST reside strictly inside `packages/yume-engine/`. `src/main/save-editor/formats/unreal-gvas.ts` extends `EngineBackedSaveFormat` as a thin adapter.
+- **Listing vs. Dispatch Continuity**: When `rawData` is omitted (extension-only filtering in `SaveDataEngine.listSaveFiles()` and `isSupportedSaveFile()`), `.sav` continues to match cleanly so both Wolf RPG and Unreal `.sav` files are listed; when `rawData` or `jsonData[GVAS_WIRE_META]` is provided (`loadSave` / `writeSave`), `"GVAS"` magic or wire metadata routes deterministically to `'unreal-gvas'`.
+- **Metadata Preservation via `GVAS_WIRE_META` Symbol**: Store GVAS header, `CustomVersions`, `SaveGameClassName`, property ordering, `FPropertyTypeName` trees, and tag flags under a non-enumerable `GVAS_WIRE_META = Symbol.for('yumeshelf.gvasWireMeta')` property (matching `FLASH_SOL_WIRE_META`, `ES3_WIRE_META`, `RGSS_WIRE_META`, and `UNITY_AES_JSON_WIRE_META`) so `encode()` reproduces exact binaries without leaking header internals into normalized DTOs or JSON exports.
+- **Modular Schema Reuse without Collisions**: Place GVAS schema extraction and delta patching in `packages/yume-engine/src/save-codecs/schema/unreal-gvas.ts`, reusing `escapeGenericJsonSegment` and `parseGenericJsonPath` from `generic-json.ts` while explicitly skipping `{ __rawBase64 }` opaque wrappers and avoiding `GENERIC_JSON_RESERVED_ROOT_KEYS` collisions on Unreal property names (e.g. `variables`, `switches`).
 
 ## Intentional Deltas
 > **Default Preserve (`BROWNFIELD`):** Existing `WolfSavSaveCodec`, `resolveUnrealSave()`, `.yumeshelf-backups` isolation, and all non-`.sav` codecs default to **PRESERVE**; only deltas explicitly listed below may change.
@@ -33,7 +34,7 @@ Implement an independent Unreal Engine GVAS codec in `@yumeshelf/engine` and wir
   - Updating the Unreal Engine `.sav` status cell in `packages/yume-engine/README.md`.
 
 ## Testing Decisions
-- Pure Node/Vitest round-trip tests in `packages/yume-engine/src/save-codecs/unreal-gvas.test.ts` validating byte-for-byte identity and value mutation across:
+- Pure Node (`node:test` + `node:assert/strict`) round-trip tests in `packages/yume-engine/tests/unreal-gvas.test.ts` validating byte-for-byte identity and value mutation across:
   - UE5.4+ `SaveGameFileVersion = 3` (`packageVersionUE5 >= 1012`) with `FPropertyTypeName` enum-backed `ByteProperty` (`GlobalPreset::NewEnumerator7`), `BoolProperty` (`TAG_FLAG_BOOL_TRUE = 0x10`), `IntProperty`, `StrProperty`, UTF-16LE `FString` (`len < 0`), empty (`0`-property) save objects, `ArrayProperty`, `StructProperty`, `MapProperty`, and opaque `__rawBase64` properties.
   - Legacy `SaveGameFileVersion <= 2` (UE4 / early UE5) headers and `FPropertyTag` layouts.
 - Regression tests proving non-GVAS Wolf RPG `.sav` files continue to route cleanly to `WolfSavSaveCodec` in both `detectSaveStrategy()` and `SaveDataEngine`.

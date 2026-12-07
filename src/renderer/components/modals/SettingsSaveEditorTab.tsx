@@ -381,7 +381,7 @@ export function SettingsSaveEditorTab({
           <SettingInfoTooltip
             text={
               strings.setting_save_editor_provider_info ||
-              'Choose the translation service used for Save Editor field labels. Azure: 2M chars/month free (card required). DeepL: 1M chars lifetime free (no card required).'
+              'Choose the translation service used for Save Editor field labels. Bergamot (Recommended): free offline local models, no API key or rate limits. Azure: 2M chars/month free (card required). DeepL: 1M chars lifetime free (no card required).'
             }
           />
         </div>
@@ -407,7 +407,7 @@ export function SettingsSaveEditorTab({
             </option>
             <option value="bergamot">
               {strings.setting_save_editor_provider_bergamot ||
-                'Offline NMT (Bergamot - Local)'}
+                'Recommended: Offline MT (Bergamot)'}
             </option>
           </select>
         </div>

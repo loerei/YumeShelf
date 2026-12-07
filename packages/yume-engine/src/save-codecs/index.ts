@@ -38,6 +38,7 @@ import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
+import { applyGenericJsonDelta } from './schema/generic-json.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -702,47 +703,6 @@ function applyRenpyDelta(
   decoded[key] = normalizeScalarValue(rawVal, 'number');
 }
 
-function applyGenericJsonDelta(
-  decoded: Record<string, unknown>,
-  tabId: string,
-  key: string,
-  rawVal: unknown
-): void {
-  if (tabId === 'switches') {
-    const val = normalizeScalarValue(rawVal, 'boolean');
-    if (isPlainObject(decoded.bool_map) && (Object.hasOwn(decoded.bool_map, key) || !isPlainObject(decoded.switches))) {
-      decoded.bool_map[key] = val;
-    } else if (isPlainObject(decoded.switches)) {
-      decoded.switches[key] = val;
-    } else {
-      decoded[key] = val;
-    }
-    return;
-  }
-
-  if (isPlainObject(decoded.int_map) && Object.hasOwn(decoded.int_map, key)) {
-    decoded.int_map[key] = normalizeScalarValue(rawVal, 'number');
-    return;
-  }
-  if (isPlainObject(decoded.float_map) && Object.hasOwn(decoded.float_map, key)) {
-    decoded.float_map[key] = normalizeScalarValue(rawVal, 'number');
-    return;
-  }
-  if (isPlainObject(decoded.string_map) && Object.hasOwn(decoded.string_map, key)) {
-    decoded.string_map[key] = normalizeScalarValue(rawVal, 'string');
-    return;
-  }
-  if (isPlainObject(decoded.variables) && (Object.hasOwn(decoded.variables, key) || !Object.hasOwn(decoded, key))) {
-    decoded.variables[key] = normalizeScalarValue(
-      rawVal,
-      inferScalarTargetType(decoded.variables[key], 'number')
-    );
-    return;
-  }
-
-  decoded[key] = normalizeScalarValue(rawVal, inferScalarTargetType(decoded[key], 'number'));
-}
-
 export async function applySaveUpdates(
   strategy: SupportedSaveStrategy | (string & {}),
   rawBuffer: Buffer,
@@ -929,8 +889,7 @@ export async function applySaveUpdates(
         break;
       }
 
-      case 'unity-es3':
-      case 'unity-aes-json': {
+      case 'unity-es3': {
         applyUnityEs3Delta(
           decoded as Record<string, unknown>,
           tabId,
@@ -952,11 +911,18 @@ export async function applySaveUpdates(
         break;
       }
 
+      case 'unity-aes-json':
       case 'pure-json':
       case 'keyed-json':
       case 'unity-binary-formatter':
       default: {
-        applyGenericJsonDelta(decoded as Record<string, unknown>, tabId, key, rawVal);
+        applyGenericJsonDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
         break;
       }
     }

@@ -390,6 +390,172 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       const keyedMap = new Map(keyedDto.fields.map((f) => [f.id, f]));
       assert.equal(keyedMap.get('variables:partyGold')?.value, 12345);
       assert.equal(keyedMap.get('variables:character')?.value, 'Sora');
+      assert.equal(pureMap.get('inventory:[0]')?.value, 'Potion');
+      assert.equal(pureMap.get('inventory:[1]')?.value, 'Elixir');
+      assert.equal(pureMap.get('stats:str')?.value, 10);
+      assert.equal(pureMap.get('stats:agi')?.value, 15);
+      assert.equal(keyedMap.get('flags:[0]')?.value, true);
+      assert.equal(keyedMap.get('flags:[1]')?.value, false);
+    });
+  });
+
+  describe('Recursive Nested-JSON Schema Extraction & Delta Updates (#20)', () => {
+    it('flattens nested objects, arrays of primitives, arrays of objects, and non-identifier roots with round-trip delta updates', async () => {
+      const payload = {
+        SaveDataVersion: 3,
+        IsSavedInTrial: false,
+        AccountData: {
+          NowMoney: 600,
+          Profile: {
+            Name: 'Miko',
+            Vip: true,
+          },
+          OptionalEmpty: null,
+        },
+        Inventory: [
+          { Id: 101, Count: 2, Tags: ['rare', 'usable'] },
+          { Id: 205, Count: 1, Tags: ['quest'] },
+        ],
+        'Player Stats.v2': {
+          HP: 120,
+          'slot[0]': 5,
+        },
+        'a.b': 10,
+        a: {
+          b: 20,
+          'c.d': 30,
+          c: {
+            d: 40,
+          },
+        },
+      };
+
+      const buf = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+      const dto = extractSaveSchema('pure-json', payload, {
+        gameKey: 'nested_game',
+        fileName: 'save.json',
+      });
+      const fieldMap = new Map(dto.fields.map((f) => [f.id, f]));
+
+      assert.equal(fieldMap.get('variables:SaveDataVersion')?.value, 3);
+      assert.equal(fieldMap.get('variables:IsSavedInTrial')?.value, false);
+      assert.equal(fieldMap.get('AccountData:NowMoney')?.value, 600);
+      assert.equal(fieldMap.get('AccountData:Profile.Name')?.value, 'Miko');
+      assert.equal(fieldMap.get('AccountData:Profile.Vip')?.value, true);
+      assert.equal(fieldMap.has('AccountData:OptionalEmpty'), false);
+      assert.equal(fieldMap.get('Inventory:[0].Id')?.value, 101);
+      assert.equal(fieldMap.get('Inventory:[0].Tags[0]')?.value, 'rare');
+      assert.equal(fieldMap.get('Inventory:[1].Count')?.value, 1);
+      assert.equal(fieldMap.get('variables:Player Stats\\.v2.HP')?.value, 120);
+      assert.equal(fieldMap.get('variables:Player Stats\\.v2.slot\\[0\\]')?.value, 5);
+      assert.equal(fieldMap.get('variables:a.b')?.value, 10);
+      assert.equal(fieldMap.get('a:b')?.value, 20);
+      assert.equal(fieldMap.get('a:c\\.d')?.value, 30);
+      assert.equal(fieldMap.get('a:c.d')?.value, 40);
+
+      const updatedBuf = await YumeEngine.applySaveUpdates('pure-json', buf, {
+        'variables:IsSavedInTrial': true,
+        'AccountData:NowMoney': 99999,
+        'AccountData:Profile.Name': 'Yume',
+        'Inventory:[0].Tags[1]': 'epic',
+        'Inventory:[1].Count': 9,
+        'variables:Player Stats\\.v2.HP': 500,
+        'variables:Player Stats\\.v2.slot\\[0\\]': 77,
+        'variables:a.b': 11,
+        'a:b': 22,
+        'a:c\\.d': 33,
+        'a:c.d': 44,
+      });
+
+      const decoded = await YumeEngine.decodeSaveFile('pure-json', updatedBuf);
+      assert.equal(decoded.SaveDataVersion, 3);
+      assert.equal(decoded.IsSavedInTrial, true);
+      assert.equal(decoded.AccountData.NowMoney, 99999);
+      assert.equal(decoded.AccountData.Profile.Name, 'Yume');
+      assert.equal(decoded.AccountData.Profile.Vip, true);
+      assert.equal(decoded.AccountData.OptionalEmpty, null);
+      assert.deepEqual(decoded.Inventory, [
+        { Id: 101, Count: 2, Tags: ['rare', 'epic'] },
+        { Id: 205, Count: 9, Tags: ['quest'] },
+      ]);
+      assert.deepEqual(decoded['Player Stats.v2'], { HP: 500, 'slot[0]': 77 });
+      assert.equal(decoded['a.b'], 11);
+      assert.deepEqual(decoded.a, { b: 22, 'c.d': 33, c: { d: 44 } });
+    });
+
+    it('round-trips nested updates for keyed-json and preserves unmodified siblings', async () => {
+      const keyed = createKeyedJsonSaveFixture({
+        nestedStats: { atk: 12, def: 8 },
+      });
+      const dto = extractSaveSchema('keyed-json', keyed.rawData);
+      const map = new Map(dto.fields.map((f) => [f.id, f]));
+      assert.equal(map.get('nestedStats:atk')?.value, 12);
+      assert.equal(map.get('flags:[2]')?.value, true);
+
+      const updated = await YumeEngine.applySaveUpdates(
+        'keyed-json',
+        keyed.buffer,
+        {
+          'nestedStats:atk': 99,
+          'flags:[1]': true,
+        },
+        { key: keyed.gameKey }
+      );
+      const decoded = await YumeEngine.decodeSaveFile('keyed-json', updated, {
+        options: { key: keyed.gameKey },
+      });
+      assert.equal(decoded.nestedStats.atk, 99);
+      assert.equal(decoded.nestedStats.def, 8);
+      assert.deepEqual(decoded.flags, [true, true, true]);
+      assert.equal(decoded.partyGold, 12345);
+    });
+
+    it('enforces cycle, max depth, out-of-bounds, missing key, and prototype pollution guards', async () => {
+      const cyclic: Record<string, unknown> = { a: {} };
+      (cyclic.a as Record<string, unknown>).self = cyclic.a;
+      assert.throws(
+        () => extractSaveSchema('pure-json', cyclic),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      let deep: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 70; i += 1) {
+        deep = { child: deep };
+      }
+      assert.throws(
+        () => extractSaveSchema('pure-json', deep),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      const warnings: string[] = [];
+      const logger: EngineLogger = {
+        warn: (msg) => warnings.push(msg),
+      };
+      const baseBuf = Buffer.from(
+        JSON.stringify({
+          AccountData: { NowMoney: 100 },
+          Items: [10, 20],
+        }),
+        'utf8'
+      );
+      const outBuf = await YumeEngine.applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        {
+          'AccountData:MissingKey': 999,
+          'Items:[99]': 500,
+          'AccountData:__proto__.polluted': true,
+          'AccountData:constructor.prototype.polluted': true,
+          'AccountData:NowMoney': 250,
+        },
+        { logger }
+      );
+      const decoded = await YumeEngine.decodeSaveFile('pure-json', outBuf);
+      assert.equal(decoded.AccountData.NowMoney, 250);
+      assert.equal(Object.hasOwn(decoded.AccountData, 'MissingKey'), false);
+      assert.deepEqual(decoded.Items, [10, 20]);
+      assert.equal(({} as Record<string, unknown>).polluted, undefined);
+      assert.ok(warnings.length >= 2);
     });
   });
 

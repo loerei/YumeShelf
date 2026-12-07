@@ -62,7 +62,9 @@
     "asar": true,
     "asarUnpack": [
       "**/node_modules/extract-file-icon/**/*",
-      "dist/main/save-editor/bin/**/*"
+      "**/node_modules/@browsermt/bergamot-translator/**/*",
+      "dist/main/save-editor/bin/**/*",
+      "dist/main/save-editor/bergamot/bergamot-worker.js"
     ],
     "publish": [
       {
@@ -174,6 +176,7 @@
     "web-tree-sitter": "^0.20.8"
   },
   "dependencies": {
+    "@browsermt/bergamot-translator": "^0.4.9",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

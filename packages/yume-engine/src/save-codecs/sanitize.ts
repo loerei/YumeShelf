@@ -18,9 +18,40 @@ export function createSafeDict<T = any>(): Record<string, T> {
   return Object.create(null);
 }
 
+type SanitizeFrame =
+  | { kind: 'array'; source: unknown[]; target: unknown[]; index: number }
+  | { kind: 'set'; iterator: IterableIterator<unknown>; target: Set<unknown> }
+  | { kind: 'object'; source: Record<string, unknown>; target: Record<string, unknown>; keys: string[]; index: number };
+
+function createSanitizeFrame(source: object, visited: Map<object, unknown>): { target: unknown; frame: SanitizeFrame } {
+  if (Array.isArray(source)) {
+    const target = new Array<unknown>(source.length);
+    visited.set(source, target);
+    return { target, frame: { kind: 'array', source, target, index: 0 } };
+  }
+  if (source instanceof Set) {
+    const target = new Set<unknown>();
+    visited.set(source, target);
+    return { target, frame: { kind: 'set', iterator: source.values(), target } };
+  }
+  const target: Record<string, unknown> = {};
+  visited.set(source, target);
+  return {
+    target,
+    frame: {
+      kind: 'object',
+      source: source as Record<string, unknown>,
+      target,
+      keys: Object.keys(source),
+      index: 0,
+    },
+  };
+}
+
 /**
- * Iteratively sanitizes any object or array by removing dangerous prototype keys
- * (__proto__, constructor, prototype) and returning clean data structures
+ * Iteratively sanitizes any object or array in left-to-right depth-first order,
+ * removing dangerous prototype keys (__proto__, constructor, prototype),
+ * preserving sparse array holes, and reusing targets for cyclic/shared references
  * without risking call-stack overflow on deeply nested payloads.
  */
 export function sanitizeDeep<T = any>(val: T): T {
@@ -28,63 +59,63 @@ export function sanitizeDeep<T = any>(val: T): T {
     return val;
   }
 
-  const createContainer = (node: object): unknown => {
-    if (Array.isArray(node)) return new Array(node.length);
-    if (node instanceof Set) return new Set();
-    return {};
+  const visited = new Map<object, unknown>();
+  const initial = createSanitizeFrame(val as object, visited);
+  const stack: SanitizeFrame[] = [initial.frame];
+
+  const resolveChild = (child: unknown): unknown => {
+    if (child === null || child === undefined || typeof child !== 'object') {
+      return child;
+    }
+    const existing = visited.get(child);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const next = createSanitizeFrame(child, visited);
+    stack.push(next.frame);
+    return next.target;
   };
 
-  const root = createContainer(val as object);
-  const stack: Array<{ source: object; target: unknown }> = [{ source: val as object, target: root }];
-
   while (stack.length > 0) {
-    const { source, target } = stack.pop()!;
+    const frame = stack[stack.length - 1];
 
-    if (Array.isArray(source)) {
-      const targetArr = target as unknown[];
-      for (let i = 0; i < source.length; i += 1) {
-        const item = source[i];
-        if (item !== null && item !== undefined && typeof item === 'object') {
-          const childTarget = createContainer(item);
-          targetArr[i] = childTarget;
-          stack.push({ source: item, target: childTarget });
-        } else {
-          targetArr[i] = item;
-        }
-      }
-      continue;
-    }
-
-    if (source instanceof Set) {
-      const targetSet = target as Set<unknown>;
-      for (const item of source) {
-        if (item !== null && item !== undefined && typeof item === 'object') {
-          const childTarget = createContainer(item);
-          targetSet.add(childTarget);
-          stack.push({ source: item, target: childTarget });
-        } else {
-          targetSet.add(item);
-        }
-      }
-      continue;
-    }
-
-    const targetObj = target as Record<string, unknown>;
-    for (const [key, propVal] of Object.entries(source)) {
-      if (isDangerousKey(key)) {
+    if (frame.kind === 'array') {
+      if (frame.index >= frame.source.length) {
+        stack.pop();
         continue;
       }
-      if (propVal !== null && propVal !== undefined && typeof propVal === 'object') {
-        const childTarget = createContainer(propVal);
-        targetObj[key] = childTarget;
-        stack.push({ source: propVal, target: childTarget });
-      } else {
-        targetObj[key] = propVal;
+      const idx = frame.index;
+      frame.index += 1;
+      if (!(idx in frame.source)) {
+        continue;
       }
+      frame.target[idx] = resolveChild(frame.source[idx]);
+      continue;
     }
+
+    if (frame.kind === 'set') {
+      const nextItem = frame.iterator.next();
+      if (nextItem.done) {
+        stack.pop();
+        continue;
+      }
+      frame.target.add(resolveChild(nextItem.value));
+      continue;
+    }
+
+    if (frame.index >= frame.keys.length) {
+      stack.pop();
+      continue;
+    }
+    const key = frame.keys[frame.index];
+    frame.index += 1;
+    if (isDangerousKey(key)) {
+      continue;
+    }
+    frame.target[key] = resolveChild(frame.source[key]);
   }
 
-  return root as T;
+  return initial.target as T;
 }
 
 /**

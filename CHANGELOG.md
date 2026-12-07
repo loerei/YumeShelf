@@ -6,10 +6,11 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.9.0] - working
+## [2.9.0] - 2026-12-07 — released
 
 ### What Changed
 - Added Russian (`ru`) and Portuguese (`pt`) offline translation model pairs to Bergamot, and improved automatic source language detection for Spanish, Portuguese, German, and French save labels.
+- Better save folder detection for Unity games.
 
 ### For the Nerds
 - [bergamot] Added verified Mozilla Firefox Translations pairs `ru-en`, `en-ru`, `pt-en`, and `en-pt` (with pinned GCS URLs, byte sizes, and SHA-256 digests) to `BERGAMOT_MODEL_MANIFEST`, added `ru`/`pt` search aliases in `BergamotLanguageCombobox.tsx`, and upgraded `detectBergamotSourceLang` with NFC normalization, strict Vietnamese-exclusive diacritic detection (avoiding `â`/`ê`/`ô` collisions with French/Portuguese), and lightweight Latin-script scoring for `es`/`pt`/`de`/`fr` with installed-pair tie-breaking.

@@ -167,8 +167,8 @@
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "nodemon": "^3.1.14",
-    "tsup": "^8.5.1",
-    "typescript": "^6.0.3",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2",
     "web-tree-sitter": "^0.20.8"

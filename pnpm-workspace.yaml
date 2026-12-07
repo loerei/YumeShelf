@@ -13,3 +13,5 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   extract-file-icon: true
+
+sideEffectsCache: false

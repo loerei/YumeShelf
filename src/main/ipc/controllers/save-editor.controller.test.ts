@@ -1,6 +1,14 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as path from 'path';
+
+vi.mock('electron', () => ({
+    app: undefined,
+    BrowserWindow: undefined,
+    dialog: undefined,
+    shell: undefined,
+}));
+
 import { SaveCodecError, YumeEngine } from '@yumeshelf/engine';
 import { TranslationError } from '@yumeshelf/translator';
 import { parseTranslationIpcError } from '../../../shared/translation-error-wire';

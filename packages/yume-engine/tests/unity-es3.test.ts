@@ -695,12 +695,19 @@ describe('UnityEs3SaveCodec & Schema', () => {
           engine: 'unity',
           byteLength: base64Ciphertext.length,
         }),
-        false
+        true
       );
 
       const plainTextAligned = Buffer.from('This is a 48-byte plain text file, not AES-CBC!!', 'utf8');
       assert.equal(plainTextAligned.length, 48);
       assert.equal(UnityEs3SaveCodec.sniff(plainTextAligned, { engine: 'unity' }), false);
+      assert.equal(
+        isCandidateSaveFile('Save01.dat', plainTextAligned, {
+          engine: 'unity',
+          byteLength: plainTextAligned.length,
+        }),
+        false
+      );
 
       const whitespaceAligned = Buffer.from(' '.repeat(32), 'utf8');
       assert.equal(UnityEs3SaveCodec.sniff(whitespaceAligned, { engine: 'unity' }), false);

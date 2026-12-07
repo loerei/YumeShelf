@@ -79,6 +79,28 @@ export async function readBoundedUnityFile(
   }
 }
 
+function isWin32StylePath(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+function platformDirName(p: string): string {
+  if (isWin32StylePath(p)) return path.win32.dirname(p);
+  if (p.startsWith('/')) return path.posix.dirname(p);
+  return dirName(p);
+}
+
+function platformBaseName(p: string): string {
+  if (isWin32StylePath(p)) return path.win32.basename(p);
+  if (p.startsWith('/')) return path.posix.basename(p);
+  return baseName(p);
+}
+
+function platformJoin(base: string, ...segments: string[]): string {
+  if (isWin32StylePath(base)) return path.win32.join(base, ...segments);
+  if (base.startsWith('/')) return path.posix.join(base, ...segments);
+  return joinPaths(base, ...segments);
+}
+
 export function resolveUnityDataDirs(exePath: string): string[] {
   const dirs: string[] = [];
   const seen = new Set<string>();
@@ -91,18 +113,18 @@ export function resolveUnityDataDirs(exePath: string): string[] {
 
   const bundleRoot =
     resolveBundleRoot(exePath) ||
-    (baseName(exePath).toLowerCase().endsWith('.app') ? exePath : null);
+    (platformBaseName(exePath).toLowerCase().endsWith('.app') ? exePath : null);
   if (bundleRoot) {
-    addDir(joinPaths(bundleRoot, 'Contents', 'Resources', 'Data'));
+    addDir(platformJoin(bundleRoot, 'Contents', 'Resources', 'Data'));
   }
 
-  const exeDir = dirName(exePath);
-  const exeFile = baseName(exePath);
+  const exeDir = platformDirName(exePath);
+  const exeFile = platformBaseName(exePath);
   const stem = exeFile.replace(/\.(exe|x86_64|x86|appimage|sh|bin|app)$/i, '');
   if (stem) {
-    addDir(joinPaths(exeDir, `${stem}_Data`));
+    addDir(platformJoin(exeDir, `${stem}_Data`));
   }
-  addDir(joinPaths(exeDir, 'Data'));
+  addDir(platformJoin(exeDir, 'Data'));
 
   return dirs;
 }

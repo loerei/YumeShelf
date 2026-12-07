@@ -168,6 +168,27 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
     assert.equal(UnityAesJsonSaveCodec.sniff(raw, { engine: 'unity' }), true);
     assert.equal(UnityAesJsonSaveCodec.sniff(raw, { engine: 'rpg-maker' }), false);
     assert.equal(UnityAesJsonSaveCodec.sniff(b64, { engine: 'rpg-maker' }), false);
+    assert.equal(UnityAesJsonSaveCodec.sniff(b64), false);
+
+    // Full-data replacement write (no rawBuffer, no wireMeta symbol, only cached unityAesKey)
+    assert.equal(
+      detectSaveStrategy('Nekomimi_Data.json', undefined, { gold: 999 }, {
+        engine: 'unity',
+        unityAesKey: {
+          keyHex: key.toString('hex'),
+          algorithm: 'aes-128-cbc',
+          ivMode: 'prepended-iv',
+          encoding: 'base64',
+        },
+      }),
+      'unity-aes-json'
+    );
+
+    // 16-byte-aligned plain text with multibyte UTF-8 split across byte 4096 must not sniff as ciphertext
+    const prefixAscii = 'a'.repeat(4095);
+    const splitUtf8 = Buffer.from(`${prefixAscii}あ${'b'.repeat(14)}`, 'utf8');
+    assert.equal(splitUtf8.length % 16, 0);
+    assert.equal(UnityAesJsonSaveCodec.sniff(splitUtf8, { engine: 'unity' }), false);
 
     const plainJson = Buffer.from('{\r\n  "SaveDataVersion": 3\r\n}', 'utf8');
     assert.equal(UnityAesJsonSaveCodec.sniff(plainJson, { engine: 'unity' }), false);

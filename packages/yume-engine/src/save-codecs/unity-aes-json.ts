@@ -44,8 +44,28 @@ function createAbortError(message = 'Operation aborted'): Error {
   return err;
 }
 
+function sliceUtf8Safe(buf: Buffer, maxLen: number): Buffer {
+  if (buf.length <= maxLen) return buf;
+  let end = maxLen;
+  // Walk back past any trailing UTF-8 continuation bytes (10xxxxxx)
+  while (end > 0 && (buf[end - 1] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  if (end > 0) {
+    const lead = buf[end - 1];
+    let seqLen = 1;
+    if ((lead & 0xe0) === 0xc0) seqLen = 2;
+    else if ((lead & 0xf0) === 0xe0) seqLen = 3;
+    else if ((lead & 0xf8) === 0xf0) seqLen = 4;
+    if (end - 1 + seqLen > maxLen) {
+      end -= 1;
+    }
+  }
+  return buf.subarray(0, end);
+}
+
 function isPlainTextBuffer(buf: Buffer): boolean {
-  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+  const sample = sliceUtf8Safe(buf, 4096);
   let text: string;
   try {
     text = FATAL_UTF8_DECODER.decode(sample);
@@ -104,7 +124,8 @@ function unwrapWirePayload(
   }
 
   const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
-  if (engine && engine !== 'unity') {
+  const hasExplicitUnityScope = engine === 'unity' || Boolean(options?.unityAesKey);
+  if (!hasExplicitUnityScope) {
     return null;
   }
 
@@ -117,8 +138,7 @@ function unwrapWirePayload(
     return { encoding: 'base64', ciphertext: b64Decoded };
   }
 
-  // Raw binary ciphertext is only sniffed when explicitly scoped to Unity
-  if (engine === 'unity' && rawBuffer.length % 16 === 0 && !isPlainTextBuffer(rawBuffer)) {
+  if (rawBuffer.length % 16 === 0 && !isPlainTextBuffer(rawBuffer)) {
     return { encoding: 'raw', ciphertext: rawBuffer };
   }
 
@@ -200,7 +220,7 @@ function tryFullDecryptAndParse(
   key: Buffer,
   algorithm: UnityAesAlgorithm,
   ivMode: UnityAesIvMode
-): { parsed: Record<string, unknown> | unknown[]; plainText: string } | null {
+): { parsed: Record<string, unknown>; plainText: string } | null {
   try {
     let iv: Buffer | null = null;
     let payload: Buffer = ciphertext;
@@ -216,10 +236,10 @@ function tryFullDecryptAndParse(
       plainText = plainText.slice(1);
     }
     const parsed = safeJsonParse(plainText);
-    if (typeof parsed !== 'object' || parsed === null) {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       return null;
     }
-    return { parsed: parsed as Record<string, unknown> | unknown[], plainText };
+    return { parsed: parsed as Record<string, unknown>, plainText };
   } catch {
     return null;
   }
@@ -265,18 +285,18 @@ function* generateCandidateKeys(literals: readonly string[]): Generator<Buffer> 
       const out = tryEmit(b64);
       if (out) yield out;
     }
-    if ((s.length === 32 || s.length === 64) && HEX_KEY_RE.test(s)) {
+    if ((s.length === 32 || s.length === 48 || s.length === 64) && HEX_KEY_RE.test(s)) {
       const out = tryEmit(Buffer.from(s, 'hex'));
       if (out) yield out;
     }
     const u8 = Buffer.from(s, 'utf8');
-    if (u8.length >= 4 && u8.length < 16) {
+    if (u8.length >= 1 && u8.length < 16) {
       const pad16 = Buffer.alloc(16);
       u8.copy(pad16);
       const out = tryEmit(pad16);
       if (out) yield out;
     }
-    if (s.length === 8 || s.length === 16) {
+    if (s.length === 8 || s.length === 12 || s.length === 16) {
       const out = tryEmit(Buffer.from(s, 'utf16le'));
       if (out) yield out;
     }
@@ -306,12 +326,12 @@ function attachWireMeta<T extends object>(target: T, wireMeta: UnityAesJsonWireM
 }
 
 function finalizeDecoded(
-  parsed: Record<string, unknown> | unknown[],
+  parsed: Record<string, unknown>,
   plainText: string,
   descriptor: UnityAesKeyDescriptor,
   options?: SaveCodecOptions
-): Record<string, unknown> | unknown[] {
-  const sanitized = sanitizeDeep(parsed) as Record<string, unknown> | unknown[];
+): Record<string, unknown> {
+  const sanitized = sanitizeDeep(parsed) as Record<string, unknown>;
   const fmt = detectJsonFormatting(plainText);
   const wireMeta: UnityAesJsonWireMeta = {
     ...descriptor,
@@ -330,8 +350,11 @@ export class UnityAesJsonSaveCodec {
   static async decode(
     rawBuffer: Buffer,
     context?: SaveCodecContext
-  ): Promise<Record<string, unknown> | unknown[]> {
+  ): Promise<Record<string, unknown>> {
     const options = context?.options;
+    if (options?.signal?.aborted || options?.shouldCancel?.()) {
+      throw createAbortError();
+    }
     const wire = unwrapWirePayload(rawBuffer, options);
     if (!wire) {
       throw new SaveCodecError(
@@ -399,6 +422,7 @@ export class UnityAesJsonSaveCodec {
     for (const keyBuf of generateCandidateKeys(literals)) {
       checked += 1;
       if ((checked & (CANCEL_CHECK_INTERVAL - 1)) === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
         if (options?.signal?.aborted || options?.shouldCancel?.()) {
           throw createAbortError();
         }

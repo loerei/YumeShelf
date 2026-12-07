@@ -166,7 +166,7 @@ export function detectSaveStrategy(
   if (Boolean(jsonData?.[ES3_WIRE_META])) {
     return 'unity-es3';
   }
-  if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META])) {
+  if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META]) || Boolean(options?.unityAesKey)) {
     return 'unity-aes-json';
   }
   if (Boolean(jsonData?.[RGSS_WIRE_META])) {
@@ -309,9 +309,25 @@ export function isCandidateSaveFile(
     return true;
   }
 
-  // Plain text / JSON ES3 ({...})
+  // Plain text / JSON ES3 ({...}) or Base64 Unity AES-JSON ciphertext
   if (isPlainTextWithoutControlChars(headerBytes)) {
-    return startsWithJsonObjectBrace(headerBytes);
+    if (startsWithJsonObjectBrace(headerBytes)) {
+      return true;
+    }
+    if (UnityAesJsonSaveCodec.sniff(headerBytes, { engine: 'unity' })) {
+      return true;
+    }
+    const totalBytes =
+      typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
+        ? options.byteLength
+        : headerBytes.length;
+    if (totalBytes >= 44) {
+      const sampleText = headerBytes.toString('ascii').replace(/[\r\n\t ]+/g, '');
+      if (sampleText.length >= 44 && /^[A-Za-z0-9+/]+=*$/.test(sampleText)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Encrypted AES-128-CBC candidate blocks (16-byte IV + >= 16-byte ciphertext)

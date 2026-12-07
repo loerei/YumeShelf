@@ -272,7 +272,9 @@ export class SaveDataEngine {
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
-      const { resolveEs3Candidates, onEs3CandidateMatched, signal, ...codecOptions } = options ?? {};
+      const { resolveEs3Candidates, onEs3CandidateMatched, ...restOptions } = options ?? {};
+      const signal = restOptions.signal;
+      const codecOptions = restOptions;
       const fsImpl = this.resolveFsPromises(codecOptions.fsPromises);
       const stat = await fsImpl.stat(savePath);
       if (!stat.isFile()) {
@@ -457,7 +459,9 @@ export class SaveDataEngine {
 
     return this.queueWrite(savePath, async () => {
       let outputBuffer!: Buffer;
-      const { resolveEs3Candidates, onEs3CandidateMatched, signal, ...codecInputOptions } = options ?? {};
+      const { resolveEs3Candidates, onEs3CandidateMatched, ...restWriteOptions } = options ?? {};
+      const signal = restWriteOptions.signal;
+      const codecInputOptions = restWriteOptions;
       const fsImpl = this.resolveFsPromises(codecInputOptions.fsPromises);
 
       const isSurgicalUpdates =

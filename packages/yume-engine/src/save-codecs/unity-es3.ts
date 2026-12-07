@@ -789,8 +789,8 @@ export class UnityEs3SaveCodec {
       typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
 
     const prefixText = decodeBoundedSniffPrefix(rawBuffer);
-    if (isPlainJsonPrefixText(prefixText)) {
-      return hasEs3PlainJsonMarkers(prefixText);
+    if (prefixText !== null) {
+      return isPlainJsonPrefixText(prefixText) && hasEs3PlainJsonMarkers(prefixText);
     }
 
     if (isNonEs3BinaryMagic(rawBuffer)) {

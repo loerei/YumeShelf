@@ -1637,4 +1637,121 @@ describe('SaveDataEngine', () => {
       expect(reloaded.data.NowMoney).toBe(12345);
     });
   });
+
+  describe('Unreal GVAS (.sav) & Wolf RPG (.sav) coexistence', () => {
+    function buildSyntheticUe5Gvas(endingCode: number): Buffer {
+      const fstr = (s: string) => {
+        const body = Buffer.from(s + '\0', 'utf8');
+        const len = Buffer.alloc(4);
+        len.writeInt32LE(body.length, 0);
+        return Buffer.concat([len, body]);
+      };
+      const i32 = (v: number) => {
+        const b = Buffer.alloc(4);
+        b.writeInt32LE(v, 0);
+        return b;
+      };
+      const u16 = (v: number) => {
+        const b = Buffer.alloc(2);
+        b.writeUInt16LE(v, 0);
+        return b;
+      };
+      const u32 = (v: number) => {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(v, 0);
+        return b;
+      };
+      const typeNode = (name: string) => Buffer.concat([fstr(name), i32(0)]);
+      return Buffer.concat([
+        Buffer.from('GVAS', 'ascii'),
+        i32(3),
+        i32(522),
+        i32(1012),
+        u16(5),
+        u16(4),
+        u16(0),
+        u32(33043543),
+        fstr('++UE5+Release-5.4'),
+        i32(3),
+        i32(0),
+        fstr('/Game/BP_SaveGame.BP_SaveGame_C'),
+        Buffer.from([0x00]),
+        fstr('EndingCode'),
+        typeNode('IntProperty'),
+        i32(4),
+        Buffer.from([0x00]),
+        i32(endingCode),
+        fstr('None'),
+      ]);
+    }
+
+    it('lists, loads, and surgically updates a UE5 GVAS .sav while preserving header and backup, and keeps Wolf .sav routing intact', async () => {
+      const gvasSaveDir = path.resolve('/unreal/Saved/SaveGames');
+      const gvasFile = path.join(gvasSaveDir, 'Slot1.sav');
+      const gvasOriginal = buildSyntheticUe5Gvas(7);
+
+      const wolfSaveDir = path.resolve('/wolf/Save');
+      const wolfFile = path.join(wolfSaveDir, 'SaveData1.sav');
+      // Minimal 20-byte header + 16-byte payload (non-GVAS)
+      const wolfOriginal = Buffer.alloc(64, 0x00);
+
+      const vfs = createVirtualFs({
+        [gvasFile]: gvasOriginal,
+        [wolfFile]: wolfOriginal,
+      });
+
+      const gvasEngine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/unreal'),
+            saveDir: gvasSaveDir,
+            dataDir: path.resolve('/unreal/data'),
+            langDataDir: null,
+            engine: 'Unreal Engine',
+          }),
+        })
+      );
+
+      expect(await gvasEngine.listSaveFiles('ue5')).toEqual(['Slot1.sav']);
+
+      const loadedGvas = await gvasEngine.loadSave('ue5', 'Slot1.sav');
+      expect(loadedGvas.strategy).toBe('unreal-gvas');
+      expect(loadedGvas.data.EndingCode).toBe(7);
+
+      const writeRes = await gvasEngine.writeSave(
+        'ue5',
+        'Slot1.sav',
+        { 'variables:EndingCode': 42 },
+        { isUpdates: true, createBackup: true }
+      );
+      expect(writeRes).toEqual({ ok: true });
+
+      const backupPath = path.join(gvasSaveDir, '.yumeshelf-backups', 'Slot1.sav.bak');
+      expect(vfs.entries.get(backupPath)?.content).toEqual(gvasOriginal);
+
+      const rewrittenRaw = vfs.entries.get(gvasFile)?.content;
+      expect(rewrittenRaw?.subarray(0, 4).toString('ascii')).toBe('GVAS');
+
+      const reloadedGvas = await gvasEngine.loadSave('ue5', 'Slot1.sav');
+      expect(reloadedGvas.strategy).toBe('unreal-gvas');
+      expect(reloadedGvas.data.EndingCode).toBe(42);
+
+      // Separate Wolf RPG .sav fixture still routes to wolf-sav
+      const wolfEngine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/wolf'),
+            saveDir: wolfSaveDir,
+            dataDir: path.resolve('/wolf/Data'),
+            langDataDir: null,
+            engine: 'Wolf RPG',
+          }),
+        })
+      );
+
+      expect(await wolfEngine.listSaveFiles('wolf')).toEqual(['SaveData1.sav']);
+      const loadedWolf = await wolfEngine.loadSave('wolf', 'SaveData1.sav');
+      expect(loadedWolf.strategy).toBe('wolf-sav');
+    });
+  });
 });

@@ -215,6 +215,7 @@
 /* Standardized Common Dimensions for all Settings Controls */
 .setting-field-group select,
 .setting-control-zone select,
+.setting-control-zone .marquee-select,
 .setting-control-zone .max-depth-stepper,
 .wide-setting-btn {
     width: 196px;
@@ -1045,6 +1046,156 @@
 .settings-save-editor-input-row [aria-disabled="true"] {
     opacity: 0.6;
     pointer-events: none;
+}
+
+.marquee-select {
+    position: relative;
+}
+
+.marquee-select-trigger {
+    width: 100%;
+    height: 42px;
+    padding: 0 34px 0 12px;
+    display: flex;
+    align-items: center;
+    background-color: var(--field-bg);
+    background-image:
+        linear-gradient(45deg, transparent 50%, currentColor 50%),
+        linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position:
+        calc(100% - 18px) calc(50% - 2px),
+        calc(100% - 12px) calc(50% - 2px);
+    background-size: 6px 6px, 6px 6px;
+    background-repeat: no-repeat;
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 0.9rem;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: border-color 0.2s, background-color 0.2s, box-shadow 0.2s;
+}
+
+.marquee-select-trigger:hover {
+    border-color: var(--text-sub);
+    background-color: var(--hover-bg);
+}
+
+.marquee-select-trigger:focus,
+.marquee-select-trigger:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.marquee-select-trigger:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.marquee-select-viewport {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.marquee-select-track {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.marquee-select-duplicate {
+    display: none;
+}
+
+.marquee-select-trigger.is-overflowing:hover .marquee-select-track {
+    display: inline-flex;
+    align-items: center;
+    overflow: visible;
+    text-overflow: clip;
+    will-change: transform;
+    animation: marquee-select-scroll var(--marquee-duration, 4s) linear infinite;
+}
+
+.marquee-select-trigger.is-overflowing:hover .marquee-select-text {
+    padding-right: 28px;
+}
+
+.marquee-select-trigger.is-overflowing:hover .marquee-select-duplicate {
+    display: inline;
+}
+
+@keyframes marquee-select-scroll {
+    0% {
+        transform: translateX(0);
+    }
+    100% {
+        transform: translateX(-50%);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .marquee-select-trigger.is-overflowing:hover .marquee-select-track {
+        animation: none;
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .marquee-select-trigger.is-overflowing:hover .marquee-select-duplicate {
+        display: none;
+    }
+}
+
+.marquee-select-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 40;
+    min-width: 100%;
+    width: max-content;
+    max-width: min(24rem, 75vw);
+    max-height: 16rem;
+    overflow-y: auto;
+    padding: 4px;
+    background: var(--menu-bg, var(--field-bg));
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+}
+
+.marquee-select-option {
+    width: 100%;
+    padding: 0.45rem 0.65rem;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.85rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.marquee-select-option:hover,
+.marquee-select-option.is-active {
+    background: var(--hover-bg);
+}
+
+.marquee-select-option.is-selected {
+    color: var(--accent);
+    font-weight: 600;
 }
 
 .bergamot-lang-filter {

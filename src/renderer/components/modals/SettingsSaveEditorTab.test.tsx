@@ -16,6 +16,15 @@ import { SettingsSaveEditorTab, type SettingsSaveEditorTabProps } from './Settin
 
 const DEFAULT_STRINGS = enLocale.strings as unknown as LocaleStrings;
 
+function selectTranslationProvider(value: 'google-gtx' | 'azure' | 'deepl' | 'openai' | 'bergamot') {
+  const trigger = screen.getByRole('combobox', { name: 'Translation Provider' });
+  fireEvent.click(trigger);
+  const listbox = screen.getByRole('listbox', { name: 'Translation Provider' });
+  const option = listbox.querySelector(`[role="option"][data-value="${value}"]`) as HTMLElement;
+  expect(option).not.toBeNull();
+  fireEvent.click(option);
+}
+
 function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAPI {
   const base = {
     onTranslateProgress: vi.fn(() => () => {}),
@@ -116,26 +125,26 @@ describe('SettingsSaveEditorTab', () => {
 
   it('switches providers and reveals only fields for the selected provider', () => {
     renderTab();
-    const providerSelect = screen.getByLabelText('Translation Provider') as HTMLSelectElement;
-    expect(providerSelect.value).toBe('google-gtx');
+    const providerSelect = screen.getByRole('combobox', { name: 'Translation Provider' });
+    expect(providerSelect.getAttribute('data-value')).toBe('google-gtx');
     expect(document.getElementById('save-editor-azure-key')).toBeNull();
     expect(document.getElementById('save-editor-deepl-key')).toBeNull();
     expect(document.getElementById('save-editor-openai-base-url')).toBeNull();
 
-    fireEvent.change(providerSelect, { target: { value: 'azure' } });
+    selectTranslationProvider('azure');
     expect(document.getElementById('save-editor-azure-key')).not.toBeNull();
     expect(document.getElementById('save-editor-azure-region')).not.toBeNull();
     expect(document.getElementById('save-editor-azure-endpoint')).not.toBeNull();
     expect(document.getElementById('save-editor-deepl-key')).toBeNull();
     expect(screen.getByText(/2M characters\/month/i)).toBeTruthy();
 
-    fireEvent.change(providerSelect, { target: { value: 'deepl' } });
+    selectTranslationProvider('deepl');
     expect(document.getElementById('save-editor-deepl-key')).not.toBeNull();
     expect(document.getElementById('save-editor-deepl-tier')).not.toBeNull();
     expect(document.getElementById('save-editor-azure-key')).toBeNull();
     expect(screen.getByText(/1M characters lifetime/i)).toBeTruthy();
 
-    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+    selectTranslationProvider('openai');
     expect(document.getElementById('save-editor-openai-base-url')).not.toBeNull();
     expect(document.getElementById('save-editor-openai-model')).not.toBeNull();
     expect(document.getElementById('save-editor-openai-key')).not.toBeNull();
@@ -159,9 +168,7 @@ describe('SettingsSaveEditorTab', () => {
     expect(screen.getByRole('button', { name: 'Clear Key' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toMatch(/OS secure storage is unavailable/i);
 
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'google-gtx' },
-    });
+    selectTranslationProvider('google-gtx');
     expect(screen.queryByText(/OS secure storage is unavailable/i)).toBeNull();
   });
 
@@ -175,9 +182,7 @@ describe('SettingsSaveEditorTab', () => {
     );
 
     renderTab({ onTestTranslationProvider });
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'azure' },
-    });
+    selectTranslationProvider('azure');
 
     const testBtn = screen.getByRole('button', { name: 'Test Connection' });
     testBtn.focus();
@@ -188,9 +193,7 @@ describe('SettingsSaveEditorTab', () => {
     expect(document.activeElement).toBe(testBtn);
 
     // Switch provider before slow probe resolves
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'deepl' },
-    });
+    selectTranslationProvider('deepl');
 
     await act(async () => {
       resolveSlowProbe({ ok: true, latencyMs: 999 });
@@ -221,9 +224,7 @@ describe('SettingsSaveEditorTab', () => {
     const onSaveTranslationConfig = vi.fn().mockRejectedValueOnce(new Error('Invalid region'));
     const { onShowToast } = renderTab({ onSaveTranslationConfig });
 
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'azure' },
-    });
+    selectTranslationProvider('azure');
     const keyInput = document.getElementById('save-editor-azure-key') as HTMLInputElement;
     const regionInput = document.getElementById('save-editor-azure-region') as HTMLInputElement;
 
@@ -263,9 +264,7 @@ describe('SettingsSaveEditorTab', () => {
     );
 
     renderTab({ onSaveTranslationConfig });
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'azure' },
-    });
+    selectTranslationProvider('azure');
 
     const regionInput = document.getElementById('save-editor-azure-region') as HTMLInputElement;
     fireEvent.compositionStart(regionInput);
@@ -387,9 +386,7 @@ describe('SettingsSaveEditorTab', () => {
     const onTestTranslationProvider = vi.fn().mockResolvedValue({ ok: true, latencyMs: 55 });
     const { rerender } = renderTab({ onTestTranslationProvider });
 
-    fireEvent.change(screen.getByLabelText('Translation Provider'), {
-      target: { value: 'openai' },
-    });
+    selectTranslationProvider('openai');
     const keyInput = document.getElementById('save-editor-openai-key') as HTMLInputElement;
     fireEvent.change(keyInput, { target: { value: 'sk-draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
@@ -496,25 +493,24 @@ describe('SettingsSaveEditorTab', () => {
       translationConfigStatus: initialStatus,
     });
 
-    const providerSelect = screen.getByLabelText('Translation Provider') as HTMLSelectElement;
     const openaiKeyInput = document.getElementById('save-editor-openai-key') as HTMLInputElement;
     fireEvent.change(openaiKeyInput, { target: { value: 'sk-openai-draft' } });
     expect(openaiKeyInput.value).toBe('sk-openai-draft');
 
     // Switch to Azure: must not leak OpenAI draft
-    fireEvent.change(providerSelect, { target: { value: 'azure' } });
+    selectTranslationProvider('azure');
     const azureKeyInput = document.getElementById('save-editor-azure-key') as HTMLInputElement;
     expect(azureKeyInput.value).toBe('');
     fireEvent.change(azureKeyInput, { target: { value: 'az-draft-key' } });
 
     // Switch back to OpenAI: OpenAI draft is preserved
-    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+    selectTranslationProvider('openai');
     expect((document.getElementById('save-editor-openai-key') as HTMLInputElement).value).toBe(
       'sk-openai-draft'
     );
 
     // Switch back to Azure: Azure draft is preserved
-    fireEvent.change(providerSelect, { target: { value: 'azure' } });
+    selectTranslationProvider('azure');
     expect((document.getElementById('save-editor-azure-key') as HTMLInputElement).value).toBe(
       'az-draft-key'
     );
@@ -535,7 +531,7 @@ describe('SettingsSaveEditorTab', () => {
     rerender(<SettingsSaveEditorTab {...baseProps} isOpen={false} />);
     rerender(<SettingsSaveEditorTab {...baseProps} isOpen={true} />);
     expect((document.getElementById('save-editor-azure-key') as HTMLInputElement).value).toBe('');
-    fireEvent.change(providerSelect, { target: { value: 'openai' } });
+    selectTranslationProvider('openai');
     expect((document.getElementById('save-editor-openai-key') as HTMLInputElement).value).toBe('');
   });
 

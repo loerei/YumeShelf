@@ -11,6 +11,7 @@ import type {
 import type { LocaleStrings } from '../../i18n/locale-strings';
 import { BergamotModelPanel } from './BergamotModelPanel';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
+import { MarqueeSelect, type MarqueeSelectOption } from '../MarqueeSelect';
 import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotModels';
 
 export interface SettingsSaveEditorTabProps {
@@ -335,6 +336,32 @@ export function SettingsSaveEditorTab({
 
   const cachedEntriesCount = cacheStats?.totalEntries ?? 0;
 
+  const providerOptions: readonly MarqueeSelectOption<TranslationProviderId>[] = [
+    {
+      value: 'google-gtx',
+      label:
+        strings.setting_save_editor_provider_google || 'Default (Google Translate - Free)',
+    },
+    {
+      value: 'azure',
+      label: strings.setting_save_editor_provider_azure || 'Azure Translator (BYOK)',
+    },
+    {
+      value: 'deepl',
+      label: strings.setting_save_editor_provider_deepl || 'DeepL (BYOK)',
+    },
+    {
+      value: 'openai',
+      label:
+        strings.setting_save_editor_provider_openai || 'OpenAI-Compatible (BYOK / Local LLM)',
+    },
+    {
+      value: 'bergamot',
+      label:
+        strings.setting_save_editor_provider_bergamot || 'Recommended: Offline MT (Bergamot)',
+    },
+  ];
+
   return (
     <div
       id="settings-panel-save-editor"
@@ -386,30 +413,13 @@ export function SettingsSaveEditorTab({
           />
         </div>
         <div className="setting-control-zone">
-          <select
+          <MarqueeSelect
             id="save-editor-translation-provider-select"
+            ariaLabel={strings.setting_save_editor_provider_label || 'Translation Provider'}
             value={provider}
-            onChange={(e) => handleProviderChange(e.target.value as TranslationProviderId)}
-          >
-            <option value="google-gtx">
-              {strings.setting_save_editor_provider_google ||
-                'Default (Google Translate - Free)'}
-            </option>
-            <option value="azure">
-              {strings.setting_save_editor_provider_azure || 'Azure Translator (BYOK)'}
-            </option>
-            <option value="deepl">
-              {strings.setting_save_editor_provider_deepl || 'DeepL (BYOK)'}
-            </option>
-            <option value="openai">
-              {strings.setting_save_editor_provider_openai ||
-                'OpenAI-Compatible (BYOK / Local LLM)'}
-            </option>
-            <option value="bergamot">
-              {strings.setting_save_editor_provider_bergamot ||
-                'Recommended: Offline MT (Bergamot)'}
-            </option>
-          </select>
+            options={providerOptions}
+            onChange={(next) => handleProviderChange(next)}
+          />
         </div>
       </div>
 

@@ -44,6 +44,7 @@
 
     .setting-field-group select,
     .setting-control-zone select,
+    .setting-control-zone .marquee-select,
     .setting-control-zone .max-depth-stepper,
     .wide-setting-btn {
         width: 100%;

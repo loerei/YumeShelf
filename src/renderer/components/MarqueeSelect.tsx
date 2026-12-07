@@ -39,6 +39,7 @@ export function MarqueeSelect<T extends string = string>({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const viewportRef = useRef<HTMLSpanElement | null>(null);
+  const trackRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
 
   const selectedIndex = options.findIndex((opt) => opt.value === value);
@@ -47,15 +48,19 @@ export function MarqueeSelect<T extends string = string>({
 
   const recomputeOverflow = () => {
     const viewport = viewportRef.current;
+    const track = trackRef.current;
     const measure = measureRef.current;
-    if (!viewport || !measure) {
+    if (!viewport || !track || !measure || viewport.clientWidth <= 0) {
       setIsOverflowing(false);
       return;
     }
-    const overflowPx = measure.scrollWidth - viewport.clientWidth;
+    const rectWidth = measure.getBoundingClientRect().width;
+    const blockScrollWidth = track.scrollWidth;
+    const contentWidth = rectWidth > 0 ? rectWidth : blockScrollWidth;
+    const overflowPx = contentWidth - viewport.clientWidth;
     if (overflowPx > 2) {
       setIsOverflowing(true);
-      const travelPx = measure.scrollWidth + MARQUEE_GAP_PX;
+      const travelPx = contentWidth + MARQUEE_GAP_PX;
       setDurationSec(Math.max(3, Number((travelPx / MARQUEE_SPEED_PX_PER_SEC).toFixed(2))));
     } else {
       setIsOverflowing(false);
@@ -171,11 +176,14 @@ export function MarqueeSelect<T extends string = string>({
         data-value={value}
         disabled={disabled}
         className={`marquee-select-trigger${isOverflowing ? ' is-overflowing' : ''}`}
+        onMouseEnter={() => {
+          if (!isOverflowing) recomputeOverflow();
+        }}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
       >
         <span ref={viewportRef} className="marquee-select-viewport">
-          <span className="marquee-select-track" style={marqueeStyle}>
+          <span ref={trackRef} className="marquee-select-track" style={marqueeStyle}>
             <span ref={measureRef} className="marquee-select-text">
               {selectedLabel}
             </span>

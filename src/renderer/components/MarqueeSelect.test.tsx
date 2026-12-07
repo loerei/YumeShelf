@@ -52,10 +52,23 @@ describe('MarqueeSelect', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('activates marquee overflow class and duplicate track when text exceeds viewport width', () => {
-    const scrollWidthSpy = vi
-      .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
-      .mockReturnValue(260);
+  it('activates marquee overflow class and duplicate track when inline text rect exceeds viewport width', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        const width = this.classList.contains('marquee-select-text') ? 260 : 150;
+        return {
+          width,
+          height: 20,
+          top: 0,
+          left: 0,
+          right: width,
+          bottom: 20,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+    );
     const clientWidthSpy = vi
       .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
       .mockReturnValue(150);
@@ -74,7 +87,7 @@ describe('MarqueeSelect', () => {
     expect(trigger.classList.contains('is-overflowing')).toBe(true);
     expect(trigger.querySelector('.marquee-select-duplicate')).not.toBeNull();
 
-    scrollWidthSpy.mockRestore();
+    rectSpy.mockRestore();
     clientWidthSpy.mockRestore();
   });
 });

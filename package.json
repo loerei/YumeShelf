@@ -44,7 +44,7 @@
     "typecheck": "tsc --noEmit",
     "test:vitest": "vitest run",
     "verify:no-ts-nocheck": "node -e \"try { const out = require('child_process').execSync('git grep -n @ts-nocheck src/').toString(); console.error('Found @ts-nocheck:\\n' + out); process.exit(1); } catch (e) { if (e.status === 1) process.exit(0); throw e; }\"",
-    "test:node": "node --test \"tests/*.test.js\"",
+    "test:node": "cross-env ELECTRON_OVERRIDE_DIST_PATH=. node --test \"tests/*.test.js\"",
     "test:single": "node --test",
     "test:icon-sim": "electron .devutil/icon-pipeline-sim",
     "test:engine": "pnpm --filter @yumeshelf/engine test",

@@ -8,11 +8,7 @@ export default defineConfig({
     bergamot: 'src/bergamot/index.ts',
   },
   format: ['esm', 'cjs'],
-  dts: {
-    compilerOptions: {
-      composite: false,
-    },
-  },
+  dts: false,
   clean: true,
   sourcemap: true,
   treeshake: true,

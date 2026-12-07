@@ -21,7 +21,7 @@
       "default": "./dist/types.js"
     },
     "./bergamot": {
-      "types": "./dist/bergamot.d.ts",
+      "types": "./dist/bergamot/index.d.ts",
       "import": "./dist/bergamot.js",
       "require": "./dist/bergamot.cjs",
       "default": "./dist/bergamot.js"
@@ -31,14 +31,14 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && tsc --emitDeclarationOnly",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test:run": "node --experimental-strip-types --test tests/**/*.test.ts",
     "test": "npm run build && npm run test:run"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "tsup": "^8.5.1",
-    "typescript": "^6.0.3"
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2"
   }
 }

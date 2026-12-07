@@ -14,7 +14,7 @@
       "@yumeshelf/engine/types": ["./packages/yume-engine/dist/types.d.ts"],
       "@yumeshelf/translator": ["./packages/yume-translator/dist/index.d.ts"],
       "@yumeshelf/translator/types": ["./packages/yume-translator/dist/types.d.ts"],
-      "@yumeshelf/translator/bergamot": ["./packages/yume-translator/dist/bergamot.d.ts"]
+      "@yumeshelf/translator/bergamot": ["./packages/yume-translator/dist/bergamot/index.d.ts"]
     }
   },
   "include": [

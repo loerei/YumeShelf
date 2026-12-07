@@ -24,7 +24,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && tsc --emitDeclarationOnly",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.test.json",
     "test:run": "node --experimental-strip-types --test tests/**/*.test.ts",
@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
-    "tsup": "^8.5.1",
-    "typescript": "^6.0.3"
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2"
   }
 }

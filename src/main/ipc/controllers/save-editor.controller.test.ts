@@ -349,15 +349,18 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
                     message: 'Loaded C:\\Users\\alice\\save.dat'
                 }
             );
+            controller.getLogBuffer('C:/Users/alice/game-1').push('[2026-01-01T00:00:00.000Z][level:info][<USER_DIR>/game-2] Other game entry');
 
             const buf = controller.getLogBuffer('C:/Users/alice/game-1');
-            expect(buf.toArray()).toHaveLength(1);
+            expect(buf.toArray()).toHaveLength(2);
             expect(buf.toArray()[0]).toContain('[level:warning]');
             expect(buf.toArray()[0]).toContain('<USER_DIR>\\save.dat');
             expect(buf.toArray()[0]).not.toContain('alice');
 
             const filtered = controller.getLogEntries('C:/Users/alice/game-1');
             expect(filtered).toHaveLength(1);
+            expect(filtered[0]).toContain('<USER_DIR>/game-1');
+            expect(filtered[0]).not.toContain('game-2');
         });
 
         it('handles render-process-gone crash recovery dialog (reopen on 0, close on 1, suppress on clean-exit / isQuitting)', async () => {

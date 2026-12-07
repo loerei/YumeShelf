@@ -90,11 +90,14 @@ async function run() {
     },
   });
 
-  win.webContents.on('console-message', (_event, level, message) => {
+  win.webContents.on('console-message', (event, legacyLevel, legacyMessage) => {
+    const level = event?.level ?? legacyLevel;
+    const message = typeof event?.message === 'string' ? event.message : legacyMessage;
     if (/^\\[SaveFileList\\] Failed to load save file:/.test(message)) {
       return;
     }
-    if (level >= 3 || /Content Security Policy|CSP|Refused to/i.test(message)) {
+    const isError = level === 'error' || (typeof level === 'number' && level >= 3);
+    if (isError || /Content Security Policy|CSP|Refused to/i.test(message)) {
       consoleErrors.push(message);
     }
   });

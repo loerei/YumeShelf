@@ -29,6 +29,7 @@ interface InternalEs3WireMeta extends Es3WireMeta {
 
 const SNIFF_PREFIX_BYTES = 16_384;
 const MAX_ES3_SERIALIZE_DEPTH = 64;
+const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
   if (buf.length === 0) return buf;
@@ -57,15 +58,17 @@ function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
 
 function decodeBoundedSniffPrefix(raw: Buffer): string | null {
   const sliced = raw.length > SNIFF_PREFIX_BYTES ? trimIncompleteUtf8Tail(raw.subarray(0, SNIFF_PREFIX_BYTES)) : raw;
-  let text = sliced.toString('utf8');
+  let text: string;
+  try {
+    text = FATAL_UTF8_DECODER.decode(sliced);
+  } catch {
+    return null;
+  }
   if (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);
   }
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code === 0xfffd) {
-      return null;
-    }
     if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) {
       return null;
     }

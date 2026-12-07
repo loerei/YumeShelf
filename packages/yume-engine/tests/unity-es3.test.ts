@@ -704,6 +704,16 @@ describe('UnityEs3SaveCodec & Schema', () => {
 
       const whitespaceAligned = Buffer.from(' '.repeat(32), 'utf8');
       assert.equal(UnityEs3SaveCodec.sniff(whitespaceAligned, { engine: 'unity' }), false);
+
+      // Valid UTF-8 containing a literal U+FFFD (EF BF BD) is still plain text, not binary ciphertext
+      const literalReplacementCharAligned = Buffer.from('Plain text with \uFFFD replacement!', 'utf8');
+      assert.equal(literalReplacementCharAligned.length, 32);
+      assert.equal(UnityEs3SaveCodec.sniff(literalReplacementCharAligned, { engine: 'unity' }), false);
+
+      // Invalid UTF-8 bytes remain eligible for the binary AES-CBC heuristic
+      const invalidUtf8Aligned = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.alloc(30, 0x41)]);
+      assert.equal(invalidUtf8Aligned.length, 32);
+      assert.equal(UnityEs3SaveCodec.sniff(invalidUtf8Aligned, { engine: 'unity' }), true);
     });
 
     it('completes normalizeEs3Json and sniff in bounded O(N) linear time on unclosed and non-key bracket floods', () => {

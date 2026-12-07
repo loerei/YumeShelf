@@ -43,7 +43,10 @@ import { SettingsLibraryTab } from './SettingsLibraryTab';
 import { SettingsMascotTab } from './SettingsMascotTab';
 import { SettingsSaveEditorTab } from './SettingsSaveEditorTab';
 import { SettingsSystemTab, type MascotPreferences } from './SettingsSystemTab';
-import { SettingsUpdatesTab } from './SettingsUpdatesTab';
+import {
+  SettingsUpdatesTab,
+  type AppUpdateCheckStatus,
+} from './SettingsUpdatesTab';
 
 export type { MascotPreferences };
 
@@ -135,6 +138,16 @@ export function SettingsModal({
   const [langPackUpdateMode, setLangPackUpdateMode] = useState<string>(
     () => resolvedStorage?.getItem('yumeshelf_language_pack_updates_pref') || 'automatic'
   );
+  const [appUpdateCheckStatus, setAppUpdateCheckStatus] = useState<AppUpdateCheckStatus>({
+    kind: 'idle',
+  });
+  const isCheckingAppUpdateRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setAppUpdateCheckStatus({ kind: 'idle' });
+    }
+  }, [isOpen]);
 
   // Mascot preferences
   const mascot = useOptionalMascot();
@@ -836,6 +849,67 @@ export function SettingsModal({
     showToast('Language pack update preference saved');
   };
 
+  const handleCheckForAppUpdate = useCallback(async () => {
+    if (isCheckingAppUpdateRef.current) return;
+    if (typeof api?.checkForAppUpdate !== 'function') {
+      setAppUpdateCheckStatus({ kind: 'error' });
+      return;
+    }
+
+    isCheckingAppUpdateRef.current = true;
+    setAppUpdateCheckStatus({ kind: 'checking' });
+
+    try {
+      const result = await api.checkForAppUpdate();
+      if (!isMountedRef.current) return;
+
+      if (!result) {
+        setAppUpdateCheckStatus({ kind: 'error' });
+        return;
+      }
+
+      if (result.available) {
+        setAppUpdateCheckStatus({
+          kind: 'available',
+          version: String(result.version || '').trim(),
+        });
+        return;
+      }
+
+      if (result.offline) {
+        setAppUpdateCheckStatus({ kind: 'offline' });
+        return;
+      }
+
+      const fallbackReason = String(result.fallbackReason || '');
+      if (
+        fallbackReason === 'unsupported-platform' ||
+        fallbackReason === 'not-packaged' ||
+        fallbackReason === 'manual-installer-required'
+      ) {
+        setAppUpdateCheckStatus({ kind: 'unsupported', reason: fallbackReason });
+        return;
+      }
+
+      if (result.error || result.timedOut || fallbackReason === 'error') {
+        setAppUpdateCheckStatus({ kind: 'error' });
+        return;
+      }
+
+      setAppUpdateCheckStatus({ kind: 'up-to-date' });
+    } catch {
+      if (isMountedRef.current) {
+        setAppUpdateCheckStatus({ kind: 'error' });
+      }
+    } finally {
+      isCheckingAppUpdateRef.current = false;
+    }
+  }, [api]);
+
+  const handleOpenAppUpdateDownloadPage = useCallback(() => {
+    void api?.openAppUpdateDownloadPage?.();
+  }, [api]);
+
   const handleAutoLaunchChange = async (value: string) => {
     const nextAutoLaunch: boolean | 'minimized' =
       value === 'minimized' ? 'minimized' : value === 'on';
@@ -1270,6 +1344,9 @@ export function SettingsModal({
                 langPackUpdateMode={langPackUpdateMode}
                 onAppUpdateModeChange={handleAppUpdateModeChange}
                 onLangPackUpdateModeChange={handleLangPackUpdateModeChange}
+                appUpdateCheckStatus={appUpdateCheckStatus}
+                onCheckForAppUpdate={handleCheckForAppUpdate}
+                onOpenAppUpdateDownloadPage={handleOpenAppUpdateDownloadPage}
               />
             </section>
 

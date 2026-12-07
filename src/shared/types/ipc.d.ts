@@ -149,6 +149,24 @@ export interface IpcAppUpdateResult {
     [key: string]: unknown;
 }
 
+export interface IpcAppUpdateCheckResult {
+    attempted?: boolean;
+    available?: boolean;
+    canSelfUpdate?: boolean;
+    downloadable?: boolean;
+    downloadReady?: boolean;
+    error?: string | null;
+    fallbackReason?: string | null;
+    offline?: boolean;
+    releaseName?: string;
+    releaseNotes?: string;
+    releaseUrl?: string;
+    source?: string;
+    timedOut?: boolean;
+    version?: string | null;
+    [key: string]: unknown;
+}
+
 export interface BootStatusPayload {
     status?: string;
     step?: string;
@@ -239,6 +257,7 @@ export interface ElectronAPI {
     
     // App Updates
     logAppUpdateDebug: (message: string) => Promise<IpcOkResult | void>;
+    checkForAppUpdate: () => Promise<IpcAppUpdateCheckResult | void>;
     startAppUpdateDownload: () => Promise<IpcAppUpdateResult | void>;
     restartAndInstallAppUpdate: () => Promise<IpcAppUpdateResult | void>;
     scheduleAppUpdateNextLaunch: () => Promise<IpcAppUpdateResult | void>;

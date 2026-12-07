@@ -5,7 +5,7 @@ import {
 } from './errors.js';
 import { isDangerousKey, isPlainObject } from './sanitize.js';
 import { safeLog } from './safe-log.js';
-import type { SaveCodecOptions } from '../types.js';
+import type { SaveCodecContext, SaveCodecOptions } from '../types.js';
 
 export const GVAS_WIRE_META = Symbol.for('yumeshelf.gvasWireMeta');
 
@@ -119,6 +119,18 @@ export interface GvasWireMeta {
   rootSerializationControl?: number;
   tags: GvasPropertyTagMeta[];
   trailingBytes: Buffer;
+}
+
+export type UnrealGvasWireMeta = GvasWireMeta;
+
+function extractCodecOptions(
+  optionsOrContext?: SaveCodecOptions | SaveCodecContext
+): SaveCodecOptions | undefined {
+  if (!optionsOrContext) return undefined;
+  if ('options' in optionsOrContext && optionsOrContext.options !== undefined) {
+    return optionsOrContext.options;
+  }
+  return optionsOrContext as SaveCodecOptions;
 }
 
 interface OpaqueBlob {
@@ -1430,7 +1442,11 @@ export class UnrealGvasSaveCodec {
     );
   }
 
-  static decode(rawBuffer: Buffer, options?: SaveCodecOptions): Record<string, unknown> {
+  static decode(
+    rawBuffer: Buffer,
+    optionsOrContext?: SaveCodecOptions | SaveCodecContext
+  ): Record<string, unknown> {
+    const options = extractCodecOptions(optionsOrContext);
     try {
       if (!Buffer.isBuffer(rawBuffer)) {
         throw new SaveCodecError('GVAS decode expects a Buffer', 'PARSE_FAILED');
@@ -1547,7 +1563,11 @@ export class UnrealGvasSaveCodec {
     }
   }
 
-  static encode(jsonData: unknown, options?: SaveCodecOptions): Buffer {
+  static encode(
+    jsonData: unknown,
+    optionsOrContext?: SaveCodecOptions | SaveCodecContext
+  ): Buffer {
+    const options = extractCodecOptions(optionsOrContext);
     try {
       if (!isPlainObject(jsonData)) {
         throw new SaveCodecError('GVAS encode expects a plain object', 'PARSE_FAILED');

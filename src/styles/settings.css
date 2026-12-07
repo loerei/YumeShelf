@@ -1103,10 +1103,15 @@
     white-space: nowrap;
 }
 
+.marquee-select-trigger.is-overflowing .marquee-select-viewport {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
+}
+
 .marquee-select-track {
     display: block;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
     white-space: nowrap;
 }
 
@@ -1145,7 +1150,7 @@
         animation: none;
         display: block;
         overflow: hidden;
-        text-overflow: ellipsis;
+        text-overflow: clip;
     }
 
     .marquee-select-trigger.is-overflowing:hover .marquee-select-duplicate {

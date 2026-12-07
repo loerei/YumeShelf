@@ -4,7 +4,7 @@
 PRD: Unreal Engine GVAS (`.sav`) Binary Save Codec
 
 ## Status
-planned
+done
 
 ## Blocked by
 - `None — can start immediately`
@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; keep all binary parsing headless inside `packages/yume-engine/` and avoid touching unrelated codecs or renderer code.
 
-- [ ] 1. **Implement `UnrealGvasSaveCodec` Header, Tagged Properties & Lossless Metadata (`packages/yume-engine/src/save-codecs/unreal-gvas.ts`)**:
+- [x] 1. **Implement `UnrealGvasSaveCodec` Header, Tagged Properties & Lossless Metadata (`packages/yume-engine/src/save-codecs/unreal-gvas.ts`)**:
   - **Files:** **[NEW]** [`packages/yume-engine/src/save-codecs/unreal-gvas.ts`](file:///d:/Projects/YumeShelf/packages/yume-engine/src/save-codecs/unreal-gvas.ts)
   - Implement bounded binary reader/writer (`FString` supporting ASCII UTF-8 when `len > 0` and UTF-16LE when `len < 0`, `uint8..uint64`/`int8..int64`, `float32`/`float64`). Enforce `resolveMaxDecompressedBytes(options)` buffer ceiling and structural parser ceilings matching `@yumeshelf/engine` binary codec invariants:
     ```ts
@@ -28,7 +28,7 @@ planned
   - Support standard containers (`ArrayProperty`, `SetProperty`, `MapProperty`, `StructProperty` tagged structs and common binary math types `Vector`/`Rotator`/`Guid`/`DateTime`) and preserve unrecognized binary properties/extensions losslessly via `{ __rawBase64 }` + `trailingBytes`. In `encode(jsonData)`, validate `isPlainObject(jsonData)` and the presence of `jsonData[GVAS_WIRE_META]` (throwing `SaveCodecError(..., 'PARSE_FAILED')` if missing or malformed) and accumulate serialized segments in a `Buffer[]` array with a single `Buffer.concat(chunks)` at completion for $O(N)$ serialization.
   - Check `isDangerousKey(propName)` (`__proto__`, `constructor`, `prototype`) **before** assigning decoded properties onto target objects (rejecting with `SaveCodecError(..., 'PARSE_FAILED')` or skipping prior to assignment so prototypes are never mutated during parse). If `sanitizeDeep()` is also used, attach the exported non-enumerable `GVAS_WIRE_META = Symbol.for('yumeshelf.gvasWireMeta')` symbol **after** `sanitizeDeep()` (matching `FLASH_SOL_WIRE_META`, `ES3_WIRE_META`, `RGSS_WIRE_META`, and `UNITY_AES_JSON_WIRE_META`) so `encode()` reproduces exact binaries without exposing internal header fields as save variables.
   - Add static `UnrealGvasSaveCodec.sniff(rawBuffer)` verifying leading 4 bytes `'GVAS'` (`0x47 0x56 0x41 0x53`).
-- [ ] 2. **GVAS v2/v3 Unit, Security & Round-Trip Mutation Tests**:
+- [x] 2. **GVAS v2/v3 Unit, Security & Round-Trip Mutation Tests**:
   - **Files:** **[NEW]** [`packages/yume-engine/tests/unreal-gvas.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-engine/tests/unreal-gvas.test.ts)
   - Use Node's built-in test runner (`import { describe, it } from 'node:test'; import assert from 'node:assert/strict';`), importing from `../src/save-codecs/unreal-gvas.ts` in Ticket 01 (before Ticket 02 exports from `@yumeshelf/engine`).
   - Test synthetic `GVAS v2` (UE4 legacy property tags) and `GVAS v3` (`packageVersionUE5 = 1012`, `FPropertyTypeName`, enum-backed `ByteProperty`, `BoolProperty` `0x10` flag, empty `0`-property object, `ArrayProperty`, `SetProperty`, tagged `StructProperty`, `MapProperty`, UTF-16LE `FString`, and opaque `__rawBase64` retention).
@@ -37,10 +37,10 @@ planned
   - Assert adversarial security/DoS bounds: (a) deeply nested `FPropertyTypeName` / `StructProperty` / `ArrayProperty` / `MapProperty` payloads (`depth > MAX_DEPTH`) on `decode()`, (b) programmatically nested objects exceeding `MAX_DEPTH` on `encode()`, (c) huge `CustomVersions` / `ArrayProperty` counts (`0x7fffffff`) plus a compact cumulative `MAX_NODES` boundary test independent of single-array byte-footprint rejection, (d) `INT32_MIN` (`-2147483648`) and oversized `FString` lengths, (e) a GVAS buffer truncated cleanly at a property boundary right before the `"None"` terminator, and (f) prototype-pollution keys and truncated/non-GVAS buffers all fail cleanly without stack overflow or OOM — with each adversarial test case explicitly asserting both `err instanceof SaveCodecError` and `err.code === 'PARSE_FAILED'`.
 
 ## Acceptance Criteria
-- [ ] `UnrealGvasSaveCodec.decode()` and `UnrealGvasSaveCodec.encode()` support both legacy GVAS (`v2`) and UE5.4+ GVAS (`v3` with `FPropertyTypeName`), preserving headers, custom versions, static-array `ArrayIndex > 0` slots, and unread/binary properties byte-for-byte.
-- [ ] Scalar values, enum-backed `ByteProperty`/`EnumProperty`, `BoolProperty`, UTF-16LE `FString`, 64-bit integers (`Int64Property`, `UInt64Property`, `DateTime` as exact base-10 decimal strings with strict `encode()` regex + 64-bit range validation), legacy `GVAS v2` properties, `ArrayProperty`, `StructProperty`, `SetProperty`, and `MapProperty` decode cleanly, serialize safely via `JSON.stringify`, and re-encode modified values validly.
-- [ ] Oversized buffers (`resolveMaxDecompressedBytes`), `depth > MAX_DEPTH` on both `decode()` and `encode()`, huge collection/custom-version counts (`0x7fffffff`), cumulative `MAX_NODES`, `INT32_MIN` / oversized `FString` lengths, missing `"None"` property-list terminators, and truncated/non-`GVAS` buffers fail cleanly with `err instanceof SaveCodecError` and `err.code === 'PARSE_FAILED'` without stack overflow or OOM.
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/engine typecheck; if ($?) { node --experimental-strip-types --test packages/yume-engine/tests/unreal-gvas.test.ts }; if ($?) { npm run typecheck }`.
+- [x] `UnrealGvasSaveCodec.decode()` and `UnrealGvasSaveCodec.encode()` support both legacy GVAS (`v2`) and UE5.4+ GVAS (`v3` with `FPropertyTypeName`), preserving headers, custom versions, static-array `ArrayIndex > 0` slots, and unread/binary properties byte-for-byte.
+- [x] Scalar values, enum-backed `ByteProperty`/`EnumProperty`, `BoolProperty`, UTF-16LE `FString`, 64-bit integers (`Int64Property`, `UInt64Property`, `DateTime` as exact base-10 decimal strings with strict `encode()` regex + 64-bit range validation), legacy `GVAS v2` properties, `ArrayProperty`, `StructProperty`, `SetProperty`, and `MapProperty` decode cleanly, serialize safely via `JSON.stringify`, and re-encode modified values validly.
+- [x] Oversized buffers (`resolveMaxDecompressedBytes`), `depth > MAX_DEPTH` on both `decode()` and `encode()`, huge collection/custom-version counts (`0x7fffffff`), cumulative `MAX_NODES`, `INT32_MIN` / oversized `FString` lengths, missing `"None"` property-list terminators, and truncated/non-`GVAS` buffers fail cleanly with `err instanceof SaveCodecError` and `err.code === 'PARSE_FAILED'` without stack overflow or OOM.
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/engine typecheck; if ($?) { node --experimental-strip-types --test packages/yume-engine/tests/unreal-gvas.test.ts }; if ($?) { npm run typecheck }`.
 
 ## Verification Command
 ```powershell

@@ -31,6 +31,9 @@ export interface SettingsSaveEditorTabProps {
 type SaveStatus = 'idle' | 'submitting' | 'success' | 'error';
 type ByokProviderId = 'azure' | 'deepl' | 'openai';
 
+const isByokProviderId = (p: TranslationProviderId): p is ByokProviderId =>
+  p === 'azure' || p === 'deepl' || p === 'openai';
+
 const EMPTY_API_KEY_DRAFTS: Record<ByokProviderId, string> = {
   azure: '',
   deepl: '',
@@ -80,9 +83,9 @@ export function SettingsSaveEditorTab({
   );
   const [apiKeyDrafts, setApiKeyDrafts] =
     useState<Record<ByokProviderId, string>>(EMPTY_API_KEY_DRAFTS);
-  const apiKey = provider === 'google-gtx' ? '' : apiKeyDrafts[provider];
+  const apiKey = !isByokProviderId(provider) ? '' : apiKeyDrafts[provider];
   const setCurrentApiKey = (nextValue: string) => {
-    if (provider === 'google-gtx') return;
+    if (!isByokProviderId(provider)) return;
     setApiKeyDrafts((prev) => ({ ...prev, [provider]: nextValue }));
   };
   const [baseUrlMenuOpen, setBaseUrlMenuOpen] = useState(false);
@@ -133,7 +136,7 @@ export function SettingsSaveEditorTab({
     }
   }, [isOpen]);
 
-  const isByokProvider = provider !== 'google-gtx';
+  const isByokProvider = isByokProviderId(provider);
   const isKeyConfigured =
     isByokProvider && Boolean(translationConfigStatus?.configured?.[provider]);
   const showSessionMemoryWarning =

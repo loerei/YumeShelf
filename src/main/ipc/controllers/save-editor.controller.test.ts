@@ -343,13 +343,16 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             listener({}, 'C:/Users/alice/game-1');
             mockWindowInstance.webContents.emit(
                 'console-message',
-                { sender: { isDestroyed: () => false } },
-                2,
-                'Loaded C:\\Users\\alice\\save.dat'
+                {
+                    sender: { isDestroyed: () => false },
+                    level: 'warning',
+                    message: 'Loaded C:\\Users\\alice\\save.dat'
+                }
             );
 
             const buf = controller.getLogBuffer('C:/Users/alice/game-1');
             expect(buf.toArray()).toHaveLength(1);
+            expect(buf.toArray()[0]).toContain('[level:warning]');
             expect(buf.toArray()[0]).toContain('<USER_DIR>\\save.dat');
             expect(buf.toArray()[0]).not.toContain('alice');
 

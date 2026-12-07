@@ -206,7 +206,11 @@ describe('main-window hardening and crash recovery', () => {
     expect(cspHeader).toContain("connect-src 'self'");
 
     const consoleHandler = mocks.webContentsListeners.get('console-message')!;
-    consoleHandler({ sender: { isDestroyed: () => false } }, 1, 'Error in C:\\Users\\alice\\save.dat');
+    consoleHandler({
+      sender: { isDestroyed: () => false },
+      level: 'info',
+      message: 'Error in C:\\Users\\alice\\save.dat',
+    });
     expect(logSpy).toHaveBeenCalledWith('[RENDERER-LOG] Error in <USER_DIR>\\save.dat');
   });
 

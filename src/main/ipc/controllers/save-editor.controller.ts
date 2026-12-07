@@ -1282,8 +1282,10 @@ export class SaveEditorIpcController {
         saveEditorWin.removeMenu?.();
         saveEditorWin.setMenuBarVisibility?.(false);
 
-        saveEditorWin.webContents?.on?.('console-message', (event, level, message) => {
+        saveEditorWin.webContents?.on?.('console-message', (event, legacyLevel, legacyMessage) => {
             if (saveEditorWin.isDestroyed() || (event as any)?.sender?.isDestroyed?.()) return;
+            const level = (event as any)?.level ?? legacyLevel;
+            const message = typeof (event as any)?.message === 'string' ? (event as any).message : legacyMessage;
             const sanitized = sanitizeUserPaths(message);
             const sanitizedKey = sanitizeUserPaths(normalizedGameKey);
             const entry = `[${new Date().toISOString()}][level:${level}][${sanitizedKey}] ${sanitized}`;

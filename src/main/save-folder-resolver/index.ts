@@ -96,6 +96,7 @@ export class SaveFolderResolver {
                 const entries = await this.fs.readdir(p);
                 return (entries || []).map((e: any) => (typeof e === 'string' ? e : e?.name || ''));
             },
+            ...(this.fs.realpath ? { realpath: (p: string) => this.fs.realpath!(p) } : {}),
             open: async (p: string) => {
                 try {
                     const content = await this.fs.readFile(p, 'binary');

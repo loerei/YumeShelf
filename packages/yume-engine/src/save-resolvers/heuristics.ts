@@ -111,8 +111,9 @@ export async function rankSaveCandidates(
           baseScore = 50;
       }
 
-      // Slot files bonus: Any candidate with active save files outranks empty or log-only folders
-      const populatedBonus = files.length > 0 ? 500 : 0;
+      // Slot files bonus: Any candidate with active save data (excluding config/log files) outranks empty or log-only folders
+      const hasRealSaveFiles = files.some((f) => !/\.(log|ini)$/i.test(f));
+      const populatedBonus = hasRealSaveFiles ? 500 : 0;
       const fileBonus = files.length * 20;
       const score = baseScore + populatedBonus + fileBonus;
 
@@ -131,7 +132,7 @@ export async function rankSaveCandidates(
 
   if (evaluated.length === 0) return null;
 
-  // Rank by score descending
+  // Rank by score descending (stable sort preserves explicit candidate precedence on ties)
   evaluated.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
   const best = evaluated[0];

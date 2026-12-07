@@ -26,6 +26,7 @@ export interface FileSystemProvider {
     isDirectory(p: string): Promise<boolean>;
     readdir(p: string): Promise<string[]>;
     readFile(p: string, encoding: string): Promise<string>;
+    realpath?(p: string): Promise<string>;
     globMatch(dir: string, pattern: RegExp): Promise<boolean>;
     getEnv(key: string): string | undefined;
     dirname(p: string): string;

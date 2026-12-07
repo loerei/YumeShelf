@@ -612,6 +612,38 @@ describe('Headless Save Resolvers (YumeEngine.resolveSaveDirectory)', () => {
     assert.deepEqual(result.files, ['save0.es3']);
   });
 
+  it('handles double-dot folder names, config-only folders, sibling realpath errors, and POSIX case-distinct symlinks', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: '/home/sayu',
+      xdgConfigHome: '/home/sayu/.config',
+    });
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/app.info', 'IndieDev\nMyGame\n');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/Save/broken.dat', 'inaccessible');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/SaveData/real.json', '{"ok":true}');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/Saves/escaped.json', '{"escape":true}');
+    fs.writeFile('/home/sayu/.config/unity3d/IndieDev/MyGame/config.ini', '[cfg]');
+    (fs as unknown as { realpath: (p: string) => Promise<string> }).realpath = async (p: string) => {
+      if (p.endsWith('/Save')) throw new Error('ENOENT');
+      if (p.endsWith('/Saves')) return '/home/sayu/Games/my..game/Game_Data/Saves';
+      return p;
+    };
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, '/home/sayu/Games/My..Game/Game.x86_64', fs);
+    assert.ok(result);
+    assert.equal(result.path, '/home/sayu/Games/My..Game/Game_Data/SaveData');
+    assert.deepEqual(result.files, ['real.json']);
+  });
+
   it('resolves Unreal Engine save folder from %LOCALAPPDATA%/<Project>/Saved/SaveGames', async () => {
     const fs = new MockFileSystemProvider({
       localAppDataPath: 'C:/Users/Sayu/AppData/Local',

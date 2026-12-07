@@ -12,6 +12,7 @@ import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
 import {
   isDirectory,
   rankSaveCandidates,
+  SAVE_DIR_NAMES,
   scanDirectoryForSaveFiles,
   type SaveCandidate,
 } from './heuristics.js';
@@ -359,6 +360,59 @@ export async function resolveRenPySave(
 }
 
 // --- Unity ---
+async function collectContainedSubdirs(
+  parentDir: string,
+  namePattern: RegExp,
+  fs: FileSystemProvider
+): Promise<string[]> {
+  const results: string[] = [];
+  try {
+    if (!(await isDirectory(parentDir, fs))) return results;
+    const realParent = fs.realpath ? await fs.realpath(parentDir) : parentDir;
+    const normRealParent = normalizePath(realParent);
+    const caseSensitiveReal = !/^[a-zA-Z]:\//.test(normRealParent) && !normRealParent.startsWith('//');
+    const entries = [...(await fs.readdir(parentDir))].sort((a, b) => a.localeCompare(b));
+
+    for (const entry of entries) {
+      if (!namePattern.test(entry)) continue;
+      try {
+        const subPath = joinPaths(parentDir, entry);
+        if (!isStrictlyContained(subPath, parentDir)) continue;
+        if (!(await isDirectory(subPath, fs))) continue;
+        let canonicalSub = subPath;
+        if (fs.realpath) {
+          canonicalSub = await fs.realpath(subPath);
+          if (!isStrictlyContained(canonicalSub, realParent, [], caseSensitiveReal)) continue;
+        }
+        results.push(canonicalSub);
+      } catch {
+        // Skip disappearing or inaccessible sibling entries without aborting remaining siblings
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return results;
+}
+
+async function collectMatchingSaveSubdirs(
+  parentDir: string,
+  source: SaveCandidate['source'],
+  matchedStrategy: string,
+  candidates: SaveCandidate[],
+  fs: FileSystemProvider
+): Promise<void> {
+  const dirs = await collectContainedSubdirs(parentDir, SAVE_DIR_NAMES, fs);
+  for (const dirPath of dirs) {
+    candidates.push({
+      path: dirPath,
+      confidence: 'high',
+      source,
+      matchedStrategy,
+    });
+  }
+}
+
 async function collectUtageSubdirCandidates(
   parentDir: string,
   source: SaveCandidate['source'],
@@ -366,30 +420,16 @@ async function collectUtageSubdirCandidates(
   candidates: SaveCandidate[],
   fs: FileSystemProvider
 ): Promise<void> {
-  try {
-    if (!(await isDirectory(parentDir, fs))) return;
-    const realParent = fs.realpath ? await fs.realpath(parentDir) : parentDir;
-    const entries = await fs.readdir(parentDir);
-    for (const entry of entries) {
-      if (!UTAGE_SAVE_DIR_PATTERN.test(entry)) continue;
-      const subPath = joinPaths(parentDir, entry);
-      if (!isStrictlyContained(subPath, parentDir)) continue;
-      if (!(await isDirectory(subPath, fs))) continue;
-      if (fs.realpath) {
-        const realSub = await fs.realpath(subPath);
-        if (!isStrictlyContained(realSub, realParent)) continue;
-      }
-      const files = await scanDirectoryForSaveFiles(subPath, fs, UTAGE_SAVE_PATTERNS);
-      candidates.push({
-        path: subPath,
-        confidence: files.length > 0 ? 'high' : 'medium',
-        source: files.length > 0 ? source : 'heuristic',
-        matchedStrategy,
-        saveFilePattern: UTAGE_SAVE_PATTERNS,
-      });
-    }
-  } catch {
-    // ignore
+  const dirs = await collectContainedSubdirs(parentDir, UTAGE_SAVE_DIR_PATTERN, fs);
+  for (const dirPath of dirs) {
+    const files = await scanDirectoryForSaveFiles(dirPath, fs, UTAGE_SAVE_PATTERNS);
+    candidates.push({
+      path: dirPath,
+      confidence: files.length > 0 ? 'high' : 'medium',
+      source: files.length > 0 ? source : 'heuristic',
+      matchedStrategy,
+      saveFilePattern: UTAGE_SAVE_PATTERNS,
+    });
   }
 }
 
@@ -494,13 +534,9 @@ export async function resolveUnitySave(
   exeStem: string,
   fs: FileSystemProvider
 ): Promise<ResolvedSaveLocation | null> {
-  const candidates: SaveCandidate[] = [
-    { path: joinPaths(exeDir, 'Saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'save_data'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-  ];
+  const candidates: SaveCandidate[] = [];
+
+  await collectMatchingSaveSubdirs(exeDir, 'deterministic', 'unity', candidates, fs);
 
   const utageDir = joinPaths(exeDir, 'Utage');
   if (await isDirectory(utageDir, fs)) {
@@ -528,13 +564,11 @@ export async function resolveUnitySave(
 
   for (const df of candidateDataFolders) {
     const dataPath = joinPaths(exeDir, df);
+    await collectMatchingSaveSubdirs(dataPath, 'deterministic', 'unity', candidates, fs);
+    await collectMatchingSaveSubdirs(joinPaths(dataPath, 'StreamingAssets'), 'deterministic', 'unity', candidates, fs);
     candidates.push(
-      { path: joinPaths(dataPath, 'StreamingAssets', 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
       { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData', 'NaniSaves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'StreamingAssets', 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' }
+      { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData', 'NaniSaves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' }
     );
   }
 

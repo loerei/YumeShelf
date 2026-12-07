@@ -92,7 +92,7 @@ export async function rankSaveCandidates(
       let baseScore = 0;
       switch (cand.source) {
         case 'override':
-          baseScore = 1000;
+          baseScore = 2000;
           break;
         case 'deterministic':
           baseScore = 500;
@@ -111,9 +111,11 @@ export async function rankSaveCandidates(
           baseScore = 50;
       }
 
-      // Slot files bonus: Having active save files significantly increases priority and confidence
+      // Slot files bonus: Any candidate with active save data (excluding config/log files) outranks empty or log-only folders
+      const hasRealSaveFiles = files.some((f) => !/\.(log|ini)$/i.test(f));
+      const populatedBonus = hasRealSaveFiles ? 500 : 0;
       const fileBonus = files.length * 20;
-      const score = baseScore + fileBonus;
+      const score = baseScore + populatedBonus + fileBonus;
 
       const confidence = cand.confidence === 'high' || files.length > 0 ? 'high' : cand.confidence;
 
@@ -130,7 +132,7 @@ export async function rankSaveCandidates(
 
   if (evaluated.length === 0) return null;
 
-  // Rank by score descending
+  // Rank by score descending (stable sort preserves explicit candidate precedence on ties)
   evaluated.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 
   const best = evaluated[0];

@@ -43,6 +43,10 @@ export class DefaultFileSystemProvider implements FileSystemProvider {
         return await fs.readFile(target, encoding as BufferEncoding);
     }
 
+    async realpath(target: string): Promise<string> {
+        return await fs.realpath(target);
+    }
+
     async globMatch(dir: string, pattern: RegExp): Promise<boolean> {
         try {
             const entries = await fs.readdir(dir);

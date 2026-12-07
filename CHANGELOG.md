@@ -20,6 +20,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 - [deps] Removed unused `web-tree-sitter` (`^0.20.8`) from `devDependencies` (its former consumer `docs/tools/generate-repo-map.js` no longer exists).
 - [deps] Upgraded `electron` (`29.4.6` -> `^45.6.1`, Chromium `156`, Node `24.23.0`), removed the obsolete `overrides.yauzl` workaround from `pnpm-workspace.yaml`, updated transitive `node-abi` (`4.43.0`, Electron 45 ABI `150`) for `electron-builder`, migrated `webContents` `console-message` listeners in `main-window.ts` and `save-editor.controller.ts` to Electron 35+ event properties, and configured `ELECTRON_OVERRIDE_DIST_PATH` in `test:node` to avoid parallel lazy-download races under `node --test`.
 - [fix] Updated `resolveUnitySave` in `@yumeshelf/engine` to detect Unity + Utage portable (`<exeDir>/Utage/Save*`) and `LocalLow` (`Save*`) save folders and recognize extensionless Utage save files (`save0..N`, `saveAuto`, `system`) via `UNITY_SAVE_PATTERNS`, preventing `Player.log`-only `LocalLow` directories from outranking active Utage save folders.
+- [fix] Updated `resolveUnitySave` and `rankSaveCandidates` in `@yumeshelf/engine` to scan `<exeDir>`, `<Data>/`, and `<Data>/StreamingAssets/` against `SAVE_DIR_NAMES` (catching singular `<Game>_Data/Save` and case variants across OSes with `realpath` containment) and award a populated-folder ranking bonus so directories containing real save files always outrank empty or `Player.log`-only folders.
 
 ---
 

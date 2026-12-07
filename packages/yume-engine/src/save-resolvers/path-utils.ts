@@ -121,30 +121,35 @@ export function sanitizePathComponent(component: string | null | undefined): str
 export function isStrictlyContained(
   resolvedPath: string,
   baseDir: string,
-  excludedDirs: (string | undefined | null)[] = []
+  excludedDirs: (string | undefined | null)[] = [],
+  caseSensitive = false
 ): boolean {
   if (!resolvedPath || !baseDir) return false;
   const normResolved = normalizePath(resolvedPath);
   const normBase = normalizePath(baseDir);
   if (!normResolved || !normBase) return false;
 
-  // Reject directory traversal
-  if (normResolved.includes('..')) return false;
+  // Reject directory traversal segments without blocking valid names containing '..'
+  if (normResolved.split('/').includes('..')) return false;
+
+  const cmpResolved = caseSensitive ? normResolved : normResolved.toLowerCase();
+  const cmpBase = caseSensitive ? normBase : normBase.toLowerCase();
 
   // Root collapse check: cannot equal baseDir
-  if (normResolved.toLowerCase() === normBase.toLowerCase()) return false;
+  if (cmpResolved === cmpBase) return false;
 
   // Cannot equal any excluded directory
   for (const excluded of excludedDirs) {
     if (excluded) {
       const normExcluded = normalizePath(excluded);
-      if (normExcluded && normResolved.toLowerCase() === normExcluded.toLowerCase()) {
+      const cmpExcluded = caseSensitive ? normExcluded : normExcluded.toLowerCase();
+      if (cmpExcluded && cmpResolved === cmpExcluded) {
         return false;
       }
     }
   }
 
   // Must reside strictly inside baseDir
-  const basePrefix = normBase.endsWith('/') ? normBase.toLowerCase() : `${normBase.toLowerCase()}/`;
-  return normResolved.toLowerCase().startsWith(basePrefix);
+  const basePrefix = cmpBase.endsWith('/') ? cmpBase : `${cmpBase}/`;
+  return cmpResolved.startsWith(basePrefix);
 }

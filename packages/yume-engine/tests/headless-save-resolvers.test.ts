@@ -554,8 +554,94 @@ describe('Headless Save Resolvers (YumeEngine.resolveSaveDirectory)', () => {
 
     const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/PlainUnity/PlainUnity.exe', fs);
     assert.ok(result);
-    assert.equal(result.path, 'C:/Games/PlainUnity/Saves');
-    assert.deepEqual(result.files, []);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/LocalLow/IndieDev/PlainUnity');
+    assert.equal(result.source, 'appdata');
+    assert.deepEqual(result.files, ['slot1.dat']);
+  });
+
+  it('resolves Unity <Game>_Data/Save (singular) over Player.log-only LocalLow', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.writeFile('C:/Games/Nekomimi/Nekomimi_Data/app.info', 'KukKorokoro\nNekomimi\n');
+    fs.writeFile('C:/Games/Nekomimi/Nekomimi_Data/Save/Nekomimi_Data.json', '{"hp": 100}');
+    fs.writeFile('C:/Games/Nekomimi/Nekomimi_Data/Save/Option_Data.json', '{"bgm": 1}');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/KukKorokoro/Nekomimi/Player.log', '');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/Nekomimi/Nekomimi.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Games/Nekomimi/Nekomimi_Data/Save');
+    assert.equal(result.source, 'deterministic');
+    assert.equal(result.confidence, 'high');
+    assert.deepEqual(result.files?.sort(), ['Nekomimi_Data.json', 'Option_Data.json']);
+  });
+
+  it('prefers populated LocalLow (with Player.log + real save) over empty deterministic Saves folder', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.mkdir('C:/Games/LogAndSave/Saves');
+    fs.writeFile('C:/Games/LogAndSave/LogAndSave_Data/app.info', 'IndieDev\nLogAndSave\n');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/LogAndSave/Player.log', 'Unity log');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/LogAndSave/save0.es3', '{}');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/LogAndSave/LogAndSave.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/LocalLow/IndieDev/LogAndSave');
+    assert.equal(result.source, 'appdata');
+    assert.deepEqual(result.files, ['save0.es3']);
+  });
+
+  it('handles double-dot folder names, config-only folders, sibling realpath errors, and POSIX case-distinct symlinks', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: '/home/sayu',
+      xdgConfigHome: '/home/sayu/.config',
+    });
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/app.info', 'IndieDev\nMyGame\n');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/Save/broken.dat', 'inaccessible');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/SaveData/real.json', '{"ok":true}');
+    fs.writeFile('/home/sayu/Games/My..Game/Game_Data/Saves/escaped.json', '{"escape":true}');
+    fs.writeFile('/home/sayu/.config/unity3d/IndieDev/MyGame/config.ini', '[cfg]');
+    (fs as unknown as { realpath: (p: string) => Promise<string> }).realpath = async (p: string) => {
+      if (p.endsWith('/Save')) throw new Error('ENOENT');
+      if (p.endsWith('/Saves')) return '/home/sayu/Games/my..game/Game_Data/Saves';
+      return p;
+    };
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, '/home/sayu/Games/My..Game/Game.x86_64', fs);
+    assert.ok(result);
+    assert.equal(result.path, '/home/sayu/Games/My..Game/Game_Data/SaveData');
+    assert.deepEqual(result.files, ['real.json']);
   });
 
   it('resolves Unreal Engine save folder from %LOCALAPPDATA%/<Project>/Saved/SaveGames', async () => {

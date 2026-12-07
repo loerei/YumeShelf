@@ -12,6 +12,7 @@ import { resolveBundleRoot } from '../bundle/app-bundle-inspector.js';
 import {
   isDirectory,
   rankSaveCandidates,
+  SAVE_DIR_NAMES,
   scanDirectoryForSaveFiles,
   type SaveCandidate,
 } from './heuristics.js';
@@ -359,6 +360,38 @@ export async function resolveRenPySave(
 }
 
 // --- Unity ---
+async function collectMatchingSaveSubdirs(
+  parentDir: string,
+  source: SaveCandidate['source'],
+  matchedStrategy: string,
+  candidates: SaveCandidate[],
+  fs: FileSystemProvider
+): Promise<void> {
+  try {
+    if (!(await isDirectory(parentDir, fs))) return;
+    const realParent = fs.realpath ? await fs.realpath(parentDir) : parentDir;
+    const entries = await fs.readdir(parentDir);
+    for (const entry of entries) {
+      if (!SAVE_DIR_NAMES.test(entry)) continue;
+      const subPath = joinPaths(parentDir, entry);
+      if (!isStrictlyContained(subPath, parentDir)) continue;
+      if (!(await isDirectory(subPath, fs))) continue;
+      if (fs.realpath) {
+        const realSub = await fs.realpath(subPath);
+        if (!isStrictlyContained(realSub, realParent)) continue;
+      }
+      candidates.push({
+        path: subPath,
+        confidence: 'high',
+        source,
+        matchedStrategy,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function collectUtageSubdirCandidates(
   parentDir: string,
   source: SaveCandidate['source'],
@@ -494,13 +527,9 @@ export async function resolveUnitySave(
   exeStem: string,
   fs: FileSystemProvider
 ): Promise<ResolvedSaveLocation | null> {
-  const candidates: SaveCandidate[] = [
-    { path: joinPaths(exeDir, 'Saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'save'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-    { path: joinPaths(exeDir, 'save_data'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-  ];
+  const candidates: SaveCandidate[] = [];
+
+  await collectMatchingSaveSubdirs(exeDir, 'deterministic', 'unity', candidates, fs);
 
   const utageDir = joinPaths(exeDir, 'Utage');
   if (await isDirectory(utageDir, fs)) {
@@ -528,13 +557,11 @@ export async function resolveUnitySave(
 
   for (const df of candidateDataFolders) {
     const dataPath = joinPaths(exeDir, df);
+    await collectMatchingSaveSubdirs(dataPath, 'deterministic', 'unity', candidates, fs);
+    await collectMatchingSaveSubdirs(joinPaths(dataPath, 'StreamingAssets'), 'deterministic', 'unity', candidates, fs);
     candidates.push(
-      { path: joinPaths(dataPath, 'StreamingAssets', 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
       { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData', 'NaniSaves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'StreamingAssets', 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
-      { path: joinPaths(dataPath, 'saves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' }
+      { path: joinPaths(dataPath, 'StreamingAssets', 'NaninovelData', 'NaniSaves'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' }
     );
   }
 

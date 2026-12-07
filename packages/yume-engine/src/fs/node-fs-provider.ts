@@ -41,6 +41,10 @@ export class NodeFileSystemProvider implements FileSystemProvider {
     return fs.readdir(dirPath);
   }
 
+  async realpath(filePath: string): Promise<string> {
+    return fs.realpath(filePath);
+  }
+
   async exists(filePath: string): Promise<boolean> {
     try {
       await fs.access(filePath);

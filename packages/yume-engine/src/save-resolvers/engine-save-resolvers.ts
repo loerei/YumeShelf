@@ -23,6 +23,11 @@ export const UNREAL_PATTERNS = /\.sav$/i;
 export const WOLF_PATTERNS = /\.sav$/i;
 export const GODOT_PATTERNS = /\.(sav|save|dat|bin|json)$/i;
 export const KIRIKIRI_PATTERNS = /\.(ksd|dat|asd|sav)$/i;
+export const UNITY_SAVE_PATTERNS =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$/i;
+export const UTAGE_SAVE_PATTERNS =
+  /\.(sav|save|es3|rpgsave|rmmvsave|rmmzsave|rvdata2|rvdata|rxdata|lsd|dat|sol|ksd|asd|bin|bytes|json|ini)$|^(save(\d+|auto)|system)$/i;
+const UTAGE_SAVE_DIR_PATTERN = /^save/i;
 
 // --- RPG Maker ---
 export async function resolveRpgMakerSave(
@@ -354,6 +359,40 @@ export async function resolveRenPySave(
 }
 
 // --- Unity ---
+async function collectUtageSubdirCandidates(
+  parentDir: string,
+  source: SaveCandidate['source'],
+  matchedStrategy: string,
+  candidates: SaveCandidate[],
+  fs: FileSystemProvider
+): Promise<void> {
+  try {
+    if (!(await isDirectory(parentDir, fs))) return;
+    const realParent = fs.realpath ? await fs.realpath(parentDir) : parentDir;
+    const entries = await fs.readdir(parentDir);
+    for (const entry of entries) {
+      if (!UTAGE_SAVE_DIR_PATTERN.test(entry)) continue;
+      const subPath = joinPaths(parentDir, entry);
+      if (!isStrictlyContained(subPath, parentDir)) continue;
+      if (!(await isDirectory(subPath, fs))) continue;
+      if (fs.realpath) {
+        const realSub = await fs.realpath(subPath);
+        if (!isStrictlyContained(realSub, realParent)) continue;
+      }
+      const files = await scanDirectoryForSaveFiles(subPath, fs, UTAGE_SAVE_PATTERNS);
+      candidates.push({
+        path: subPath,
+        confidence: files.length > 0 ? 'high' : 'medium',
+        source: files.length > 0 ? source : 'heuristic',
+        matchedStrategy,
+        saveFilePattern: UTAGE_SAVE_PATTERNS,
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function resolveUnityFromAppInfo(
   exeDir: string,
   dataFolder: string,
@@ -462,6 +501,11 @@ export async function resolveUnitySave(
     { path: joinPaths(exeDir, 'SaveData'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
     { path: joinPaths(exeDir, 'save_data'), confidence: 'high', source: 'deterministic', matchedStrategy: 'unity' },
   ];
+
+  const utageDir = joinPaths(exeDir, 'Utage');
+  if (await isDirectory(utageDir, fs)) {
+    await collectUtageSubdirCandidates(utageDir, 'deterministic', 'unity', candidates, fs);
+  }
 
   const candidateDataFolders = [
     joinPaths('Contents', 'Resources', 'Data'),
@@ -610,7 +654,14 @@ export async function resolveUnitySave(
     }
   }
 
-  return rankSaveCandidates(candidates, fs);
+  const appDataCandidates = candidates.filter((c) => c.source === 'appdata' || c.source === 'wine');
+  for (const cand of appDataCandidates) {
+    if (await isDirectory(cand.path, fs)) {
+      await collectUtageSubdirCandidates(cand.path, cand.source, cand.matchedStrategy ?? 'unity', candidates, fs);
+    }
+  }
+
+  return rankSaveCandidates(candidates, fs, UNITY_SAVE_PATTERNS);
 }
 
 // --- Unreal Engine ---

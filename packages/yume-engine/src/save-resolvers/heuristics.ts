@@ -16,6 +16,7 @@ export interface SaveCandidate {
   confidence: 'high' | 'medium' | 'low' | 'none';
   source: 'override' | 'deterministic' | 'heuristic' | 'appdata' | 'user-profile' | 'wine' | 'none';
   matchedStrategy?: string;
+  saveFilePattern?: RegExp;
   files?: string[];
   score?: number;
 }
@@ -85,7 +86,8 @@ export async function rankSaveCandidates(
       const isDir = await isDirectory(cand.path, fs);
       if (!isDir) continue;
 
-      const files = await scanDirectoryForSaveFiles(cand.path, fs, saveFilePattern);
+      const candidatePattern = cand.saveFilePattern ?? saveFilePattern;
+      const files = await scanDirectoryForSaveFiles(cand.path, fs, candidatePattern);
       
       let baseScore = 0;
       switch (cand.source) {
@@ -136,7 +138,7 @@ export async function rankSaveCandidates(
 
   let finalFiles = best.files;
   if (deepenedPath && deepenedPath !== best.path) {
-    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, saveFilePattern);
+    finalFiles = await scanDirectoryForSaveFiles(deepenedPath, fs, best.saveFilePattern ?? saveFilePattern);
   }
 
   return {

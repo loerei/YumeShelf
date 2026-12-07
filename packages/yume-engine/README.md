@@ -53,7 +53,7 @@ pnpm --filter @yumeshelf/engine typecheck
 | `.sav` (Wolf RPG Editor) | Supported | Read / Write (`WolfSavSaveCodec`: 3-seed LCG cipher) |
 | `.sgs` (RPG Developer Bakin) | Supported (`data/savedata`, `savedata`) | Blocked (proprietary `.sgs` binary) |
 | `.dat`, `.es3`, `.*` (Unity3D / .NET, `LocalLow`, `HKCU` Registry) | Folder resolver (`LocalLow`, `SaveData`, `Saves`, `.app`) and ES3 sniffing (`.es3`, scoped `.dat`, extensionless); no `HKCU` Registry reader | Read / Write: `.es3`, scoped `.dat`, and extensionless ES3 (`UnityEs3SaveCodec`: `ES3Defaults`/Mono/IL2CPP key extraction, non-string dict keys), `.json` (`pure-json`, `keyed-json`, `tinc-double-aes-json`), `.bin` (`UnityBinaryFormatterSaveCodec`). Unsupported: `HKCU` PlayerPrefs |
-| `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Unsupported (no GVAS codec; `.sav` currently assumes Wolf RPG) |
+| `.sav` (Unreal Engine, `%LocalAppData%\<GameName>\Saved\SaveGames`) | Supported (`UnrealEngineRule`, `resolveUnrealSave`) | Read / Write (`UnrealGvasSaveCodec`: GVAS v2/v3 FProperty; sniffs `GVAS` header ahead of `.sav` Wolf RPG) |
 | `.sol` (Adobe Flash, `%AppData%\Roaming\Macromedia\Flash Player\#SharedObjects`) | Supported (`FlashRule`, `resolveFlashSave`) | Read / Write (`FlashSolSaveCodec`: Adobe LSO AMF0 & AMF3) |
 | `.lsd` (RPG Maker 2000/2003) | Rule + resolver pattern | Unsupported (no LCF binary codec) |
 | `.rxdata` (RPG Maker XP) | Rule + resolver pattern | Read / Write (`RpgMakerRgssSaveCodec`: Ruby Marshal 4.8 + RGSSAD/2A/3A metadata) |

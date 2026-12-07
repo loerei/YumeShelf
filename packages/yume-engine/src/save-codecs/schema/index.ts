@@ -9,6 +9,7 @@ import { safeLog } from '../safe-log.js';
 import { extractFlashSolSchema } from './flash-sol.js';
 import { extractUnityEs3Schema } from './unity-es3.js';
 import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
+import { extractUnrealGvasSchema } from './unreal-gvas.js';
 import { extractGenericJsonSchema } from './generic-json.js';
 import type {
   EngineLogger,
@@ -527,6 +528,11 @@ export function extractSaveSchema(
 
     case 'rpg-maker-rgss': {
       extractRpgMakerRgssSchema(rawData, addField, options?.shouldCancel);
+      break;
+    }
+
+    case 'unreal-gvas': {
+      extractUnrealGvasSchema(rawData, addField, options?.shouldCancel);
       break;
     }
 

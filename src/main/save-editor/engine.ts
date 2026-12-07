@@ -18,6 +18,7 @@ import { resilientRename, sweepOrphanedSaveTmpFiles } from './fs-utils';
 import rpgMakerMz from './formats/rpg-maker-mz';
 import rpgMakerMv from './formats/rpg-maker-mv';
 import rpgMakerRgss from './formats/rpg-maker-rgss';
+import unrealGvas from './formats/unreal-gvas';
 import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
 import unityEs3 from './formats/unity-es3';
@@ -115,6 +116,7 @@ export class SaveDataEngine {
       rpgMakerMz,
       rpgMakerMv,
       rpgMakerRgss,
+      unrealGvas,
       rpgWolfSav,
       unityMonoBin,
       unityEs3,

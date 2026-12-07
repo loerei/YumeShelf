@@ -18,6 +18,7 @@ import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import { UnityAesJsonSaveCodec, UNITY_AES_JSON_WIRE_META } from './unity-aes-json.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
+import { UnrealGvasSaveCodec, GVAS_WIRE_META } from './unreal-gvas.js';
 import {
   isDangerousKey,
   sanitizeDeep,
@@ -38,6 +39,7 @@ import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
+import { applyUnrealGvasDelta } from './schema/unreal-gvas.js';
 import { applyGenericJsonDelta } from './schema/generic-json.js';
 
 export * from './errors.js';
@@ -58,6 +60,7 @@ export * from './unity-aes-json.js';
 export * from './unity-string-extractor.js';
 export * from './es3-key-extractor.js';
 export { RpgMakerRgssSaveCodec, RGSS_WIRE_META, type RpgMakerRgssWireMeta } from './rpg-maker-rgss.js';
+export { UnrealGvasSaveCodec, GVAS_WIRE_META, type UnrealGvasWireMeta } from './unreal-gvas.js';
 export {
   loadRubyMarshal,
   loadAllRubyMarshal,
@@ -137,6 +140,9 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'es3': 'unity-es3',
     'unity-aes-json': 'unity-aes-json',
     'unity-aes': 'unity-aes-json',
+    'unreal-gvas': 'unreal-gvas',
+    'gvas': 'unreal-gvas',
+    'unreal-sav': 'unreal-gvas',
     'generic': 'generic',
   }
 );
@@ -172,6 +178,13 @@ export function detectSaveStrategy(
   }
   if (Boolean(jsonData?.[RGSS_WIRE_META])) {
     return 'rpg-maker-rgss';
+  }
+  if (Boolean(jsonData?.[GVAS_WIRE_META])) {
+    return 'unreal-gvas';
+  }
+
+  if (rawBuffer && UnrealGvasSaveCodec.sniff(rawBuffer)) {
+    return 'unreal-gvas';
   }
 
   // 2. Preserve dedicated non-JSON format invariants
@@ -436,6 +449,11 @@ export async function decodeSaveFile(
     case 'marshal':
       return RpgMakerRgssSaveCodec.decode(rawBuffer, context);
 
+    case 'unreal-gvas':
+    case 'gvas':
+    case 'unreal-sav':
+      return UnrealGvasSaveCodec.decode(rawBuffer, context);
+
     default:
       throw new SaveCodecError(
         `Unsupported save codec strategy: "${strategy}"`,
@@ -520,6 +538,11 @@ export async function encodeSaveFile(
     case 'rvdata2':
     case 'marshal':
       return RpgMakerRgssSaveCodec.encode(jsonData, context);
+
+    case 'unreal-gvas':
+    case 'gvas':
+    case 'unreal-sav':
+      return UnrealGvasSaveCodec.encode(jsonData, context);
 
     default:
       throw new SaveCodecError(
@@ -902,6 +925,17 @@ export async function applySaveUpdates(
 
       case 'rpg-maker-rgss': {
         applyRpgMakerRgssDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
+        break;
+      }
+
+      case 'unreal-gvas': {
+        applyUnrealGvasDelta(
           decoded as Record<string, unknown>,
           tabId,
           key,

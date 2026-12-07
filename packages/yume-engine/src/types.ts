@@ -280,7 +280,8 @@ export type CanonicalSaveStrategy =
   | 'keyed-json'
   | 'flash-sol'
   | 'unity-es3'
-  | 'unity-aes-json';
+  | 'unity-aes-json'
+  | 'unreal-gvas';
 
 export type ShorthandSaveStrategy =
   | 'renpy'
@@ -315,6 +316,8 @@ export type ShorthandSaveStrategy =
   | 'flash'
   | 'es3'
   | 'unity-aes'
+  | 'gvas'
+  | 'unreal-sav'
   | 'generic';
 
 export type SupportedSaveStrategy = CanonicalSaveStrategy | ShorthandSaveStrategy;

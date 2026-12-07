@@ -56,6 +56,18 @@ const BERGAMOT_LANGUAGE_META: Readonly<Record<string, LanguageAliasMeta>> = {
     nativeName: 'Español',
     aliases: ['es', 'spanish', 'español', 'espanol'],
   },
+  ru: {
+    code: 'ru',
+    englishName: 'Russian',
+    nativeName: 'Русский',
+    aliases: ['ru', 'russian', 'русский', 'russkiy'],
+  },
+  pt: {
+    code: 'pt',
+    englishName: 'Portuguese',
+    nativeName: 'Português',
+    aliases: ['pt', 'br', 'portuguese', 'português', 'portugues'],
+  },
 };
 
 function normalizeSearchToken(input: string): string {

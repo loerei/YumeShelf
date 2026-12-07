@@ -72,6 +72,8 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           npm run ensure:playtime-helper
           npm run build:preload
           npm run build:main
@@ -79,7 +81,7 @@ jobs:
           npm run copy:assets
           npm run build:vite
           npm run verify:deps
-          npx electron-builder --win --publish never --config.win.signtoolOptions.sign=./scripts/noop-windows-sign.js
+          pnpm exec electron-builder --win --publish never --config.win.signtoolOptions.sign=./scripts/noop-windows-sign.js
           node scripts/organize-build-output.js
           node scripts/write-release-checksum.js
 
@@ -93,6 +95,7 @@ jobs:
             build_output/nsis/blockmap/YumeShelf-Setup-*.exe.blockmap
             build_output/nsis/sha256/YumeShelf-Setup-*.exe.sha256
           retention-days: 1
+          if-no-files-found: error
 
   build-linux:
     name: Build Linux Packages (AppImage & Tarball)
@@ -161,7 +164,7 @@ jobs:
           npm run copy:assets
           npm run build:vite
           npm run verify:deps
-          npx electron-builder --linux --publish never
+          pnpm exec electron-builder --linux --publish never
           node scripts/organize-build-output.js
           node scripts/write-release-checksum.js
 
@@ -176,6 +179,7 @@ jobs:
             build_output/linux/sha256/YumeShelf-*.AppImage.sha256
             build_output/linux/sha256/YumeShelf-*.tar.gz.sha256
           retention-days: 1
+          if-no-files-found: error
 
   build-macos:
     name: Build macOS Universal Package (arm64 & x64)
@@ -228,7 +232,7 @@ jobs:
           npm run copy:assets
           npm run build:vite
           npm run verify:deps
-          npx electron-builder --mac --universal --publish never
+          pnpm exec electron-builder --mac --universal --publish never
           node scripts/organize-build-output.js
           node scripts/write-release-checksum.js
           cat << 'EOF' > build_output/mac/ForMacBeta.txt
@@ -271,6 +275,7 @@ jobs:
             build_output/mac/sha256/*.sha256
             build_output/mac/ForMacBeta.txt
           retention-days: 1
+          if-no-files-found: error
 
   publish-release:
     name: Consolidate & Publish GitHub Release

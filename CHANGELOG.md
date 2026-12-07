@@ -6,64 +6,28 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.11.0] - working
-
-### What Changed
-- Added Save Editor support for standard Unreal Engine (`.sav`) saves.
-
-### For the Nerds
-- [save-codecs] Added `UnrealGvasSaveCodec` (`unreal-gvas`) supporting legacy GVAS v2 and UE5.4+ GVAS v3 (`FPropertyTypeName`), containers, lossless `__rawBase64` retention, pre-extension `"GVAS"` magic sniffing ahead of Wolf `.sav`, and modular `extractUnrealGvasSchema` / `applyUnrealGvasDelta`.
-- [save-editor] Added `UnrealGvasFormat` ahead of `RpgWolfSavFormat` and updated `RpgWolfSavFormat.match()` to forward `rawData`, `jsonData`, and `options` to `YumeEngine.detectSaveStrategy()`.
-
----
-
-## [2.10.0] - 2026-12-07 — released
-
-### What Changed
-- Supports more encrypted Unity saves.
-- Fixed some saves missing fields in the Save Editor.
-- Fixed false password prompts on some Unity saves.
-
-### For the Nerds
-- [save-codecs] Added `UnityAesJsonSaveCodec` (`unity-aes-json`) and `extractUnityStringLiterals` (IL2CPP `global-metadata.dat` + Mono `#US` heap) to auto-discover AES-CBC/ECB keys from Unity string literals and preserve JSON formatting on round-trip.
-- [save-codecs] Replaced flat generic-JSON schema extraction and delta updates with recursive `extractGenericJsonSchema` and delimiter-safe `applyGenericJsonDelta` (`generic-json.ts`) across `pure-json`, `keyed-json`, `unity-binary-formatter`, `generic`, and `unity-aes-json`.
-- [save-codecs] Updated `UnityEs3SaveCodec.sniff` to reject 16-byte-aligned plain text buffers instead of matching them as AES-CBC.
-- [save-editor] Added `UnityAesJsonFormat` with an `mtime`-invalidated `unityAesKeyCache` and forwarded `AbortSignal` through `SaveDataEngine.loadSave` and `writeSave`.
-
----
-
-## [2.9.0] - 2026-12-07 — released
-
-### What Changed
-- Added Russian (`ru`) and Portuguese (`pt`) offline translation model pairs to Bergamot, and improved automatic source language detection for Spanish, Portuguese, German, and French save labels.
-- Better save folder detection for Unity games.
-
-### For the Nerds
-- [bergamot] Added verified Mozilla Firefox Translations pairs `ru-en`, `en-ru`, `pt-en`, and `en-pt` (with pinned GCS URLs, byte sizes, and SHA-256 digests) to `BERGAMOT_MODEL_MANIFEST`, added `ru`/`pt` search aliases in `BergamotLanguageCombobox.tsx`, and upgraded `detectBergamotSourceLang` with NFC normalization, strict Vietnamese-exclusive diacritic detection (avoiding `â`/`ê`/`ô` collisions with French/Portuguese), and lightweight Latin-script scoring for `es`/`pt`/`de`/`fr` with installed-pair tie-breaking.
-- [deps] Upgraded `@types/node` to `^26.6.11` across all workspace packages, bumped 13 patch/minor dependencies (including `vite`, `vitest`, `electron-builder`, `electron-updater`, `js-yaml`, `semver`, `@tanstack/react-virtual`), raised `engines.node` to `>=22.12.0` to match Vite/Vitest minimums, and removed 3 unused deprecated packages (`@types/dotenv`, `@types/electron`, `lodash.isequal`).
-- [deps] Upgraded runtime and dev major dependencies to `latest`: `argparse` (`2.0.1` -> `^3.0.4`), `dotenv` (`17.4.2` -> `^18.0.10`), `fs-extra` (`10.1.0` -> `^11.4.1`), and `concurrently` (`9.2.4` -> `^10.1.0`).
-- [deps] Upgraded `typescript` (`6.0.3` -> `^7.0.2`) and `tsup` (`8.5.1` -> `^9.0.0`) across all workspace packages; switched `@yumeshelf/engine` and `@yumeshelf/translator` declaration builds from `tsup` `rollup-plugin-dts` to native `tsc --emitDeclarationOnly` with `tsBuildInfoFile` inside `dist/`, and updated `@yumeshelf/translator/bergamot` declaration path to `./dist/bergamot/index.d.ts`.
-- [ci] Upgraded GitHub Actions in `.github/workflows/` (`test.yml`, `release.yml`, `sonarcloud.yml`) from `@v4` to their latest major versions (`actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `actions/cache@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/setup-dotnet@v6`) to eliminate `node20` runner deprecation annotations.
-- [deps] Removed unused `web-tree-sitter` (`^0.20.8`) from `devDependencies` (its former consumer `docs/tools/generate-repo-map.js` no longer exists).
-- [deps] Upgraded `electron` (`29.4.6` -> `^45.6.1`, Chromium `156`, Node `24.23.0`), removed the obsolete `overrides.yauzl` workaround from `pnpm-workspace.yaml`, updated transitive `node-abi` (`4.43.0`, Electron 45 ABI `150`) for `electron-builder`, migrated `webContents` `console-message` listeners in `main-window.ts` and `save-editor.controller.ts` to Electron 35+ event properties, and configured `ELECTRON_OVERRIDE_DIST_PATH` in `test:node` to avoid parallel lazy-download races under `node --test`.
-- [fix] Updated `resolveUnitySave` in `@yumeshelf/engine` to detect Unity + Utage portable (`<exeDir>/Utage/Save*`) and `LocalLow` (`Save*`) save folders and recognize extensionless Utage save files (`save0..N`, `saveAuto`, `system`) via `UNITY_SAVE_PATTERNS`, preventing `Player.log`-only `LocalLow` directories from outranking active Utage save folders.
-- [fix] Updated `resolveUnitySave` and `rankSaveCandidates` in `@yumeshelf/engine` to scan `<exeDir>`, `<Data>/`, and `<Data>/StreamingAssets/` against `SAVE_DIR_NAMES` (catching singular `<Game>_Data/Save` and case variants across OSes with `realpath` containment) and award a populated-folder ranking bonus so directories containing real save files always outrank empty or `Player.log`-only folders.
-
----
-
-## [2.8.0] - 2026-12-07 — released
+## [2.8.0] - working
 
 ### What Changed
 Don't want to set up API keys or hit rate limits just to translate save labels?
-- Added Offline MT (Bergamot) as the recommended local translation provider in Settings > Save Editor (no API key or internet needed after downloading models).
+- Added offline translation (Bergamot) in Settings > Save Editor (no API key or internet needed after downloading models), including Russian and Portuguese pairs and better automatic language detection for Spanish, Portuguese, German, and French.
+- Added Save Editor support for standard Unreal Engine (`.sav`) saves.
+- Supports more encrypted Unity saves and better save folder detection for Unity games.
+- Fixed some saves missing fields in the Save Editor and false password prompts on some Unity saves.
 
 ### For the Nerds
-- [bergamot] Added pinned 14-pair manifest and direct/pivot route planner (`packages/yume-translator/src/bergamot/model-manifest.ts`) plus streaming SHA-256 verified downloader/storage manager with HTTPS host allowlist, redirect validation, byte-ceiling guard, atomic swap/rollback, and MultiOS retry seams (`packages/yume-translator/src/bergamot/model-manager.ts`).
-- [translator] Extracted headless Bergamot core (`model-manifest`, `model-manager`, `bergamot-worker`, `bergamot-worker-host`, `bergamot-provider`, and `bergamot-translator` contracts) into the `@yumeshelf/translator/bergamot` subpath (`packages/yume-translator/src/bergamot/`) with dual ESM/CJS builds and thin Electron host adapters in `src/main/save-editor/bergamot/`.
-- [worker] Added isolated Electron `utilityProcess` Marian WASM worker (`bergamot-worker.ts`, `MAX_LOADED_MODELS = 2` LRU, `app.asar.unpacked` resolution), 4-state `BergamotWorkerHost` (`idle | starting | ready | stopping`, idle auto-unload timer, `before-quit` teardown), and `BergamotTranslationProvider` (`bergamot-provider.ts`) wired into `SaveEditorTranslationOrchestrator` and `asarUnpack`.
-- [ipc] Added `translation-error-wire.ts` error codec preserving `TranslationError` codes and `missingPairs` across IPC, `BergamotIpcController` (`bergamot.controller.ts`) with 6 channels, 10 Hz progress throttling, concurrency/unload locks, and `sanitizeUserPaths`, plus typed preload bindings (`src/preload.ts`, `src/shared/types/ipc.d.ts`).
-- [renderer] Added `useBergamotModels.ts`, `BergamotModelPanel.tsx`, alias-searchable `BergamotLanguageCombobox.tsx`, and hover-scrolling `MarqueeSelect.tsx` in Settings > Save Editor (`SettingsSaveEditorTab.tsx`, `SettingsModal.tsx`, `src/styles/settings.css`) with Quick Install batch queue (max 2 concurrent downloads + cancel), collapsible `Installed & Active Models`, two-step delete confirmation, wire error decoding in `SaveEditorSearchBar.tsx`, and 5-locale parity (`en`, `ja`, `zh`, `vi`, `en.sample`).
-- [engine/ci] Refactored `safeJsonParse` and `sanitizeDeep` (`packages/yume-engine/src/save-codecs/sanitize.ts`) to iterative left-to-right DFS with cycle tracking and sparse-array preservation for Node 26 compatibility, upgraded GitHub Actions test/release workflows to Node 26, added a `yauzl: ^3.3.1` override in `pnpm-workspace.yaml` to fix `extract-zip` silent truncation of Electron binaries on Node 26, and isolated `save-editor.controller.test.ts` from the Electron binary.
+- [save-codecs] Added `UnrealGvasSaveCodec` (`unreal-gvas`) supporting legacy GVAS v2 and UE5.4+ GVAS v3 (`FPropertyTypeName`), containers, lossless `__rawBase64` retention, pre-extension `"GVAS"` magic sniffing ahead of Wolf `.sav`, and modular `extractUnrealGvasSchema` / `applyUnrealGvasDelta`.
+- [save-codecs] Added `UnityAesJsonSaveCodec` (`unity-aes-json`) and `extractUnityStringLiterals` (IL2CPP `global-metadata.dat` + Mono `#US` heap) to auto-discover AES-CBC/ECB keys from Unity string literals and preserve JSON formatting on round-trip.
+- [save-codecs] Replaced flat generic-JSON schema extraction and delta updates with recursive `extractGenericJsonSchema` and delimiter-safe `applyGenericJsonDelta` (`generic-json.ts`) across `pure-json`, `keyed-json`, `unity-binary-formatter`, `generic`, and `unity-aes-json`; updated `UnityEs3SaveCodec.sniff` to reject 16-byte-aligned plain text buffers.
+- [save-editor] Added `UnrealGvasFormat` ahead of `RpgWolfSavFormat` (forwarding `rawData`, `jsonData`, and `options` in `RpgWolfSavFormat.match()`), added `UnityAesJsonFormat` with an `mtime`-invalidated `unityAesKeyCache`, and forwarded `AbortSignal` through `SaveDataEngine.loadSave` and `writeSave`.
+- [bergamot] Added pinned 18-pair manifest (including verified `ru-en`, `en-ru`, `pt-en`, `en-pt` pairs) and direct/pivot route planner (`packages/yume-translator/src/bergamot/model-manifest.ts`), streaming SHA-256 verified downloader/storage manager with HTTPS host allowlist and atomic swap/rollback (`model-manager.ts`), and `detectBergamotSourceLang` with NFC normalization, Vietnamese-exclusive diacritic detection, and Latin-script scoring (`es`/`pt`/`de`/`fr`).
+- [translator] Extracted headless Bergamot core into `@yumeshelf/translator/bergamot` (`packages/yume-translator/src/bergamot/`) with dual ESM/CJS builds and thin Electron host adapters in `src/main/save-editor/bergamot/`.
+- [worker] Added isolated Electron `utilityProcess` Marian WASM worker (`bergamot-worker.ts`, `MAX_LOADED_MODELS = 2` LRU, `app.asar.unpacked` resolution), 4-state `BergamotWorkerHost`, and `BergamotTranslationProvider` wired into `SaveEditorTranslationOrchestrator` and `asarUnpack`.
+- [ipc] Added `translation-error-wire.ts` error codec, `BergamotIpcController` (`bergamot.controller.ts`) with 6 channels, 10 Hz progress throttling, concurrency/unload locks, and `sanitizeUserPaths`, plus typed preload bindings (`src/preload.ts`, `src/shared/types/ipc.d.ts`).
+- [renderer] Added `useBergamotModels.ts`, `BergamotModelPanel.tsx`, alias-searchable `BergamotLanguageCombobox.tsx`, and hover-scrolling `MarqueeSelect.tsx` in Settings > Save Editor with Quick Install batch queue, collapsible `Installed & Active Models`, two-step delete confirmation, wire error decoding in `SaveEditorSearchBar.tsx`, and 5-locale parity (`en`, `ja`, `zh`, `vi`, `en.sample`).
+- [resolver] Updated `resolveUnitySave` and `rankSaveCandidates` in `@yumeshelf/engine` to detect Unity + Utage portable (`<exeDir>/Utage/Save*`) and `LocalLow` (`Save*`) folders, recognize extensionless Utage saves (`save0..N`, `saveAuto`, `system`), scan `<exeDir>`, `<Data>/`, and `<Data>/StreamingAssets/` against `SAVE_DIR_NAMES`, and award a populated-folder ranking bonus over empty or `Player.log`-only folders.
+- [deps] Upgraded `electron` (`29.4.6` -> `^45.6.1`), `typescript` (`6.0.3` -> `^7.0.2`), `tsup` (`8.5.1` -> `^9.0.0`, native `tsc --emitDeclarationOnly` declarations), `@types/node` (`^26.6.11`), `argparse`, `dotenv`, `fs-extra`, `concurrently`, and 13 patch/minor dependencies; raised `engines.node` to `>=22.12.0`, migrated `webContents` `console-message` listeners to Electron 35+ event properties, and removed unused `web-tree-sitter`, `@types/dotenv`, `@types/electron`, and `lodash.isequal`.
+- [engine/ci] Refactored `safeJsonParse` and `sanitizeDeep` to iterative DFS for Node 26 compatibility, upgraded GitHub Actions workflows (`test.yml`, `release.yml`, `sonarcloud.yml`) to Node 26 and latest action major versions, switched `release.yml` to `pnpm exec electron-builder` with fail-fast Windows build and `if-no-files-found: error`, and isolated `save-editor.controller.test.ts` from the Electron binary.
 
 ---
 

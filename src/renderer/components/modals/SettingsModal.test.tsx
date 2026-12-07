@@ -88,6 +88,7 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     getAppVersion: vi.fn().mockResolvedValue('1.2.3'),
     openExternalUrl: vi.fn(),
     logAppUpdateDebug: vi.fn(),
+    checkForAppUpdate: vi.fn().mockResolvedValue({ attempted: true, available: false }),
     startAppUpdateDownload: vi.fn(),
     restartAndInstallAppUpdate: vi.fn(),
     scheduleAppUpdateNextLaunch: vi.fn(),
@@ -1104,6 +1105,103 @@ describe('SettingsModal', () => {
     fireEvent.change(langPackUpdatesSelect!, { target: { value: 'off' } });
     expect(storage.getItem('yumeshelf_language_pack_updates_pref')).toBe('off');
     expect(screen.getByText('Language pack update preference saved')).toBeInTheDocument();
+  });
+
+  it('checks for app updates manually, prevents duplicate in-flight checks, and shows up-to-date status', async () => {
+    let resolveCheck: ((value: { attempted: boolean; available: boolean }) => void) | undefined;
+    const checkForAppUpdate = vi.fn(
+      () =>
+        new Promise<{ attempted: boolean; available: boolean }>((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+    const electronAPI = createMockElectronAPI({ checkForAppUpdate });
+
+    renderSettingsModal({ electronAPI });
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+
+    const checkBtn = screen.getByRole('button', { name: 'Check for updates' });
+    fireEvent.click(checkBtn);
+    fireEvent.click(checkBtn);
+
+    expect(checkForAppUpdate).toHaveBeenCalledTimes(1);
+    expect(checkBtn).toBeDisabled();
+    expect(checkBtn).toHaveTextContent('Checking...');
+
+    resolveCheck?.({ attempted: true, available: false });
+
+    await waitFor(() => {
+      expect(screen.getByText('You are up to date.')).toBeInTheDocument();
+    });
+    expect(checkBtn).not.toBeDisabled();
+  });
+
+  it('allows manual update check when App Updates is Off and reports available version', async () => {
+    const storage = createMemoryStorage({ yumeshelf_app_updates_pref: 'off' });
+    const checkForAppUpdate = vi.fn().mockResolvedValue({
+      attempted: true,
+      available: true,
+      version: '2.9.0',
+    });
+    const electronAPI = createMockElectronAPI({ checkForAppUpdate });
+
+    renderSettingsModal({ electronAPI, storage });
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+
+    expect((document.getElementById('app-updates-select') as HTMLSelectElement).value).toBe('off');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Update available (v2.9.0).')).toBeInTheDocument();
+    });
+  });
+
+  it('shows unsupported fallback with Open Releases action, offline, and error states', async () => {
+    const openAppUpdateDownloadPage = vi.fn().mockResolvedValue({ ok: true });
+    const checkForAppUpdate = vi
+      .fn()
+      .mockResolvedValueOnce({
+        attempted: true,
+        available: false,
+        fallbackReason: 'unsupported-platform',
+      })
+      .mockResolvedValueOnce({
+        attempted: true,
+        available: false,
+        offline: true,
+        fallbackReason: 'offline',
+      })
+      .mockRejectedValueOnce(new Error('network failure'));
+    const electronAPI = createMockElectronAPI({
+      checkForAppUpdate,
+      openAppUpdateDownloadPage,
+    });
+
+    renderSettingsModal({ electronAPI });
+    fireEvent.click(screen.getByRole('tab', { name: 'Updates' }));
+
+    const checkBtn = screen.getByRole('button', { name: 'Check for updates' });
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByText('Automatic updates are not available in this build.')
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Releases' }));
+    expect(openAppUpdateDownloadPage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText('You are offline.')).toBeInTheDocument();
+    });
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText('Could not check for updates.')).toBeInTheDocument();
+    });
   });
 
   it('enforces stylesheet contract in src/styles/settings.css', () => {

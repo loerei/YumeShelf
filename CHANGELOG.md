@@ -6,6 +6,16 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.9.0] - working
+
+### What Changed
+- Added a **Check for updates** button in Settings > Updates so you can check for new app versions manually, even when automatic updates are turned off.
+
+### For the Nerds
+- [updates] Exposed `checkForAppUpdate` (`update:check` IPC) in `src/preload.ts` and `src/shared/types/ipc.d.ts`, and wired manual update checking with in-flight deduplication and inline status feedback (`up-to-date`, `available`, `offline`, `unsupported` with Releases fallback link, and `error`) in `SettingsUpdatesTab` and `SettingsModal`.
+
+---
+
 ## [2.8.0] - 2026-12-07 — released
 
 ### What Changed

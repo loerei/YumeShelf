@@ -55,6 +55,7 @@ const api: ElectronAPI = {
     getAppVersion: () => ipcRenderer.invoke('get-app-version'),
     openExternalUrl: (url: string) => ipcRenderer.invoke('open-external-url', url),
     logAppUpdateDebug: (message: string) => ipcRenderer.invoke('log-app-update-debug', message),
+    checkForAppUpdate: () => ipcRenderer.invoke('update:check'),
     startAppUpdateDownload: () => ipcRenderer.invoke('start-app-update-download'),
     restartAndInstallAppUpdate: () => ipcRenderer.invoke('restart-and-install-app-update'),
     scheduleAppUpdateNextLaunch: () => ipcRenderer.invoke('schedule-app-update-next-launch'),

@@ -2,6 +2,8 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as path from 'path';
 import { SaveCodecError, YumeEngine } from '@yumeshelf/engine';
+import { TranslationError } from '@yumeshelf/translator';
+import { parseTranslationIpcError } from '../../../shared/translation-error-wire';
 import { SaveEditorIpcController } from './save-editor.controller';
 import { createSaveEditorService } from '../../save-editor/index';
 
@@ -2337,6 +2339,159 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             expect(writeFile).toHaveBeenCalledWith(targetOut, '{"fields":[]}', 'utf8');
             expect(res.ok).toBe(true);
             expect(res.canceled).toBe(false);
+        });
+    });
+
+    describe('Bergamot translation provider & wire error propagation', () => {
+        it('save-editor:test-translation-provider preserves MODEL_MISSING and WORKER_CRASHED error codes', async () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                const testProvider = vi
+                    .fn()
+                    .mockResolvedValueOnce({
+                        ok: false,
+                        code: 'MODEL_MISSING',
+                        error: 'Missing local models: ja-en',
+                    })
+                    .mockResolvedValueOnce({
+                        ok: false,
+                        code: 'WORKER_CRASHED',
+                        error: 'Worker exited with code 1',
+                    })
+                    .mockRejectedValueOnce(
+                        new TranslationError('MODEL_MISSING', 'Missing model under C:\\Users\\alice\\AppData\\models', {
+                            missingPairs: ['ja-en'],
+                        })
+                    )
+                    .mockRejectedValueOnce(new TranslationError('WORKER_CRASHED', 'Worker crashed'));
+
+                const { handlers } = createIpcHarness({
+                    saveEditorTranslationOrchestrator: { testProvider },
+                });
+                const handler = handlers.get('save-editor:test-translation-provider')!;
+
+                expect(await handler({}, { provider: 'bergamot' })).toEqual({
+                    ok: false,
+                    errorCode: 'MODEL_MISSING',
+                    message: 'Missing local models: ja-en',
+                });
+
+                expect(await handler({}, { provider: 'bergamot' })).toEqual({
+                    ok: false,
+                    errorCode: 'WORKER_CRASHED',
+                    message: 'Worker exited with code 1',
+                });
+
+                const thrownMissing = await handler({}, { provider: 'bergamot' });
+                expect(thrownMissing.ok).toBe(false);
+                expect(thrownMissing.errorCode).toBe('MODEL_MISSING');
+                expect(thrownMissing.message).not.toContain('alice');
+                expect(thrownMissing.message).toContain('<USER_DIR>');
+
+                expect(await handler({}, { provider: 'bergamot' })).toEqual({
+                    ok: false,
+                    errorCode: 'WORKER_CRASHED',
+                    message: 'Worker crashed',
+                });
+            } finally {
+                errSpy.mockRestore();
+            }
+        });
+
+        it('save-editor:translate-batch encodes TranslationError wire payload with missingPairs and sanitized paths', async () => {
+            const translateBatch = vi
+                .fn()
+                .mockRejectedValueOnce(
+                    new TranslationError(
+                        'MODEL_MISSING',
+                        'Missing models in C:\\Users\\alice\\AppData\\Local\\bergamot',
+                        { missingPairs: ['ja-en', 'en-vi'] }
+                    )
+                )
+                .mockRejectedValueOnce(new TranslationError('WORKER_CRASHED', 'Bergamot worker crashed'));
+
+            const { handlers } = createIpcHarness({
+                saveEditorTranslationOrchestrator: { translateBatch },
+            });
+            const handler = handlers.get('save-editor:translate-batch')!;
+
+            let caughtMissing: unknown;
+            try {
+                await handler({}, { texts: ['勇者'], targetLang: 'vi' });
+            } catch (err) {
+                caughtMissing = err;
+            }
+            expect(caughtMissing).toBeInstanceOf(Error);
+            const parsedMissing = parseTranslationIpcError(caughtMissing);
+            expect(parsedMissing).toEqual({
+                code: 'MODEL_MISSING',
+                message: expect.stringContaining('<USER_DIR>'),
+                missingPairs: ['ja-en', 'en-vi'],
+            });
+            expect(parsedMissing?.message).not.toContain('alice');
+
+            let caughtCrashed: unknown;
+            try {
+                await handler({}, { texts: ['勇者'], targetLang: 'en' });
+            } catch (err) {
+                caughtCrashed = err;
+            }
+            expect(parseTranslationIpcError(caughtCrashed)).toEqual({
+                code: 'WORKER_CRASHED',
+                message: 'Bergamot worker crashed',
+            });
+        });
+
+        it('save-editor:update-translation-config forwards valid bergamot.idleTimeoutMs and rejects invalid boundary values', async () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            try {
+                const updateConfig = vi.fn(async (patch: any) => ({
+                    config: {
+                        provider: patch.provider ?? 'bergamot',
+                        ...(patch.bergamot ? { bergamot: patch.bergamot } : {}),
+                    },
+                    secretStatus: {
+                        persistenceMode: 'os-keychain' as const,
+                        configured: { azure: false, deepl: false, openai: false },
+                    },
+                }));
+
+                const { handlers } = createIpcHarness({
+                    saveEditorTranslationOrchestrator: { updateConfig },
+                });
+                const handler = handlers.get('save-editor:update-translation-config')!;
+
+                const okRes = await handler({}, { provider: 'bergamot', bergamot: { idleTimeoutMs: 120_000 } });
+                expect(updateConfig).toHaveBeenCalledTimes(1);
+                expect(updateConfig).toHaveBeenCalledWith({
+                    provider: 'bergamot',
+                    bergamot: { idleTimeoutMs: 120_000 },
+                });
+                expect(okRes.config).toEqual({
+                    provider: 'bergamot',
+                    bergamot: { idleTimeoutMs: 120_000 },
+                });
+
+                updateConfig.mockClear();
+
+                for (const badPayload of [
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: -1 } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: 0 } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: Number.NaN } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: Number.POSITIVE_INFINITY } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: Number.NEGATIVE_INFINITY } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: '120000' } },
+                    { provider: 'bergamot', bergamot: { idleTimeoutMs: null } },
+                    { provider: 'bergamot', bergamot: 'invalid' },
+                    { provider: 'bergamot', bergamot: null },
+                    { provider: 'bergamot', bergamot: [] },
+                ]) {
+                    await expect(handler({}, badPayload)).rejects.toThrow('invalid-payload');
+                }
+                expect(updateConfig).not.toHaveBeenCalled();
+            } finally {
+                errSpy.mockRestore();
+            }
         });
     });
 });

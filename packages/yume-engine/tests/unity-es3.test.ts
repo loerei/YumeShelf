@@ -804,7 +804,11 @@ describe('UnityEs3SaveCodec & Schema', () => {
           false,
           `${label}: UnityEs3SaveCodec.sniff should be false`
         );
-        if (label === 'Ruby Marshal (04 08 + type tag)' || label === 'Flash LSO (00 bf + TCSO)') {
+        if (
+          label === 'Ruby Marshal (04 08 + type tag)' ||
+          label === 'Flash LSO (00 bf + TCSO)' ||
+          label === 'Unreal GVAS'
+        ) {
           assert.notEqual(
             detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
             'unity-es3',

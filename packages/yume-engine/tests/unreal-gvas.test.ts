@@ -1,11 +1,32 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import {
   UnrealGvasSaveCodec,
   GVAS_WIRE_META,
-  type GvasWireMeta,
-} from '../src/save-codecs/unreal-gvas.ts';
-import { SaveCodecError } from '../src/save-codecs/errors.ts';
+  SaveCodecError,
+  YumeEngine,
+  detectSaveStrategy,
+  decodeSaveFile,
+  encodeSaveFile,
+  extractSaveSchema,
+  applySaveUpdates,
+  type CanonicalSaveStrategy,
+  type ShorthandSaveStrategy,
+  type SupportedSaveStrategy,
+  type UnrealGvasWireMeta,
+} from '../dist/index.js';
+
+const require = createRequire(import.meta.url);
+
+// Compile-time strategy type assertions
+const _canonicalGvas = 'unreal-gvas' satisfies CanonicalSaveStrategy;
+const _shorthandGvas = 'gvas' satisfies ShorthandSaveStrategy;
+const _shorthandUnrealSav = 'unreal-sav' satisfies ShorthandSaveStrategy;
+const _supportedGvas: SupportedSaveStrategy = _canonicalGvas;
+// @ts-expect-error invalid strategy literal must be rejected
+const _invalidCanonical: CanonicalSaveStrategy = 'not-a-valid-strategy';
+void [_canonicalGvas, _shorthandGvas, _shorthandUnrealSav, _supportedGvas, _invalidCanonical];
 
 // --- Binary Builder Helpers for Synthetic GVAS Fixtures ---
 
@@ -470,7 +491,126 @@ describe('UnrealGvasSaveCodec', () => {
     assertParseFailed(() => UnrealGvasSaveCodec.encode({ foo: 1 }), 'encode without GVAS_WIRE_META');
 
     const ok = UnrealGvasSaveCodec.decode(validSmall);
-    assert.ok((ok as Record<symbol, unknown>)[GVAS_WIRE_META] as GvasWireMeta);
+    assert.ok((ok as Record<symbol, unknown>)[GVAS_WIRE_META] as UnrealGvasWireMeta);
     assert.equal(Object.keys(ok).includes(String(GVAS_WIRE_META)), false);
+  });
+
+  it('supports dual-format CJS/ESM entrypoint with shared GVAS_WIRE_META and SaveCodecError identity', () => {
+    const cjs = require('../dist/index.cjs');
+    assert.equal(cjs.GVAS_WIRE_META, GVAS_WIRE_META);
+
+    const raw = Buffer.concat([
+      buildGvasHeader({ saveGameFileVersion: 3, packageVersionUE5: 1012, rootSerializationControl: 0 }),
+      v3Tag('Score', typeNameNode('IntProperty'), i32(77)),
+      fstr('None'),
+    ]);
+    const decoded = cjs.UnrealGvasSaveCodec.decode(raw);
+    assert.equal(decoded.Score, 77);
+
+    let caught: unknown;
+    try {
+      cjs.UnrealGvasSaveCodec.decode(Buffer.from('BAD_MAGIC'));
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof cjs.SaveCodecError);
+  });
+
+  it('routes GVAS via Step 1 wire-meta and pre-Step 2 magic sniffing without breaking Wolf .sav fallback', async () => {
+    const gvasBuf = Buffer.concat([
+      buildGvasHeader({ saveGameFileVersion: 3, packageVersionUE5: 1012, rootSerializationControl: 0 }),
+      v3Tag('Level', typeNameNode('IntProperty'), i32(5)),
+      fstr('None'),
+    ]);
+    const decoded = UnrealGvasSaveCodec.decode(gvasBuf);
+    const wolfBuf = Buffer.alloc(32, 0x00);
+
+    // Step 1: wire-meta
+    assert.equal(detectSaveStrategy('slot.sav', undefined, decoded), 'unreal-gvas');
+    // Pre-Step 2: magic bytes across .sav, .bin, and undefined filename
+    assert.equal(detectSaveStrategy('slot.sav', gvasBuf), 'unreal-gvas');
+    assert.equal(detectSaveStrategy('slot.bin', gvasBuf), 'unreal-gvas');
+    assert.equal(detectSaveStrategy(undefined, gvasBuf), 'unreal-gvas');
+    // Step 2 fallback: Wolf .sav and extension-only .sav
+    assert.equal(detectSaveStrategy('slot.sav', wolfBuf), 'wolf-sav');
+    assert.equal(detectSaveStrategy('slot.sav'), 'wolf-sav');
+    assert.equal(YumeEngine.detectSaveStrategy('slot.sav', gvasBuf), 'unreal-gvas');
+
+    // decodeSaveFile / encodeSaveFile across all three strategy aliases
+    for (const strat of ['unreal-gvas', 'gvas', 'unreal-sav'] as const) {
+      const dec = await decodeSaveFile(strat, gvasBuf);
+      assert.equal(dec.Level, 5);
+      const enc = await encodeSaveFile(strat, dec);
+      assert.equal(Buffer.compare(enc, gvasBuf), 0);
+    }
+  });
+
+  it('extracts GVAS schema and applies surgical updates with security, reserved-key, and opaque-blob guards', async () => {
+    const innerStruct = Buffer.concat([
+      v3Tag('HP', typeNameNode('IntProperty'), i32(100)),
+      fstr('None'),
+    ]);
+    const raw = Buffer.concat([
+      buildGvasHeader({ saveGameFileVersion: 3, packageVersionUE5: 1012, rootSerializationControl: 0 }),
+      v3Tag('EndingCode', typeNameNode('IntProperty'), i32(1)),
+      v3Tag('variables', typeNameNode('IntProperty'), i32(55)),
+      v3Tag('switches', typeNameNode('BoolProperty'), Buffer.alloc(0), 0x10),
+      v3Tag('Preset', typeNameNode('ByteProperty', [typeNameNode('GlobalPreset')]), fstr('GlobalPreset::NewEnumerator0')),
+      v3Tag('Stats', typeNameNode('StructProperty', [typeNameNode('FStats')]), innerStruct),
+      v3Tag('Scores', typeNameNode('ArrayProperty', [typeNameNode('IntProperty')]), Buffer.concat([i32(2), i32(10), i32(20)])),
+      v3Tag('OpaqueBlob', typeNameNode('DelegateProperty'), Buffer.from([0xaa, 0xbb])),
+      fstr('None'),
+    ]);
+
+    const decoded = UnrealGvasSaveCodec.decode(raw);
+    decoded.$type = 'InjectedType';
+    decoded._userMappings = { EndingCode: 'Ending' };
+
+    const schema = extractSaveSchema('unreal-gvas', decoded);
+    const byId = new Map(schema.fields.map((f) => [f.id, f]));
+    assert.equal(byId.get('variables:EndingCode')?.value, 1);
+    assert.equal(byId.get('variables:variables')?.value, 55);
+    assert.equal(byId.get('variables:switches')?.value, true);
+    assert.equal(byId.get('variables:Preset')?.value, 'GlobalPreset::NewEnumerator0');
+    assert.equal(byId.get('variables:Stats.HP')?.value, 100);
+    assert.equal(byId.get('variables:Scores[1]')?.value, 20);
+    assert.equal(byId.has('variables:$type'), false);
+    assert.equal(byId.has('variables:_userMappings'), false);
+    assert.equal(byId.has('variables:OpaqueBlob.__rawBase64'), false);
+
+    // Surgical update round-trip + rejection of reserved/opaque/prototype-pollution keys
+    const updatedBuf = await applySaveUpdates('unreal-gvas', raw, {
+      'variables:EndingCode': 42,
+      'variables:variables': 99,
+      'variables:switches': false,
+      'variables:Stats.HP': 250,
+      'variables:Scores[1]': 88,
+      'variables:$type': 'Hacked',
+      'variables:_userMappings': 'Hacked',
+      'variables:OpaqueBlob.__rawBase64': 'AAAA',
+      'variables:__proto__.polluted': true,
+      'variables:constructor.prototype.polluted': true,
+    });
+
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+    const redecoded = UnrealGvasSaveCodec.decode(updatedBuf);
+    assert.equal(redecoded.EndingCode, 42);
+    assert.equal(redecoded.variables, 99);
+    assert.equal(redecoded.switches, false);
+    assert.deepEqual(redecoded.Stats, { HP: 250 });
+    assert.deepEqual(redecoded.Scores, [10, 88]);
+    assert.deepEqual(redecoded.OpaqueBlob, { __rawBase64: Buffer.from([0xaa, 0xbb]).toString('base64') });
+
+    // Cycle & shouldCancel guards
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    const cyclicSchema = extractSaveSchema('unreal-gvas', cyclic);
+    assert.equal(cyclicSchema.fields.length, 1);
+
+    assertParseFailed(
+      () => extractSaveSchema('unreal-gvas', decoded, { shouldCancel: () => true }),
+      'shouldCancel guard'
+    );
   });
 });

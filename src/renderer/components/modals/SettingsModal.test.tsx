@@ -477,7 +477,7 @@ describe('SettingsModal', () => {
         expect(electronAPI.getTranslationConfig).toHaveBeenCalledTimes(1);
         expect(electronAPI.getTranslationCacheStats).toHaveBeenCalledTimes(1);
         expect(
-          (document.getElementById('save-editor-translation-provider-select') as HTMLSelectElement).value
+          document.getElementById('save-editor-translation-provider-select')?.getAttribute('data-value')
         ).toBe('deepl');
         expect(screen.getByText('42 cached entries')).toBeTruthy();
       });

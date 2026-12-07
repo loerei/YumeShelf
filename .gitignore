@@ -2,6 +2,7 @@
 node_modules/
 
 dist/
+*.tsbuildinfo
 build_output/
 build/installer-shell-dist/
 *.exe

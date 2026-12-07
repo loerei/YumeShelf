@@ -1,3 +1,5 @@
+import type { BergamotModelManager } from '../save-editor/bergamot/model-manager';
+import type { BergamotWorkerHost } from '../save-editor/bergamot/bergamot-worker-host';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export function attachProcessDiagnostics(app: any): void {
@@ -29,6 +31,8 @@ export interface MainRuntimeConfig {
     saveFolderResolver: any;
     saveEditorService: any;
     saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
+    bergamotModelManager?: BergamotModelManager;
+    bergamotWorkerHost?: BergamotWorkerHost;
     translationService: any;
     shell: any;
     startupServices: any;
@@ -50,6 +54,8 @@ export async function startMainRuntime({
     saveFolderResolver,
     saveEditorService,
     saveEditorTranslationOrchestrator,
+    bergamotModelManager,
+    bergamotWorkerHost,
     translationService,
     shell,
     startupServices,
@@ -70,6 +76,8 @@ export async function startMainRuntime({
         saveFolderResolver,
         saveEditorService,
         saveEditorTranslationOrchestrator,
+        bergamotModelManager,
+        bergamotWorkerHost,
         translationService,
         startupServices,
         defaultGamesDir: paths.defaultGamesDir,

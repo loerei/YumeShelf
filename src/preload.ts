@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { LibraryConfig } from './shared/types/game';
 import type {
     AppUpdateStatusPayload,
+    BergamotDownloadProgressEvent,
     BootStatusPayload,
     ElectronAPI,
     GamePlaytimeUpdatedPayload,
@@ -140,6 +141,25 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:get-translation-cache-stats', lang),
     clearTranslationCache: (lang?: string) =>
         ipcRenderer.invoke('save-editor:clear-translation-cache', lang),
+    bergamotListModels: () =>
+        ipcRenderer.invoke('save-editor:bergamot-list-models'),
+    bergamotDownloadModel: (pairId: string) =>
+        ipcRenderer.invoke('save-editor:bergamot-download-model', pairId),
+    bergamotCancelDownload: (pairId: string) =>
+        ipcRenderer.invoke('save-editor:bergamot-cancel-download', pairId),
+    bergamotDeleteModel: (pairId: string) =>
+        ipcRenderer.invoke('save-editor:bergamot-delete-model', pairId),
+    bergamotRuntimeStatus: () =>
+        ipcRenderer.invoke('save-editor:bergamot-runtime-status'),
+    bergamotUnload: () =>
+        ipcRenderer.invoke('save-editor:bergamot-unload'),
+    onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: BergamotDownloadProgressEvent) => callback(payload);
+        ipcRenderer.on('save-editor:bergamot-download-progress', handler);
+        return () => {
+            ipcRenderer.removeListener('save-editor:bergamot-download-progress', handler);
+        };
+    },
     // System Startup & Tray Settings
     isDev: () => ipcRenderer.invoke('is-dev'),
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => ipcRenderer.invoke('set-auto-launch', enabled),

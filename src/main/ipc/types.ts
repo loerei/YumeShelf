@@ -1,4 +1,6 @@
 import { App, IpcMain, Shell } from 'electron';
+import type { BergamotModelManager } from '../save-editor/bergamot/model-manager';
+import type { BergamotWorkerHost } from '../save-editor/bergamot/bergamot-worker-host';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export interface RegisterIpcOptions {
@@ -16,6 +18,8 @@ export interface RegisterIpcOptions {
     saveFolderResolver: any;
     saveEditorService: any;
     saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
+    bergamotModelManager?: BergamotModelManager;
+    bergamotWorkerHost?: BergamotWorkerHost;
     translationService: any;
     startupServices: any;
     defaultGamesDir: string;
@@ -23,4 +27,5 @@ export interface RegisterIpcOptions {
     diagnosticBufferCapacity?: number;
     platform?: NodeJS.Platform;
     fetchFn?: typeof fetch;
+    now?: () => number;
 }

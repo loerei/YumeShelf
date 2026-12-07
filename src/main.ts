@@ -233,6 +233,8 @@ app.whenReady().then(async () => {
         categoryState,
         saveEditorService,
         saveEditorTranslationOrchestrator,
+        bergamotModelManager,
+        bergamotWorkerHost,
         translationService,
         logStartupDiagnostics,
         paths,

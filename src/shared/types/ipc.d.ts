@@ -269,6 +269,13 @@ export interface ElectronAPI {
     testTranslationProvider: (payload?: TestSaveEditorTranslationPayload) => Promise<TestSaveEditorTranslationResult>;
     getTranslationCacheStats: (lang?: string) => Promise<TranslationCacheStats>;
     clearTranslationCache: (lang?: string) => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
+    bergamotListModels: () => Promise<BergamotModelListItem[]>;
+    bergamotDownloadModel: (pairId: string) => Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>;
+    bergamotCancelDownload: (pairId: string) => Promise<{ cancelled: boolean }>;
+    bergamotDeleteModel: (pairId: string) => Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }>;
+    bergamotRuntimeStatus: () => Promise<BergamotRuntimeStatus>;
+    bergamotUnload: () => Promise<BergamotRuntimeStatus>;
+    onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => () => void;
     
     // System Startup & Tray Settings
     isDev: () => Promise<boolean>;
@@ -304,6 +311,7 @@ export interface UpdateSaveEditorTranslationConfigPayload {
     azure?: SaveEditorTranslationConfig['azure'];
     deepl?: SaveEditorTranslationConfig['deepl'];
     openai?: SaveEditorTranslationConfig['openai'];
+    bergamot?: SaveEditorTranslationConfig['bergamot'];
     apiKey?: string;
     clearApiKey?: boolean;
 }
@@ -333,6 +341,18 @@ export interface BergamotModelListItem {
     readonly license: string;
     readonly totalBytes: number;
     readonly state: BergamotModelState;
+}
+
+export type BergamotDownloadProgressEvent =
+    | { readonly pairId: string; readonly status: 'downloading' | 'verifying'; readonly downloadedBytes: number; readonly totalBytes: number; readonly percent: number }
+    | { readonly pairId: string; readonly status: 'completed'; readonly sizeBytes: number }
+    | { readonly pairId: string; readonly status: 'cancelled' }
+    | { readonly pairId: string; readonly status: 'error'; readonly message: string };
+
+export interface BergamotRuntimeStatus {
+    readonly loaded: boolean;
+    readonly loadedPairs: readonly string[];
+    readonly idleTimeoutMs: number;
 }
 
 declare global {

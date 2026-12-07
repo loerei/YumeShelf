@@ -269,12 +269,12 @@ export interface ElectronAPI {
     testTranslationProvider: (payload?: TestSaveEditorTranslationPayload) => Promise<TestSaveEditorTranslationResult>;
     getTranslationCacheStats: (lang?: string) => Promise<TranslationCacheStats>;
     clearTranslationCache: (lang?: string) => Promise<{ ok: boolean; clearedEntries?: number; error?: string }>;
-    bergamotListModels: () => Promise<BergamotModelListItem[]>;
-    bergamotDownloadModel: (pairId: string) => Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>;
-    bergamotCancelDownload: (pairId: string) => Promise<{ cancelled: boolean }>;
-    bergamotDeleteModel: (pairId: string) => Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }>;
-    bergamotRuntimeStatus: () => Promise<BergamotRuntimeStatus>;
-    bergamotUnload: () => Promise<BergamotRuntimeStatus>;
+    listBergamotModels: () => Promise<BergamotModelListItem[]>;
+    downloadBergamotModel: (pairId: string) => Promise<{ ok: boolean; sizeBytes?: number; cancelled?: boolean }>;
+    cancelBergamotDownload: (pairId: string) => Promise<{ cancelled: boolean }>;
+    deleteBergamotModel: (pairId: string) => Promise<{ models: BergamotModelListItem[]; runtimeStatus: BergamotRuntimeStatus }>;
+    getBergamotRuntimeStatus: () => Promise<BergamotRuntimeStatus>;
+    unloadBergamotWorker: () => Promise<BergamotRuntimeStatus>;
     onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => () => void;
     
     // System Startup & Tray Settings

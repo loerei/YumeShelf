@@ -141,17 +141,17 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:get-translation-cache-stats', lang),
     clearTranslationCache: (lang?: string) =>
         ipcRenderer.invoke('save-editor:clear-translation-cache', lang),
-    bergamotListModels: () =>
+    listBergamotModels: () =>
         ipcRenderer.invoke('save-editor:bergamot-list-models'),
-    bergamotDownloadModel: (pairId: string) =>
+    downloadBergamotModel: (pairId: string) =>
         ipcRenderer.invoke('save-editor:bergamot-download-model', pairId),
-    bergamotCancelDownload: (pairId: string) =>
+    cancelBergamotDownload: (pairId: string) =>
         ipcRenderer.invoke('save-editor:bergamot-cancel-download', pairId),
-    bergamotDeleteModel: (pairId: string) =>
+    deleteBergamotModel: (pairId: string) =>
         ipcRenderer.invoke('save-editor:bergamot-delete-model', pairId),
-    bergamotRuntimeStatus: () =>
+    getBergamotRuntimeStatus: () =>
         ipcRenderer.invoke('save-editor:bergamot-runtime-status'),
-    bergamotUnload: () =>
+    unloadBergamotWorker: () =>
         ipcRenderer.invoke('save-editor:bergamot-unload'),
     onBergamotDownloadProgress: (callback: (payload: BergamotDownloadProgressEvent) => void) => {
         const handler = (_event: Electron.IpcRendererEvent, payload: BergamotDownloadProgressEvent) => callback(payload);

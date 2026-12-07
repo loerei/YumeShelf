@@ -108,13 +108,14 @@ export function BergamotLanguageCombobox({
   const [isOpen, setIsOpen] = useState(false);
   const [inputText, setInputText] = useState(() => value.toUpperCase());
   const [hasTyped, setHasTyped] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       setInputText(value.toUpperCase());
       setHasTyped(false);
+      setActiveIndex(-1);
     }
   }, [value, isOpen]);
 
@@ -125,7 +126,7 @@ export function BergamotLanguageCombobox({
 
   useEffect(() => {
     if (activeIndex >= filteredOptions.length) {
-      setActiveIndex(0);
+      setActiveIndex(-1);
     }
   }, [activeIndex, filteredOptions.length]);
 
@@ -148,8 +149,7 @@ export function BergamotLanguageCombobox({
     if (disabled) return;
     setIsOpen(true);
     setHasTyped(false);
-    const currentIdx = options.indexOf(value);
-    setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
+    setActiveIndex(-1);
     e.currentTarget.select();
   };
 
@@ -165,7 +165,7 @@ export function BergamotLanguageCombobox({
     setInputText(e.target.value);
     setHasTyped(true);
     setIsOpen(true);
-    setActiveIndex(0);
+    setActiveIndex(-1);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -187,7 +187,7 @@ export function BergamotLanguageCombobox({
       }
       if (filteredOptions.length > 0) {
         e.preventDefault();
-        setActiveIndex((prev) => (prev + 1) % filteredOptions.length);
+        setActiveIndex((prev) => (prev < 0 ? 0 : (prev + 1) % filteredOptions.length));
       }
       return;
     }
@@ -198,14 +198,17 @@ export function BergamotLanguageCombobox({
       }
       if (filteredOptions.length > 0) {
         e.preventDefault();
-        setActiveIndex((prev) => (prev - 1 + filteredOptions.length) % filteredOptions.length);
+        setActiveIndex((prev) =>
+          prev < 0 ? filteredOptions.length - 1 : (prev - 1 + filteredOptions.length) % filteredOptions.length
+        );
       }
       return;
     }
     if (e.key === 'Enter' && isOpen) {
       if (filteredOptions.length > 0) {
         e.preventDefault();
-        const chosen = filteredOptions[Math.min(activeIndex, filteredOptions.length - 1)];
+        const chosen =
+          filteredOptions[activeIndex >= 0 ? Math.min(activeIndex, filteredOptions.length - 1) : 0];
         commitSelection(chosen);
       }
     }
@@ -239,7 +242,7 @@ export function BergamotLanguageCombobox({
           className={`bergamot-lang-dropdown${align === 'right' ? ' align-right' : ''}`}
         >
           {filteredOptions.length > 0 ? (
-            <div className="bergamot-lang-grid">
+            <div className="bergamot-lang-grid" onMouseLeave={() => setActiveIndex(-1)}>
               {filteredOptions.map((code, index) => {
                 const meta = getBergamotLanguageMeta(code);
                 const isSelected = code === value;
@@ -258,6 +261,7 @@ export function BergamotLanguageCombobox({
                     className={`bergamot-lang-pill${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setActiveIndex(index)}
+                    onMouseLeave={() => setActiveIndex(-1)}
                     onClick={() => commitSelection(code)}
                   >
                     {code.toUpperCase()}

@@ -32,7 +32,7 @@ export function MarqueeSelect<T extends string = string>({
   const listboxId = `${triggerId}-listbox`;
 
   const [isOpen, setIsOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [durationSec, setDurationSec] = useState(4);
 
@@ -92,14 +92,15 @@ export function MarqueeSelect<T extends string = string>({
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [isOpen]);
 
-  const openMenu = () => {
+  const openMenu = (viaKeyboard = false) => {
     if (disabled || options.length === 0) return;
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
+    setActiveIndex(viaKeyboard ? (selectedIndex >= 0 ? selectedIndex : 0) : -1);
     setIsOpen(true);
   };
 
   const commitOption = (option: MarqueeSelectOption<T>) => {
     setIsOpen(false);
+    setActiveIndex(-1);
     if (option.value !== value) {
       onChange(option.value);
     }
@@ -113,24 +114,27 @@ export function MarqueeSelect<T extends string = string>({
         e.preventDefault();
         e.stopPropagation();
         setIsOpen(false);
+        setActiveIndex(-1);
       }
       return;
     }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!isOpen) {
-        openMenu();
+        openMenu(true);
       } else {
-        setActiveIndex((prev) => (prev + 1) % options.length);
+        setActiveIndex((prev) => (prev < 0 ? 0 : (prev + 1) % options.length));
       }
       return;
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (!isOpen) {
-        openMenu();
+        openMenu(true);
       } else {
-        setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
+        setActiveIndex((prev) =>
+          prev < 0 ? options.length - 1 : (prev - 1 + options.length) % options.length
+        );
       }
       return;
     }
@@ -147,9 +151,10 @@ export function MarqueeSelect<T extends string = string>({
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       if (!isOpen) {
-        openMenu();
+        openMenu(true);
       } else {
-        const chosen = options[Math.min(activeIndex, options.length - 1)];
+        const idx = activeIndex >= 0 ? Math.min(activeIndex, options.length - 1) : (selectedIndex >= 0 ? selectedIndex : 0);
+        const chosen = options[idx];
         if (chosen) commitOption(chosen);
       }
     }
@@ -202,6 +207,7 @@ export function MarqueeSelect<T extends string = string>({
           role="listbox"
           aria-label={ariaLabel}
           className="marquee-select-dropdown"
+          onMouseLeave={() => setActiveIndex(-1)}
         >
           {options.map((option, index) => {
             const isSelected = option.value === value;
@@ -216,6 +222,7 @@ export function MarqueeSelect<T extends string = string>({
                 className={`marquee-select-option${isSelected ? ' is-selected' : ''}${isActive ? ' is-active' : ''}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActiveIndex(index)}
+                onMouseLeave={() => setActiveIndex(-1)}
                 onClick={() => commitOption(option)}
               >
                 {option.label}

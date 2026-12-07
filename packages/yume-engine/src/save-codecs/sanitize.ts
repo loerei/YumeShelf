@@ -19,53 +19,81 @@ export function createSafeDict<T = any>(): Record<string, T> {
 }
 
 /**
- * Recursively sanitizes any object or array by removing dangerous prototype keys
- * (__proto__, constructor, prototype) and returning clean data structures.
+ * Iteratively sanitizes any object or array by removing dangerous prototype keys
+ * (__proto__, constructor, prototype) and returning clean data structures
+ * without risking call-stack overflow on deeply nested payloads.
  */
 export function sanitizeDeep<T = any>(val: T): T {
-  if (val === null || val === undefined) {
+  if (val === null || val === undefined || typeof val !== 'object') {
     return val;
   }
 
-  if (typeof val !== 'object') {
-    return val;
-  }
+  const createContainer = (node: object): unknown => {
+    if (Array.isArray(node)) return new Array(node.length);
+    if (node instanceof Set) return new Set();
+    return {};
+  };
 
-  if (Array.isArray(val)) {
-    return val.map((item) => sanitizeDeep(item)) as unknown as T;
-  }
+  const root = createContainer(val as object);
+  const stack: Array<{ source: object; target: unknown }> = [{ source: val as object, target: root }];
 
-  // Handle Set
-  if (val instanceof Set) {
-    const safeSet = new Set();
-    for (const item of val) {
-      safeSet.add(sanitizeDeep(item));
-    }
-    return safeSet as unknown as T;
-  }
+  while (stack.length > 0) {
+    const { source, target } = stack.pop()!;
 
-  // Handle plain objects / records
-  const result: Record<string, any> = {};
-  for (const [key, propVal] of Object.entries(val)) {
-    if (isDangerousKey(key)) {
+    if (Array.isArray(source)) {
+      const targetArr = target as unknown[];
+      for (let i = 0; i < source.length; i += 1) {
+        const item = source[i];
+        if (item !== null && item !== undefined && typeof item === 'object') {
+          const childTarget = createContainer(item);
+          targetArr[i] = childTarget;
+          stack.push({ source: item, target: childTarget });
+        } else {
+          targetArr[i] = item;
+        }
+      }
       continue;
     }
-    result[key] = sanitizeDeep(propVal);
+
+    if (source instanceof Set) {
+      const targetSet = target as Set<unknown>;
+      for (const item of source) {
+        if (item !== null && item !== undefined && typeof item === 'object') {
+          const childTarget = createContainer(item);
+          targetSet.add(childTarget);
+          stack.push({ source: item, target: childTarget });
+        } else {
+          targetSet.add(item);
+        }
+      }
+      continue;
+    }
+
+    const targetObj = target as Record<string, unknown>;
+    for (const [key, propVal] of Object.entries(source)) {
+      if (isDangerousKey(key)) {
+        continue;
+      }
+      if (propVal !== null && propVal !== undefined && typeof propVal === 'object') {
+        const childTarget = createContainer(propVal);
+        targetObj[key] = childTarget;
+        stack.push({ source: propVal, target: childTarget });
+      } else {
+        targetObj[key] = propVal;
+      }
+    }
   }
 
-  return result as T;
+  return root as T;
 }
 
 /**
  * Safely parses a JSON string, stripping dangerous prototype keys from all levels.
+ * Avoids JSON.parse's recursive reviver path, which can overflow V8's C++ stack on
+ * deeply nested payloads (e.g. depth >= 1500 on Node 26 / V8 14.6).
  */
 export function safeJsonParse(text: string): any {
-  const parsed = JSON.parse(text, (key, value) => {
-    if (isDangerousKey(key)) {
-      return undefined;
-    }
-    return value;
-  });
+  const parsed = JSON.parse(text);
   return sanitizeDeep(parsed);
 }
 

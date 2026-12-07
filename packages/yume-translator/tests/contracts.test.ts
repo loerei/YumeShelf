@@ -49,6 +49,32 @@ describe('@yumeshelf/translator dual-format contracts', () => {
     assert.deepEqual(out, { ゴールド: 'Gold' });
   });
 
+  it('maintains ESM and CJS dual-format parity for Bergamot provider errors and missingPairs metadata', () => {
+    const inputPairs = ['ja-en', 'en-vi'];
+    const esmMissing = new esm.TranslationError('MODEL_MISSING', 'missing', { missingPairs: inputPairs });
+    const cjsMissing = new cjs.TranslationError('MODEL_MISSING', 'missing', { missingPairs: inputPairs });
+    inputPairs.push('mutated-after');
+
+    assert.deepEqual(esmMissing.missingPairs, ['ja-en', 'en-vi']);
+    assert.deepEqual(cjsMissing.missingPairs, ['ja-en', 'en-vi']);
+    assert.deepEqual(esmMissing.toJSON().missingPairs, ['ja-en', 'en-vi']);
+    assert.deepEqual(cjsMissing.toJSON().missingPairs, ['ja-en', 'en-vi']);
+
+    const esmPlain = new esm.TranslationError('WORKER_CRASHED', 'crashed');
+    const cjsPlain = new cjs.TranslationError('WORKER_CRASHED', 'crashed');
+    assert.equal('missingPairs' in esmPlain.toJSON(), false);
+    assert.equal('missingPairs' in cjsPlain.toJSON(), false);
+
+    assert.throws(
+      () => esm.createTranslationProvider({ provider: 'bergamot' }),
+      (err: unknown) => err instanceof esm.TranslationError && err.code === 'INVALID_ENDPOINT'
+    );
+    assert.throws(
+      () => cjs.createTranslationProvider({ provider: 'bergamot' }),
+      (err: unknown) => err instanceof cjs.TranslationError && err.code === 'INVALID_ENDPOINT'
+    );
+  });
+
   it('satisfies compile-time type contracts', () => {
     const cfg: SaveEditorTranslationConfig = {
       provider: 'google-gtx',
@@ -85,8 +111,22 @@ describe('@yumeshelf/translator dual-format contracts', () => {
     // @ts-expect-error readonly property mutation
     progress.completed = 2;
 
+    const bergamotCfg: SaveEditorTranslationConfig = {
+      provider: 'bergamot',
+      bergamot: { idleTimeoutMs: 120_000 },
+    };
+    const missingCode: TranslationErrorCode = 'MODEL_MISSING';
+    const crashedCode: TranslationErrorCode = 'WORKER_CRASHED';
+    const missingErr = new esm.TranslationError('MODEL_MISSING', 'missing', { missingPairs: ['ja-en'] });
+    // @ts-expect-error readonly property mutation
+    bergamotCfg.bergamot!.idleTimeoutMs = 60_000;
+    // @ts-expect-error readonly array mutation
+    missingErr.missingPairs?.push('en-vi');
+
     void badProvider;
     void badCode;
     void badOpts;
+    void missingCode;
+    void crashedCode;
   });
 });

@@ -88,7 +88,20 @@ export function clampLibraryMaxDepth(value: any): number {
     return Math.min(MAX_LIBRARY_MAX_DEPTH, Math.max(MIN_LIBRARY_MAX_DEPTH, parsed));
 }
 
-const VALID_TRANSLATION_PROVIDERS = new Set<TranslationProviderId>(['google-gtx', 'azure', 'deepl', 'openai']);
+const VALID_TRANSLATION_PROVIDERS = new Set<TranslationProviderId>(['google-gtx', 'azure', 'deepl', 'openai', 'bergamot']);
+const BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+const BERGAMOT_MIN_IDLE_TIMEOUT_MS = 60_000;
+const BERGAMOT_MAX_IDLE_TIMEOUT_MS = 3_600_000;
+
+function normalizeBergamotIdleTimeoutMs(value: unknown): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return BERGAMOT_DEFAULT_IDLE_TIMEOUT_MS;
+    }
+    return Math.min(
+        BERGAMOT_MAX_IDLE_TIMEOUT_MS,
+        Math.max(BERGAMOT_MIN_IDLE_TIMEOUT_MS, Math.trunc(value))
+    );
+}
 
 function sanitizeBoundedString(value: unknown, maxLen: number): string {
     if (typeof value !== 'string') return '';
@@ -133,11 +146,19 @@ function normalizeSaveEditorTranslationConfig(raw: unknown): SaveEditorTranslati
         openai = { baseUrl, model };
     }
 
+    let bergamot: SaveEditorTranslationConfig['bergamot'] | undefined;
+    if (isPlainObject(raw.bergamot)) {
+        bergamot = {
+            idleTimeoutMs: normalizeBergamotIdleTimeoutMs(raw.bergamot.idleTimeoutMs),
+        };
+    }
+
     return {
         provider,
         ...(azure !== undefined ? { azure } : {}),
         ...(deepl !== undefined ? { deepl } : {}),
         ...(openai !== undefined ? { openai } : {}),
+        ...(bergamot !== undefined ? { bergamot } : {}),
     };
 }
 

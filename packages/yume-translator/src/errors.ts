@@ -59,6 +59,7 @@ export interface TranslationErrorOptions {
   readonly statusCode?: number;
   readonly retryAfterMs?: number;
   readonly bisectCandidate?: boolean;
+  readonly missingPairs?: readonly string[];
   readonly cause?: unknown;
   readonly secrets?: readonly string[];
 }
@@ -69,6 +70,7 @@ export class TranslationError extends Error {
   readonly statusCode?: number;
   readonly retryAfterMs?: number;
   readonly bisectCandidate?: boolean;
+  readonly missingPairs?: readonly string[];
 
   constructor(code: TranslationErrorCode, message: string, options?: TranslationErrorOptions) {
     const secrets = options?.secrets ?? [];
@@ -81,6 +83,7 @@ export class TranslationError extends Error {
     this.statusCode = options?.statusCode;
     this.retryAfterMs = options?.retryAfterMs;
     this.bisectCandidate = options?.bisectCandidate;
+    this.missingPairs = options?.missingPairs ? [...options.missingPairs] : undefined;
   }
 
   static [Symbol.hasInstance](instance: unknown): boolean {
@@ -99,6 +102,7 @@ export class TranslationError extends Error {
       ...(this.statusCode !== undefined ? { statusCode: this.statusCode } : {}),
       ...(this.retryAfterMs !== undefined ? { retryAfterMs: this.retryAfterMs } : {}),
       ...(this.bisectCandidate !== undefined ? { bisectCandidate: this.bisectCandidate } : {}),
+      ...(this.missingPairs !== undefined ? { missingPairs: this.missingPairs } : {}),
     };
   }
 

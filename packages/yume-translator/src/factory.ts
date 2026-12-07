@@ -60,6 +60,11 @@ export function createTranslationProvider(
         perAttemptTimeoutMs: deps.perAttemptTimeoutMs,
         maxResponseBytes: deps.maxResponseBytes,
       });
+    case 'bergamot':
+      throw new TranslationError(
+        'INVALID_ENDPOINT',
+        'Bergamot offline translation requires an Electron-side provider instance'
+      );
     default: {
       const exhaustive: never = config.provider;
       throw new TranslationError('INVALID_ENDPOINT', `Unsupported translation provider "${String(exhaustive)}"`);

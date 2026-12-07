@@ -1,0 +1,610 @@
+import {
+  inferScalarTargetType,
+  isDangerousKey,
+  isPlainObject,
+  normalizeScalarValue,
+} from '../sanitize.js';
+import { SaveCodecError } from '../errors.js';
+import { safeLog } from '../safe-log.js';
+import type { EngineLogger } from '../../types.js';
+import type { AddSaveFieldFn } from './index.js';
+
+export const GENERIC_JSON_RESERVED_ROOT_KEYS = new Set([
+  '$type',
+  '_userMappings',
+  'int_map',
+  'float_map',
+  'string_map',
+  'bool_map',
+  'flag_map',
+  'variables',
+  'switches',
+]);
+
+export const MAX_GENERIC_JSON_DEPTH = 64;
+export const MAX_GENERIC_JSON_VISITS = 100_000;
+
+const VALID_TAB_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const CANONICAL_ARRAY_INDEX_REGEX = /^(0|[1-9]\d*)$/;
+
+interface TraversalState {
+  visits: number;
+}
+
+export type GenericJsonPathSegment =
+  | { kind: 'prop'; key: string }
+  | { kind: 'index'; index: number };
+
+function defaultScalarForType(t: 'number' | 'string' | 'boolean'): number | string | boolean {
+  if (t === 'boolean') return false;
+  if (t === 'string') return '';
+  return 0;
+}
+
+function isContainer(val: unknown): val is Record<string, unknown> | unknown[] {
+  return Array.isArray(val) || isPlainObject(val);
+}
+
+function isScalar(val: unknown): val is number | string | boolean {
+  return typeof val === 'number' || typeof val === 'string' || typeof val === 'boolean';
+}
+
+export function escapeGenericJsonSegment(segment: string): string {
+  return segment.replace(/[\\.\[\]]/g, '\\$&');
+}
+
+/**
+ * Parses a delimiter-escaped path such as `AccountData.NowMoney`,
+ * `SkillTreeList[0].Level`, `[0].BuffId`, or `a\.b.slot\[0\]` into structured segments.
+ * Returns null if syntax is malformed or any segment is a dangerous prototype key.
+ */
+export function parseGenericJsonPath(pathStr: string): GenericJsonPathSegment[] | null {
+  if (!pathStr) return null;
+
+  const segments: GenericJsonPathSegment[] = [];
+  let i = 0;
+
+  while (i < pathStr.length) {
+    const ch = pathStr[i];
+
+    if (ch === '[') {
+      const closeIdx = pathStr.indexOf(']', i + 1);
+      if (closeIdx === -1) return null;
+      const rawIndex = pathStr.slice(i + 1, closeIdx);
+      if (!CANONICAL_ARRAY_INDEX_REGEX.test(rawIndex)) return null;
+      const index = Number.parseInt(rawIndex, 10);
+      if (!Number.isSafeInteger(index)) return null;
+      segments.push({ kind: 'index', index });
+      i = closeIdx + 1;
+      if (i < pathStr.length) {
+        if (pathStr[i] === '.') {
+          i += 1;
+          if (i >= pathStr.length) return null;
+        } else if (pathStr[i] !== '[') {
+          return null;
+        }
+      }
+      continue;
+    }
+
+    if (ch === '.' || ch === ']') {
+      return null;
+    }
+
+    let prop = '';
+    while (i < pathStr.length) {
+      const c = pathStr[i];
+      if (c === '\\') {
+        if (i + 1 >= pathStr.length) return null;
+        prop += pathStr[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === '.' || c === '[') {
+        break;
+      }
+      if (c === ']') {
+        return null;
+      }
+      prop += c;
+      i += 1;
+    }
+
+    if (!prop || isDangerousKey(prop)) return null;
+    segments.push({ kind: 'prop', key: prop });
+
+    if (i < pathStr.length && pathStr[i] === '.') {
+      i += 1;
+      if (i >= pathStr.length) return null;
+    }
+  }
+
+  return segments.length > 0 ? segments : null;
+}
+
+function incrementVisits(state: TraversalState): void {
+  state.visits += 1;
+  if (state.visits > MAX_GENERIC_JSON_VISITS) {
+    throw new SaveCodecError(
+      'Generic JSON schema traversal exceeded maximum node visit limit',
+      'PARSE_FAILED'
+    );
+  }
+}
+
+function visitGenericJsonNode(
+  node: Record<string, unknown> | unknown[],
+  tabId: string,
+  keyPrefix: string,
+  depth: number,
+  state: TraversalState,
+  activeStack: WeakSet<object>,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  if (shouldCancel?.()) {
+    throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+  }
+  if (depth > MAX_GENERIC_JSON_DEPTH) {
+    throw new SaveCodecError(
+      'Generic JSON schema traversal exceeded maximum depth limit',
+      'PARSE_FAILED'
+    );
+  }
+  if (activeStack.has(node)) {
+    throw new SaveCodecError('Circular reference detected in generic JSON save schema', 'PARSE_FAILED');
+  }
+
+  incrementVisits(state);
+  activeStack.add(node);
+  try {
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const childKey = keyPrefix ? `${keyPrefix}[${i}]` : `[${i}]`;
+        const childVal = node[i];
+        if (isScalar(childVal)) {
+          incrementVisits(state);
+          const defaultType = inferScalarTargetType(childVal);
+          addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+        } else if (isContainer(childVal)) {
+          visitGenericJsonNode(
+            childVal,
+            tabId,
+            childKey,
+            depth + 1,
+            state,
+            activeStack,
+            addField,
+            shouldCancel
+          );
+        }
+      }
+      return;
+    }
+
+    for (const k of Object.keys(node)) {
+      if (shouldCancel?.()) {
+        throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+      }
+      if (isDangerousKey(k)) continue;
+
+      const escapedKey = escapeGenericJsonSegment(k);
+      const childKey = keyPrefix ? `${keyPrefix}.${escapedKey}` : escapedKey;
+      const childVal = node[k];
+
+      if (isScalar(childVal)) {
+        incrementVisits(state);
+        const defaultType = inferScalarTargetType(childVal);
+        addField(tabId, childKey, childVal, defaultScalarForType(defaultType), defaultType);
+      } else if (isContainer(childVal)) {
+        visitGenericJsonNode(
+          childVal,
+          tabId,
+          childKey,
+          depth + 1,
+          state,
+          activeStack,
+          addField,
+          shouldCancel
+        );
+      }
+    }
+  } finally {
+    activeStack.delete(node);
+  }
+}
+
+function extractFlatMap(
+  tabId: string,
+  collection: Record<string, unknown>,
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean',
+  state: TraversalState,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  for (const key of Object.keys(collection)) {
+    if (shouldCancel?.()) {
+      throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+    }
+    if (key === '@c' || key.startsWith('@') || isDangerousKey(key)) continue;
+    incrementVisits(state);
+    addField(tabId, key, collection[key], defaultScalar, defaultType);
+  }
+}
+
+function extractScopedContainer(
+  tabId: string,
+  container: Record<string, unknown> | unknown[],
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean',
+  state: TraversalState,
+  activeStack: WeakSet<object>,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  if (activeStack.has(container)) {
+    throw new SaveCodecError('Circular reference detected in generic JSON save schema', 'PARSE_FAILED');
+  }
+  activeStack.add(container);
+  try {
+    if (Array.isArray(container)) {
+      for (let i = 0; i < container.length; i += 1) {
+        if (shouldCancel?.()) {
+          throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+        }
+        const childVal = container[i];
+        if (isContainer(childVal)) {
+          visitGenericJsonNode(
+            childVal,
+            tabId,
+            `[${i}]`,
+            1,
+            state,
+            activeStack,
+            addField,
+            shouldCancel
+          );
+        } else {
+          incrementVisits(state);
+          addField(tabId, String(i), childVal, defaultScalar, defaultType);
+        }
+      }
+      return;
+    }
+
+    for (const key of Object.keys(container)) {
+      if (shouldCancel?.()) {
+        throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+      }
+      if (key === '@c' || key.startsWith('@') || isDangerousKey(key)) continue;
+      const childVal = container[key];
+      if (isContainer(childVal)) {
+        visitGenericJsonNode(
+          childVal,
+          tabId,
+          escapeGenericJsonSegment(key),
+          1,
+          state,
+          activeStack,
+          addField,
+          shouldCancel
+        );
+      } else {
+        incrementVisits(state);
+        addField(tabId, key, childVal, defaultScalar, defaultType);
+      }
+    }
+  } finally {
+    activeStack.delete(container);
+  }
+}
+
+export function extractGenericJsonSchema(
+  rawData: Record<string, unknown>,
+  addField: AddSaveFieldFn,
+  shouldCancel?: () => boolean
+): void {
+  const activeStack = new WeakSet<object>();
+  activeStack.add(rawData);
+  const state: TraversalState = { visits: 0 };
+
+  if (isPlainObject(rawData.int_map)) {
+    extractFlatMap('variables', rawData.int_map, 0, 'number', state, addField, shouldCancel);
+  }
+  if (isPlainObject(rawData.float_map)) {
+    extractFlatMap('variables', rawData.float_map, 0, 'number', state, addField, shouldCancel);
+  }
+  if (isPlainObject(rawData.string_map)) {
+    extractFlatMap('variables', rawData.string_map, '', 'string', state, addField, shouldCancel);
+  }
+  if (isPlainObject(rawData.bool_map)) {
+    extractFlatMap('switches', rawData.bool_map, false, 'boolean', state, addField, shouldCancel);
+  }
+  if (isContainer(rawData.variables)) {
+    extractScopedContainer(
+      'variables',
+      rawData.variables,
+      0,
+      'number',
+      state,
+      activeStack,
+      addField,
+      shouldCancel
+    );
+  }
+  if (isContainer(rawData.switches)) {
+    extractScopedContainer(
+      'switches',
+      rawData.switches,
+      false,
+      'boolean',
+      state,
+      activeStack,
+      addField,
+      shouldCancel
+    );
+  }
+
+  for (const propKey of Object.keys(rawData)) {
+    if (shouldCancel?.()) {
+      throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
+    }
+    if (GENERIC_JSON_RESERVED_ROOT_KEYS.has(propKey) || isDangerousKey(propKey)) {
+      continue;
+    }
+
+    const val = rawData[propKey];
+    if (isContainer(val)) {
+      const targetTab = VALID_TAB_ID_REGEX.test(propKey) ? propKey : 'variables';
+      const keyPrefix = targetTab === propKey ? '' : escapeGenericJsonSegment(propKey);
+      visitGenericJsonNode(
+        val,
+        targetTab,
+        keyPrefix,
+        1,
+        state,
+        activeStack,
+        addField,
+        shouldCancel
+      );
+    } else {
+      incrementVisits(state);
+      addField('variables', propKey, val, 0, 'number');
+    }
+  }
+}
+
+function writeLeafScalar(
+  container: Record<string, unknown> | unknown[],
+  slot: string | number,
+  rawVal: unknown,
+  fallbackType: 'number' | 'string' | 'boolean' = 'number'
+): boolean {
+  const existing = (container as Record<string | number, unknown>)[slot];
+  if (isContainer(existing)) {
+    return false;
+  }
+  const targetType = inferScalarTargetType(existing, fallbackType);
+  (container as Record<string | number, unknown>)[slot] = normalizeScalarValue(rawVal, targetType);
+  return true;
+}
+
+function traverseAndMutateGenericJson(
+  decodedRoot: Record<string, unknown>,
+  startNode: unknown,
+  pathStr: string,
+  rawVal: unknown,
+  tabId: string,
+  fullKey: string,
+  fallbackType: 'number' | 'string' | 'boolean',
+  logger?: EngineLogger
+): boolean {
+  const segments = parseGenericJsonPath(pathStr);
+  if (!segments) {
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Invalid or dangerous nested path', {
+      tabId,
+      key: fullKey,
+    });
+    return false;
+  }
+
+  let current: unknown = startNode;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i];
+    if (seg.kind === 'index') {
+      if (!Array.isArray(current) || seg.index < 0 || seg.index >= current.length) {
+        safeLog(logger, 'warn', '[applyGenericJsonDelta] Out-of-bounds array index in path', {
+          tabId,
+          key: fullKey,
+          index: seg.index,
+        });
+        return false;
+      }
+      current = current[seg.index];
+    } else {
+      if (
+        !isPlainObject(current) ||
+        isDangerousKey(seg.key) ||
+        (current === decodedRoot && (seg.key === '$type' || seg.key === '_userMappings')) ||
+        !Object.hasOwn(current, seg.key)
+      ) {
+        safeLog(logger, 'warn', '[applyGenericJsonDelta] Missing or blocked intermediate property', {
+          tabId,
+          key: fullKey,
+          segment: seg.key,
+        });
+        return false;
+      }
+      current = current[seg.key];
+    }
+  }
+
+  const leaf = segments[segments.length - 1];
+  if (leaf.kind === 'index') {
+    if (!Array.isArray(current) || leaf.index < 0 || leaf.index >= current.length) {
+      safeLog(logger, 'warn', '[applyGenericJsonDelta] Out-of-bounds leaf array index', {
+        tabId,
+        key: fullKey,
+        index: leaf.index,
+      });
+      return false;
+    }
+    return writeLeafScalar(current, leaf.index, rawVal, fallbackType);
+  }
+
+  if (
+    !isPlainObject(current) ||
+    isDangerousKey(leaf.key) ||
+    (current === decodedRoot && (leaf.key === '$type' || leaf.key === '_userMappings')) ||
+    !Object.hasOwn(current, leaf.key)
+  ) {
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Missing or blocked leaf property', {
+      tabId,
+      key: fullKey,
+      segment: leaf.key,
+    });
+    return false;
+  }
+
+  return writeLeafScalar(current, leaf.key, rawVal, fallbackType);
+}
+
+function tryMutateDirectScopedContainer(
+  container: unknown,
+  key: string,
+  rawVal: unknown,
+  fallbackType: 'number' | 'string' | 'boolean'
+): boolean {
+  if (Array.isArray(container) && CANONICAL_ARRAY_INDEX_REGEX.test(key)) {
+    const idx = Number.parseInt(key, 10);
+    if (idx >= 0 && idx < container.length) {
+      return writeLeafScalar(container, idx, rawVal, fallbackType);
+    }
+  }
+  if (isPlainObject(container) && !isDangerousKey(key) && Object.hasOwn(container, key)) {
+    return writeLeafScalar(container, key, rawVal, fallbackType);
+  }
+  return false;
+}
+
+export function applyGenericJsonDelta(
+  decoded: Record<string, unknown>,
+  tabId: string,
+  key: string,
+  rawVal: unknown,
+  logger?: EngineLogger
+): void {
+  if (!tabId || !key || tabId === '$type' || tabId === '_userMappings' || isDangerousKey(tabId)) {
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Rejected dangerous or reserved tab', {
+      tabId,
+      key,
+    });
+    return;
+  }
+
+  if (tabId === 'switches') {
+    const val = normalizeScalarValue(rawVal, 'boolean');
+    if (
+      isPlainObject(decoded.bool_map) &&
+      !isDangerousKey(key) &&
+      (Object.hasOwn(decoded.bool_map, key) || !isContainer(decoded.switches))
+    ) {
+      decoded.bool_map[key] = val;
+      return;
+    }
+    if (isContainer(decoded.switches)) {
+      if (tryMutateDirectScopedContainer(decoded.switches, key, val, 'boolean')) {
+        return;
+      }
+      if (traverseAndMutateGenericJson(decoded, decoded.switches, key, val, tabId, key, 'boolean', logger)) {
+        return;
+      }
+      return;
+    }
+    if (!isDangerousKey(key) && Object.hasOwn(decoded, key) && !isContainer(decoded[key])) {
+      decoded[key] = val;
+      return;
+    }
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve switch target key', {
+      tabId,
+      key,
+    });
+    return;
+  }
+
+  if (tabId === 'variables') {
+    if (!isDangerousKey(key)) {
+      if (isPlainObject(decoded.int_map) && Object.hasOwn(decoded.int_map, key)) {
+        decoded.int_map[key] = normalizeScalarValue(rawVal, 'number');
+        return;
+      }
+      if (isPlainObject(decoded.float_map) && Object.hasOwn(decoded.float_map, key)) {
+        decoded.float_map[key] = normalizeScalarValue(rawVal, 'number');
+        return;
+      }
+      if (isPlainObject(decoded.string_map) && Object.hasOwn(decoded.string_map, key)) {
+        decoded.string_map[key] = normalizeScalarValue(rawVal, 'string');
+        return;
+      }
+    }
+
+    if (isContainer(decoded.variables)) {
+      if (tryMutateDirectScopedContainer(decoded.variables, key, rawVal, 'number')) {
+        return;
+      }
+      if (
+        traverseAndMutateGenericJson(
+          decoded,
+          decoded.variables,
+          key,
+          rawVal,
+          tabId,
+          key,
+          'number',
+          logger
+        )
+      ) {
+        return;
+      }
+    }
+
+    if (
+      !isDangerousKey(key) &&
+      !GENERIC_JSON_RESERVED_ROOT_KEYS.has(key) &&
+      Object.hasOwn(decoded, key) &&
+      !isContainer(decoded[key])
+    ) {
+      writeLeafScalar(decoded, key, rawVal, 'number');
+      return;
+    }
+
+    if (traverseAndMutateGenericJson(decoded, decoded, key, rawVal, tabId, key, 'number', logger)) {
+      return;
+    }
+
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve variable target key', {
+      tabId,
+      key,
+    });
+    return;
+  }
+
+  if (!Object.hasOwn(decoded, tabId) || !isContainer(decoded[tabId])) {
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Missing generic JSON root tab container', {
+      tabId,
+      key,
+    });
+    return;
+  }
+
+  if (!traverseAndMutateGenericJson(decoded, decoded[tabId], key, rawVal, tabId, key, 'number', logger)) {
+    safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve nested target key', {
+      tabId,
+      key,
+    });
+  }
+}

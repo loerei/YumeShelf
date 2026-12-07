@@ -202,7 +202,7 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
     const fullPassword = 'c7c4yz4554e732983h1q2w3e4r3ds1s334e4dc';
     const key16 = Buffer.from(fullPassword.slice(0, 16), 'utf8');
     const originalJson =
-      '{\r\n  "SaveDataVersion": 3,\r\n  "AccountData": {\r\n    "NowMoney": 500,\r\n    "Note": "テスト"\r\n  },\r\n  "SkillTreeData": {\r\n    "SkillTreeList": [\r\n      100\r\n    ]\r\n  }\r\n}';
+      '{\r\n  "SaveDataVersion": 3,\r\n  "IsSavedInTrial": false,\r\n  "AccountData": {\r\n    "NowMoney": 500,\r\n    "Note": "テスト"\r\n  },\r\n  "SkillTreeData": {\r\n    "SkillTreeList": [\r\n      100\r\n    ]\r\n  }\r\n}';
     const encrypted = encryptPrependedIvCbc(originalJson, key16, 'base64');
 
     const metaBuf = buildSyntheticIl2CppMetadata([
@@ -247,6 +247,7 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
     });
     const fieldIds = schema.fields.map((f) => f.id);
     assert.ok(fieldIds.includes('variables:SaveDataVersion'));
+    assert.ok(fieldIds.includes('variables:IsSavedInTrial'));
     assert.ok(fieldIds.includes('AccountData:NowMoney'));
     assert.ok(fieldIds.includes('AccountData:Note'));
     assert.ok(fieldIds.includes('SkillTreeData:SkillTreeList[0]'));
@@ -260,7 +261,11 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
     const reEncoded = await applySaveUpdates(
       'unity-aes-json',
       encrypted,
-      { 'AccountData:NowMoney': 9999, 'SkillTreeData:SkillTreeList[0]': 200 },
+      {
+        'variables:IsSavedInTrial': true,
+        'AccountData:NowMoney': 9999,
+        'SkillTreeData:SkillTreeList[0]': 200,
+      },
       { fileName: 'Nekomimi_Data.json', engine: 'unity', unityAesKey: matchedDescriptor }
     );
     const reDecoded = (await decodeSaveFile('unity-aes-json', reEncoded, {
@@ -271,6 +276,7 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
       },
     })) as Record<string, unknown>;
 
+    assert.equal(reDecoded.IsSavedInTrial, true);
     assert.equal((reDecoded.AccountData as Record<string, unknown>).NowMoney, 9999);
     assert.equal((reDecoded.AccountData as Record<string, unknown>).Note, 'テスト');
     assert.deepEqual((reDecoded.SkillTreeData as Record<string, unknown>).SkillTreeList, [200]);

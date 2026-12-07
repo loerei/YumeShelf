@@ -9,6 +9,7 @@ import { safeLog } from '../safe-log.js';
 import { extractFlashSolSchema } from './flash-sol.js';
 import { extractUnityEs3Schema } from './unity-es3.js';
 import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
+import { extractGenericJsonSchema } from './generic-json.js';
 import type {
   EngineLogger,
   NormalizedSaveDto,
@@ -221,18 +222,6 @@ const RENPY_RESERVED_KEYS = new Set([
   '_rollback',
   'store',
   'persistent',
-  'variables',
-  'switches',
-]);
-
-const UNITY_RESERVED_KEYS = new Set([
-  '$type',
-  '_userMappings',
-  'int_map',
-  'float_map',
-  'string_map',
-  'bool_map',
-  'flag_map',
   'variables',
   'switches',
 ]);
@@ -531,8 +520,7 @@ export function extractSaveSchema(
       break;
     }
 
-    case 'unity-es3':
-    case 'unity-aes-json': {
+    case 'unity-es3': {
       extractUnityEs3Schema(rawData, addField, options?.shouldCancel);
       break;
     }
@@ -542,33 +530,13 @@ export function extractSaveSchema(
       break;
     }
 
+    case 'unity-aes-json':
     case 'unity-binary-formatter':
     case 'pure-json':
     case 'keyed-json':
     case 'generic':
     default: {
-      if (isPlainRecord(rawData.int_map)) {
-        extractCollection('variables', rawData.int_map, 0, 'number', false);
-      }
-      if (isPlainRecord(rawData.float_map)) {
-        extractCollection('variables', rawData.float_map, 0, 'number', false);
-      }
-      if (isPlainRecord(rawData.string_map)) {
-        extractCollection('variables', rawData.string_map, '', 'string', false);
-      }
-      if (isPlainRecord(rawData.bool_map)) {
-        extractCollection('switches', rawData.bool_map, false, 'boolean', false);
-      }
-      if (rawData.variables && typeof rawData.variables === 'object') {
-        extractCollection('variables', rawData.variables, 0, 'number', false);
-      }
-      if (rawData.switches && typeof rawData.switches === 'object') {
-        extractCollection('switches', rawData.switches, false, 'boolean', false);
-      }
-      for (const key of Object.keys(rawData)) {
-        if (UNITY_RESERVED_KEYS.has(key)) continue;
-        addField('variables', key, rawData[key], 0, 'number');
-      }
+      extractGenericJsonSchema(rawData, addField, options?.shouldCancel);
       break;
     }
   }

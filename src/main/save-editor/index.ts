@@ -7,6 +7,7 @@ import {
   YumeEngine,
   type EngineLogger,
   type SaveUpdatesPayload,
+  type UnityAesKeyDescriptor,
 } from '@yumeshelf/engine';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { adaptFileSystem } from '../library-state/scanner';
@@ -209,6 +210,10 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
   const fsImpl = resolveFsPromisesImpl(config.fsPromises ?? config.fs);
   const adaptedFs = adaptFileSystem(fsImpl);
   const autoKeyCache = new Map<string, { password: string; exeMtimeMs: number | null }>();
+  const unityAesKeyCache = new Map<
+    string,
+    { descriptor: UnityAesKeyDescriptor; exeMtimeMs: number | null }
+  >();
   const staleManualGames = new Set<string>();
 
   async function safeGetExeMtimeMs(exePath: string): Promise<number | null> {
@@ -404,9 +409,28 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
           }
         : undefined;
 
+      const cachedUnityAes = unityAesKeyCache.get(gameKey);
+      let validCachedUnityAesKey: UnityAesKeyDescriptor | undefined;
+      if (cachedUnityAes) {
+        if (cachedUnityAes.exeMtimeMs === currentExeMtimeMs) {
+          validCachedUnityAesKey = cachedUnityAes.descriptor;
+        } else {
+          unityAesKeyCache.delete(gameKey);
+        }
+      }
+
+      let matchedUnityAesKey: UnityAesKeyDescriptor | undefined;
+      const onUnityAesKeyMatched = (descriptor: UnityAesKeyDescriptor) => {
+        matchedUnityAesKey = descriptor;
+      };
+
       const result = await engine.loadSave(gameKey, fileName, {
         ...options,
         password: effectivePassword,
+        exePath: record?.exePath,
+        fileSystem: adaptedFs,
+        unityAesKey: validCachedUnityAesKey,
+        onUnityAesKeyMatched,
         logger: options?.logger ?? engineLogger,
         resolveEs3Candidates,
         onEs3CandidateMatched,
@@ -414,6 +438,11 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
 
       if (options?.shouldCancel?.() || options?.signal?.aborted) {
         throw createAbortError();
+      }
+
+      if (matchedUnityAesKey !== undefined) {
+        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
       }
 
       if (matchedAutoCandidate !== undefined) {
@@ -537,13 +566,37 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
         matchedAutoCandidate = candidate;
       };
 
+      const cachedUnityAes = unityAesKeyCache.get(gameKey);
+      let validCachedUnityAesKey: UnityAesKeyDescriptor | undefined;
+      if (cachedUnityAes) {
+        if (cachedUnityAes.exeMtimeMs === currentExeMtimeMs) {
+          validCachedUnityAesKey = cachedUnityAes.descriptor;
+        } else {
+          unityAesKeyCache.delete(gameKey);
+        }
+      }
+
+      let matchedUnityAesKey: UnityAesKeyDescriptor | undefined;
+      const onUnityAesKeyMatched = (descriptor: UnityAesKeyDescriptor) => {
+        matchedUnityAesKey = descriptor;
+      };
+
       const res = await engine.writeSave(gameKey, resolvedFileName, resolvedUpdatesOrData, {
         ...safeWriteOptions,
         password: resolvedPassword,
+        exePath: record?.exePath,
+        fileSystem: adaptedFs,
+        unityAesKey: validCachedUnityAesKey,
+        onUnityAesKeyMatched,
         logger: safeWriteOptions.logger ?? engineLogger,
         resolveEs3Candidates,
         onEs3CandidateMatched,
       });
+
+      if (matchedUnityAesKey !== undefined) {
+        const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;
+        unityAesKeyCache.set(gameKey, { descriptor: matchedUnityAesKey, exeMtimeMs: mtimeAfter });
+      }
 
       if (matchedAutoCandidate !== undefined) {
         const mtimeAfter = record?.exePath ? await safeGetExeMtimeMs(record.exePath) : null;

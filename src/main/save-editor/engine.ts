@@ -21,6 +21,7 @@ import rpgMakerRgss from './formats/rpg-maker-rgss';
 import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
 import unityEs3 from './formats/unity-es3';
+import unityAesJson from './formats/unity-aes-json';
 import renpy from './formats/renpy';
 import tincDoubleAesJson from './formats/tinc-double-aes-json';
 import simpleKeyedJson from './formats/simple-keyed-json';
@@ -117,6 +118,7 @@ export class SaveDataEngine {
       rpgWolfSav,
       unityMonoBin,
       unityEs3,
+      unityAesJson,
       renpy,
       tincDoubleAesJson,
       simpleKeyedJson,

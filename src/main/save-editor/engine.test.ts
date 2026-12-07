@@ -1555,5 +1555,86 @@ describe('SaveDataEngine', () => {
       );
       expect(resolvedMvData).toBe(path.join(mvExeDir, 'www', 'data'));
     });
+
+    it('auto-discovers, caches, and round-trips Unity AES-JSON saves without triggering ES3 prompts', async () => {
+      const exeDir = path.resolve('/games/neko-aes');
+      const exePath = path.join(exeDir, 'Nekomimi.exe');
+      const saveDir = path.join(exeDir, 'Nekomimi_Data', 'Save');
+      const metaPath = path.join(
+        exeDir,
+        'Nekomimi_Data',
+        'il2cpp_data',
+        'Metadata',
+        'global-metadata.dat'
+      );
+
+      const fullPassword = 'c7c4yz4554e732983h1q2w3e4r3ds1s334e4dc';
+      const key16 = Buffer.from(fullPassword.slice(0, 16), 'utf8');
+      const iv = crypto.randomBytes(16);
+      const plainJson = '{\r\n  "SaveDataVersion": 3,\r\n  "NowMoney": 500\r\n}';
+      const cipher = crypto.createCipheriv('aes-128-cbc', key16, iv);
+      const encryptedB64 = Buffer.from(
+        Buffer.concat([iv, cipher.update(Buffer.from(plainJson, 'utf8')), cipher.final()]).toString(
+          'base64'
+        ),
+        'utf8'
+      );
+
+      // Minimal synthetic IL2CPP v31 global-metadata.dat
+      const litChunks = [Buffer.from('UnityEngine', 'utf8'), Buffer.from(fullPassword, 'utf8')];
+      const headerSize = 0x20;
+      const tableSize = litChunks.length * 8;
+      const dataOffset = headerSize + tableSize;
+      const dataBuf = Buffer.concat(litChunks);
+      const metaBuf = Buffer.alloc(dataOffset + dataBuf.length);
+      metaBuf.writeUInt32LE(0xfab11baf, 0x00);
+      metaBuf.writeUInt32LE(31, 0x04);
+      metaBuf.writeUInt32LE(headerSize, 0x08);
+      metaBuf.writeUInt32LE(tableSize, 0x0c);
+      metaBuf.writeUInt32LE(dataOffset, 0x10);
+      metaBuf.writeUInt32LE(dataBuf.length, 0x14);
+      let cursor = 0;
+      for (let i = 0; i < litChunks.length; i += 1) {
+        metaBuf.writeUInt32LE(litChunks[i].length, headerSize + i * 8);
+        metaBuf.writeUInt32LE(cursor, headerSize + i * 8 + 4);
+        litChunks[i].copy(metaBuf, dataOffset + cursor);
+        cursor += litChunks[i].length;
+      }
+
+      const vfs = createVirtualFs({
+        [exePath]: Buffer.from('MZ'),
+        [metaPath]: metaBuf,
+        [path.join(saveDir, 'Nekomimi_Data.json')]: encryptedB64,
+      });
+
+      const service = createSaveEditorService({
+        libraryState: {
+          getGameRecord: vi.fn(async () => ({ exePath, engine: 'Unity' })),
+          setGameEs3Password: vi.fn(),
+        },
+        saveFolderResolver: {
+          resolveSaveFolder: vi.fn(async () => ({ path: saveDir, engine: 'unity' })),
+        },
+        translationsDir: path.resolve('/mock-translations'),
+        fs: vfs.customFs as any,
+        fsPromises: vfs.customFs.promises as any,
+      });
+
+      const loaded = await service.loadSaveData('neko', 'Nekomimi_Data.json');
+      expect(loaded.strategy).toBe('unity-aes-json');
+      expect(loaded.data.NowMoney).toBe(500);
+
+      const writeRes = await service.writeSaveData({
+        gameKey: 'neko',
+        fileName: 'Nekomimi_Data.json',
+        updates: { 'variables:NowMoney': 12345 },
+        options: { isUpdates: true },
+      });
+      expect(writeRes).toEqual({ ok: true });
+
+      const reloaded = await service.loadSaveData('neko', 'Nekomimi_Data.json');
+      expect(reloaded.strategy).toBe('unity-aes-json');
+      expect(reloaded.data.NowMoney).toBe(12345);
+    });
   });
 });

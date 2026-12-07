@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { TranslationErrorCode, TranslationProviderId } from '@yumeshelf/translator/types';
 import type {
+  ElectronAPI,
   SaveEditorTranslationConfigStatus,
   TestSaveEditorTranslationPayload,
   TestSaveEditorTranslationResult,
@@ -8,11 +9,15 @@ import type {
   UpdateSaveEditorTranslationConfigPayload,
 } from '../../../shared/types/ipc';
 import type { LocaleStrings } from '../../i18n/locale-strings';
+import { BergamotModelPanel } from './BergamotModelPanel';
 import { SettingInfoTooltip } from './SettingInfoTooltip';
+import { useBergamotModels, type UseBergamotModelsResult } from './useBergamotModels';
 
 export interface SettingsSaveEditorTabProps {
   strings: LocaleStrings;
   isOpen: boolean;
+  electronAPI?: ElectronAPI;
+  bergamot?: UseBergamotModelsResult;
   autoAllowLargeSaves: boolean;
   isUpdatingConfig: boolean;
   translationConfigStatus: SaveEditorTranslationConfigStatus | null;
@@ -53,6 +58,8 @@ const OPENAI_BASE_URL_PRESETS = [
 export function SettingsSaveEditorTab({
   strings,
   isOpen,
+  electronAPI,
+  bergamot,
   autoAllowLargeSaves,
   isUpdatingConfig,
   translationConfigStatus,
@@ -63,6 +70,11 @@ export function SettingsSaveEditorTab({
   onClearTranslationCache,
   onShowToast,
 }: SettingsSaveEditorTabProps): React.JSX.Element {
+  const internalBergamotModels = useBergamotModels({
+    electronAPI,
+    isOpen: bergamot ? false : isOpen,
+  });
+  const bergamotModels = bergamot ?? internalBergamotModels;
   const [provider, setProvider] = useState<TranslationProviderId>(
     translationConfigStatus?.config.provider ?? 'google-gtx'
   );
@@ -196,6 +208,9 @@ export function SettingsSaveEditorTab({
       onShowToast(
         strings.setting_save_editor_saved_toast || 'Save Editor translation settings saved'
       );
+      if (provider === 'bergamot' && isOpen) {
+        void bergamotModels.refresh();
+      }
     } catch (err) {
       setSaveStatus('error');
       setSaveError(
@@ -247,6 +262,9 @@ export function SettingsSaveEditorTab({
     } finally {
       if (testSeqRef.current === seq) {
         setIsTesting(false);
+        if (provider === 'bergamot') {
+          void bergamotModels.refresh();
+        }
       }
     }
   };
@@ -387,9 +405,33 @@ export function SettingsSaveEditorTab({
               {strings.setting_save_editor_provider_openai ||
                 'OpenAI-Compatible (BYOK / Local LLM)'}
             </option>
+            <option value="bergamot">
+              {strings.setting_save_editor_provider_bergamot ||
+                'Offline NMT (Bergamot - Local)'}
+            </option>
           </select>
         </div>
       </div>
+
+      {provider === 'bergamot' && (
+        <BergamotModelPanel
+          strings={strings}
+          isOpen={isOpen}
+          models={bergamotModels.models}
+          downloadProgressByPair={bergamotModels.downloadProgressByPair}
+          runtimeStatus={bergamotModels.runtimeStatus}
+          isLoading={bergamotModels.isLoading}
+          loadError={bergamotModels.loadError}
+          actionError={bergamotModels.actionError}
+          pendingActionByPair={bergamotModels.pendingActionByPair}
+          isUnloading={bergamotModels.isUnloading}
+          onRefresh={bergamotModels.refresh}
+          onDownloadModel={bergamotModels.downloadModel}
+          onCancelDownload={bergamotModels.cancelDownload}
+          onDeleteModel={bergamotModels.deleteModel}
+          onUnloadWorker={bergamotModels.unloadWorker}
+        />
+      )}
 
       {(provider === 'azure' || provider === 'deepl') && (
         <p className="settings-save-editor-provider-hint">

@@ -1211,6 +1211,7 @@ export function SettingsModal({
               <SettingsSaveEditorTab
                 strings={strings}
                 isOpen={isOpen}
+                electronAPI={api}
                 autoAllowLargeSaves={autoAllowLargeSaves}
                 isUpdatingConfig={isUpdatingConfig}
                 translationConfigStatus={translationConfigStatus}

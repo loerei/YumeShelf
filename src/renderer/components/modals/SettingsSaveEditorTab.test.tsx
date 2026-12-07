@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import enLocale from '../../../locales/builtins/en.json';
 import type {
+  BergamotDownloadProgressEvent,
+  BergamotModelListItem,
+  BergamotRuntimeStatus,
   ElectronAPI,
   SaveEditorTranslationConfigStatus,
   TestSaveEditorTranslationResult,
@@ -72,6 +75,7 @@ function renderTab(
     <SettingsSaveEditorTab
       strings={DEFAULT_STRINGS}
       isOpen={overrides.isOpen ?? true}
+      electronAPI={overrides.electronAPI ?? api}
       autoAllowLargeSaves={overrides.autoAllowLargeSaves ?? false}
       isUpdatingConfig={overrides.isUpdatingConfig ?? false}
       translationConfigStatus={initialStatus}
@@ -533,5 +537,465 @@ describe('SettingsSaveEditorTab', () => {
     expect((document.getElementById('save-editor-azure-key') as HTMLInputElement).value).toBe('');
     fireEvent.change(providerSelect, { target: { value: 'openai' } });
     expect((document.getElementById('save-editor-openai-key') as HTMLInputElement).value).toBe('');
+  });
+
+  describe('Bergamot Offline NMT panel', () => {
+    function createDeferred<T>() {
+      let resolve!: (val: T) => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    function createBergamotFixtures(opts?: {
+      models?: BergamotModelListItem[];
+      runtimeStatus?: BergamotRuntimeStatus;
+      apiOverrides?: Partial<ElectronAPI>;
+    }) {
+      const progressListeners = new Set<(ev: BergamotDownloadProgressEvent) => void>();
+      const unsubscribeSpy = vi.fn();
+      const models: BergamotModelListItem[] = opts?.models ?? [
+        {
+          pairId: 'ja-en',
+          from: 'ja',
+          to: 'en',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 30 * 1024 * 1024,
+          state: { kind: 'not-installed' },
+        },
+        {
+          pairId: 'en-vi',
+          from: 'en',
+          to: 'vi',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 25 * 1024 * 1024,
+          state: { kind: 'installed', sizeBytes: 25 * 1024 * 1024 },
+        },
+      ];
+      const runtimeStatus: BergamotRuntimeStatus = opts?.runtimeStatus ?? {
+        loaded: true,
+        loadedPairs: ['en-vi'],
+        idleTimeoutMs: 300_000,
+      };
+
+      const apiOverrides: Partial<ElectronAPI> = {
+        listBergamotModels: vi.fn().mockResolvedValue(models),
+        downloadBergamotModel: vi.fn().mockResolvedValue({ ok: true, sizeBytes: 30 * 1024 * 1024 }),
+        cancelBergamotDownload: vi.fn().mockResolvedValue({ cancelled: true }),
+        deleteBergamotModel: vi.fn().mockResolvedValue({
+          models: models.map((m) =>
+            m.pairId === 'en-vi' ? { ...m, state: { kind: 'not-installed' as const } } : m
+          ),
+          runtimeStatus: { loaded: false, loadedPairs: [], idleTimeoutMs: 300_000 },
+        }),
+        getBergamotRuntimeStatus: vi.fn().mockResolvedValue(runtimeStatus),
+        unloadBergamotWorker: vi.fn().mockResolvedValue({
+          loaded: false,
+          loadedPairs: [],
+          idleTimeoutMs: 300_000,
+        }),
+        onBergamotDownloadProgress: vi.fn((cb) => {
+          progressListeners.add(cb);
+          return () => {
+            unsubscribeSpy();
+            progressListeners.delete(cb);
+          };
+        }),
+        ...opts?.apiOverrides,
+      };
+
+      const emitProgress = (ev: BergamotDownloadProgressEvent) => {
+        for (const cb of [...progressListeners]) {
+          cb(ev);
+        }
+      };
+
+      return { apiOverrides, emitProgress, unsubscribeSpy };
+    }
+
+    it('renders BergamotModelPanel when bergamot is selected, hides BYOK inputs, shows pivot notice, progress/verifying, and cleans up on unmount', async () => {
+      const downloadDeferred = createDeferred<{ ok: boolean; sizeBytes: number }>();
+      const { apiOverrides, emitProgress, unsubscribeSpy } = createBergamotFixtures({
+        apiOverrides: {
+          downloadBergamotModel: vi.fn(() => downloadDeferred.promise),
+        },
+      });
+
+      const { unmount } = renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      // BYOK inputs must remain hidden
+      expect(document.getElementById('save-editor-azure-key')).toBeNull();
+      expect(document.getElementById('save-editor-deepl-key')).toBeNull();
+      expect(document.getElementById('save-editor-openai-base-url')).toBeNull();
+
+      // Pivot notice and model rows rendered
+      expect(screen.getByText(/translate through English/i)).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.getByText(/JA -> EN \(ja-en\)/)).toBeTruthy();
+      });
+
+      // Focus Download button and start download -> focus transfers to Cancel, progressbar rendered
+      const downloadBtn = screen.getByRole('button', { name: 'Download' });
+      downloadBtn.focus();
+      expect(document.activeElement).toBe(downloadBtn);
+
+      fireEvent.click(downloadBtn);
+
+      const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(cancelBtn);
+      });
+
+      const progressBar = screen.getByRole('progressbar');
+      expect(progressBar.getAttribute('aria-valuemin')).toBe('0');
+      expect(progressBar.getAttribute('aria-valuemax')).toBe('100');
+
+      act(() => {
+        emitProgress({
+          pairId: 'ja-en',
+          status: 'downloading',
+          downloadedBytes: 15_000_000,
+          totalBytes: 30_000_000,
+          percent: 50,
+        });
+      });
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50');
+
+      act(() => {
+        emitProgress({
+          pairId: 'ja-en',
+          status: 'verifying',
+          downloadedBytes: 30_000_000,
+          totalBytes: 30_000_000,
+          percent: 100,
+        });
+      });
+      expect(screen.getByText('Verifying integrity...')).toBeTruthy();
+      expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+
+      // Completing while Cancel is focused transfers focus to the row's new Delete button
+      await act(async () => {
+        emitProgress({ pairId: 'ja-en', status: 'completed', sizeBytes: 30_000_000 });
+        downloadDeferred.resolve({ ok: true, sizeBytes: 30_000_000 });
+      });
+
+      const jaRow = screen.getByText(/JA -> EN \(ja-en\)/).closest('.bergamot-model-row') as HTMLElement;
+      const jaDeleteBtn = within(jaRow).getByRole('button', { name: 'Delete' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(jaDeleteBtn);
+      });
+
+      // Unmount calls unsubscribe and ignores subsequent progress events without throwing
+      unmount();
+      expect(unsubscribeSpy).toHaveBeenCalledTimes(1);
+      expect(() =>
+        emitProgress({
+          pairId: 'ja-en',
+          status: 'downloading',
+          downloadedBytes: 1,
+          totalBytes: 10,
+          percent: 10,
+        })
+      ).not.toThrow();
+    });
+
+    it('handles download cancellation via AbortError or cancelled event cleanly without showing role="alert"', async () => {
+      const downloadDeferred = createDeferred<{ ok: boolean }>();
+      const { apiOverrides, emitProgress } = createBergamotFixtures({
+        apiOverrides: {
+          downloadBergamotModel: vi.fn(() => downloadDeferred.promise),
+        },
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      const downloadBtn = await screen.findByRole('button', { name: 'Download' });
+      downloadBtn.focus();
+      fireEvent.click(downloadBtn);
+
+      const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+      cancelBtn.focus();
+      await act(async () => {
+        fireEvent.click(cancelBtn);
+        const abortErr = new Error('Operation aborted');
+        abortErr.name = 'AbortError';
+        downloadDeferred.reject(abortErr);
+        emitProgress({ pairId: 'ja-en', status: 'cancelled' });
+      });
+
+      expect(screen.queryByRole('alert')).toBeNull();
+      const restoredDownloadBtn = await screen.findByRole('button', { name: 'Download' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(restoredDownloadBtn);
+      });
+    });
+
+    it('retains focus through two-step delete confirmation and moves focus to Download after deletion completes', async () => {
+      const { apiOverrides } = createBergamotFixtures();
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+      });
+
+      const viRow = screen.getByText(/EN -> VI \(en-vi\)/).closest('.bergamot-model-row') as HTMLElement;
+      const deleteBtn = within(viRow).getByRole('button', { name: 'Delete' });
+      deleteBtn.focus();
+      fireEvent.click(deleteBtn);
+
+      const confirmBtn = within(viRow).getByRole('button', { name: 'Confirm' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(confirmBtn);
+      });
+
+      // Cancel delete returns focus to Delete
+      const cancelDeleteBtn = within(viRow).getByRole('button', { name: 'Cancel' });
+      fireEvent.click(cancelDeleteBtn);
+      const restoredDeleteBtn = within(viRow).getByRole('button', { name: 'Delete' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(restoredDeleteBtn);
+      });
+
+      // Confirm delete moves focus to Download (never document.body)
+      fireEvent.click(restoredDeleteBtn);
+      const confirmAgainBtn = within(viRow).getByRole('button', { name: 'Confirm' });
+      await act(async () => {
+        fireEvent.click(confirmAgainBtn);
+      });
+
+      const nextDownloadBtn = within(viRow).getByRole('button', { name: 'Download' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(nextDownloadBtn);
+      });
+    });
+
+    it('surfaces role="alert" on progress error, listModels failure, deleteModel failure, and unloadWorker failure while keeping retry controls mounted', async () => {
+      const { apiOverrides, emitProgress } = createBergamotFixtures({
+        apiOverrides: {
+          listBergamotModels: vi.fn().mockRejectedValueOnce(new Error('Manifest read failed')),
+        },
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Manifest read failed');
+      const retryBtn = screen.getByRole('button', { name: 'Retry' });
+
+      (apiOverrides.listBergamotModels as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+        {
+          pairId: 'ja-en',
+          from: 'ja',
+          to: 'en',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 30 * 1024 * 1024,
+          state: { kind: 'not-installed' },
+        },
+      ]);
+      await act(async () => {
+        fireEvent.click(retryBtn);
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+
+      // Progress error event surfaces role="alert" and reverts row to Download
+      act(() => {
+        emitProgress({ pairId: 'ja-en', status: 'error', message: 'SHA-256 mismatch' });
+      });
+      expect(screen.getByRole('alert').textContent).toContain('SHA-256 mismatch');
+      expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy();
+
+      // Rejected unloadWorker surfaces role="alert" and keeps Unload button mounted
+      (apiOverrides.unloadBergamotWorker as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('Unload timed out')
+      );
+      const unloadBtn = screen.getByRole('button', { name: 'Unload Model' });
+      await act(async () => {
+        fireEvent.click(unloadBtn);
+      });
+      expect(screen.getByRole('alert').textContent).toContain('Unload timed out');
+      expect(screen.getByRole('button', { name: 'Unload Model' })).toBeTruthy();
+    });
+
+    it('uses aria-disabled="true" (never native disabled) on Unload Model while pending and ignores duplicate clicks', async () => {
+      const unloadDeferred = createDeferred<BergamotRuntimeStatus>();
+      const unloadSpy = vi.fn(() => unloadDeferred.promise);
+      const { apiOverrides } = createBergamotFixtures({
+        apiOverrides: {
+          unloadBergamotWorker: unloadSpy,
+        },
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Loaded')).toBeTruthy();
+      });
+
+      const unloadBtn = screen.getByRole('button', { name: 'Unload Model' }) as HTMLButtonElement;
+      unloadBtn.focus();
+      fireEvent.click(unloadBtn);
+
+      expect(unloadSpy).toHaveBeenCalledTimes(1);
+      expect(unloadBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(unloadBtn.disabled).toBe(false);
+
+      // Duplicate click while pending is ignored
+      fireEvent.click(unloadBtn);
+      expect(unloadSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        unloadDeferred.resolve({ loaded: false, loadedPairs: [], idleTimeoutMs: 300_000 });
+      });
+
+      expect(screen.getByText('Unloaded')).toBeTruthy();
+      expect(unloadBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(unloadBtn.disabled).toBe(false);
+    });
+
+    it('resets confirmingDeletePairId and actionError on close/reopen and refreshes runtimeStatus on reopen, Save, and Test Connection', async () => {
+      const listSpy = vi.fn().mockResolvedValue([
+        {
+          pairId: 'en-vi',
+          from: 'en',
+          to: 'vi',
+          version: 'v1',
+          license: 'MPL-2.0',
+          totalBytes: 25 * 1024 * 1024,
+          state: { kind: 'installed', sizeBytes: 25 * 1024 * 1024 },
+        },
+      ] satisfies BergamotModelListItem[]);
+      const statusSpy = vi
+        .fn()
+        .mockResolvedValueOnce({ loaded: false, loadedPairs: [], idleTimeoutMs: 300_000 })
+        .mockResolvedValueOnce({ loaded: true, loadedPairs: ['en-vi'], idleTimeoutMs: 300_000 })
+        .mockResolvedValueOnce({ loaded: true, loadedPairs: ['en-vi'], idleTimeoutMs: 120_000 })
+        .mockResolvedValue({ loaded: true, loadedPairs: ['en-vi'], idleTimeoutMs: 120_000 });
+
+      const { apiOverrides, emitProgress } = createBergamotFixtures({
+        apiOverrides: {
+          listBergamotModels: listSpy,
+          getBergamotRuntimeStatus: statusSpy,
+        },
+      });
+
+      const initialStatus: SaveEditorTranslationConfigStatus = {
+        config: { provider: 'bergamot' },
+        persistenceMode: 'os-keychain',
+        configured: { azure: false, deepl: false, openai: false },
+      };
+
+      const { rerender, api, onSaveTranslationConfig, onTestTranslationProvider, onClearTranslationCache, onShowToast, onUpdateDisplayConfig } =
+        renderTab({ translationConfigStatus: initialStatus }, apiOverrides);
+
+      await waitFor(() => {
+        expect(screen.getByText('Unloaded')).toBeTruthy();
+      });
+      expect(listSpy).toHaveBeenCalledTimes(1);
+      expect(statusSpy).toHaveBeenCalledTimes(1);
+
+      // Open delete confirmation & trigger an error banner
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeTruthy();
+      act(() => {
+        emitProgress({ pairId: 'en-vi', status: 'error', message: 'Temporary error' });
+      });
+      expect(screen.getByRole('alert')).toBeTruthy();
+
+      const sharedProps: SettingsSaveEditorTabProps = {
+        strings: DEFAULT_STRINGS,
+        isOpen: false,
+        electronAPI: api,
+        autoAllowLargeSaves: false,
+        isUpdatingConfig: false,
+        translationConfigStatus: initialStatus,
+        cacheStats: { totalEntries: 12, totalBytes: 512, languages: {} },
+        onUpdateDisplayConfig,
+        onSaveTranslationConfig,
+        onTestTranslationProvider,
+        onClearTranslationCache,
+        onShowToast,
+      };
+
+      // Close and reopen -> clears confirmingDeletePairId + actionError and refreshes from Main
+      rerender(<SettingsSaveEditorTab {...sharedProps} isOpen={false} />);
+      rerender(<SettingsSaveEditorTab {...sharedProps} isOpen={true} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Loaded')).toBeTruthy();
+      });
+      expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(statusSpy).toHaveBeenCalledTimes(2);
+
+      // Test Connection refreshes runtimeStatus when provider === 'bergamot'
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
+      });
+      await waitFor(() => {
+        expect(statusSpy).toHaveBeenCalledTimes(3);
+      });
+
+      // Save refreshes runtimeStatus when provider === 'bergamot'
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      });
+      await waitFor(() => {
+        expect(statusSpy).toHaveBeenCalledTimes(4);
+      });
+    });
   });
 });

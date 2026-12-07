@@ -10,6 +10,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ### For the Nerds
 - [deps] Upgraded `@types/node` to `^26.6.11` across all workspace packages, bumped 13 patch/minor dependencies (including `vite`, `vitest`, `electron-builder`, `electron-updater`, `js-yaml`, `semver`, `@tanstack/react-virtual`), raised `engines.node` to `>=22.12.0` to match Vite/Vitest minimums, and removed 3 unused deprecated packages (`@types/dotenv`, `@types/electron`, `lodash.isequal`).
+- [deps] Upgraded runtime and dev major dependencies to `latest`: `argparse` (`2.0.1` -> `^3.0.4`), `dotenv` (`17.4.2` -> `^18.0.10`), `fs-extra` (`10.1.0` -> `^11.4.1`), and `concurrently` (`9.2.4` -> `^10.1.0`).
 
 ---
 

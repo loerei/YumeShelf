@@ -9,7 +9,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 ## [2.11.0] - working
 
 ### What Changed
-- Added Unreal Engine (`.sav`) GVAS save editing support.
+- Added Unreal Engine save editing support.
 
 ### For the Nerds
 - [save-codecs] Added `UnrealGvasSaveCodec` (`unreal-gvas`) supporting legacy GVAS v2 and UE5.4+ GVAS v3 (`FPropertyTypeName`), containers, lossless `__rawBase64` retention, pre-extension `"GVAS"` magic sniffing ahead of Wolf `.sav`, and modular `extractUnrealGvasSchema` / `applyUnrealGvasDelta`.

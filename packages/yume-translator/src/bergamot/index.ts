@@ -39,6 +39,7 @@ export {
   resolveBergamotWasmAssets,
   type BergamotLoadedModel,
   type BergamotModelCacheOptions,
+  type BergamotModelLease,
   type BergamotWasmAssetPaths,
   type BergamotWorkerMessageHandler,
   type BergamotWorkerMessageHandlerDeps,

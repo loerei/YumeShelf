@@ -2,15 +2,15 @@ import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import * as esm from '../dist/bergamot.js';
+import * as esm from '@yumeshelf/translator/bergamot';
 import type {
   BergamotWorkerProcess,
   BergamotWorkerRequest,
   BergamotWorkerResponse,
-} from '../dist/bergamot.js';
+} from '@yumeshelf/translator/bergamot';
 
 const require = createRequire(import.meta.url);
-const cjs = require('../dist/bergamot.cjs') as typeof esm;
+const cjs = require('@yumeshelf/translator/bergamot') as typeof esm;
 
 class MockWorkerProcess extends EventEmitter implements BergamotWorkerProcess {
   readonly pid = 4242;

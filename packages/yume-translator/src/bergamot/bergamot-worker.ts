@@ -38,6 +38,7 @@ export type BergamotWorkerResponse =
       readonly requestId: string;
       readonly code: 'MODEL_LOAD_FAILED' | 'TRANSLATE_FAILED' | 'ABORTED';
       readonly message: string;
+      readonly loadedPairs?: readonly string[];
     }
   | { readonly type: 'ready' };
 
@@ -72,10 +73,19 @@ export interface BergamotModelCacheOptions {
   readonly loadModel: (pairId: string, modelDir: string) => Promise<BergamotLoadedModel>;
 }
 
+export interface BergamotModelLease {
+  readonly model: BergamotLoadedModel;
+  release(): void;
+}
+
 export class BergamotModelLruCache {
   readonly #maxLoadedModels: number;
   readonly #loadModel: (pairId: string, modelDir: string) => Promise<BergamotLoadedModel>;
   readonly #cache = new Map<string, BergamotLoadedModel>();
+  readonly #inFlight = new Map<string, Promise<BergamotLoadedModel>>();
+  readonly #inUseCounts = new Map<string, number>();
+  readonly #waiters: Array<() => void> = [];
+  #generation = 0;
 
   constructor(options: BergamotModelCacheOptions) {
     this.#maxLoadedModels = Math.max(1, options.maxLoadedModels ?? MAX_LOADED_MODELS);
@@ -86,33 +96,144 @@ export class BergamotModelLruCache {
     return [...this.#cache.keys()];
   }
 
-  async getOrLoad(pairId: string, modelDir: string): Promise<BergamotLoadedModel> {
-    const existing = this.#cache.get(pairId);
-    if (existing) {
-      // Refresh LRU recency
-      this.#cache.delete(pairId);
-      this.#cache.set(pairId, existing);
-      return existing;
-    }
+  #incrementInUse(pairId: string): void {
+    this.#inUseCounts.set(pairId, (this.#inUseCounts.get(pairId) ?? 0) + 1);
+  }
 
-    while (this.#cache.size >= this.#maxLoadedModels) {
-      const oldestKey = this.#cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      const evicted = this.#cache.get(oldestKey);
-      this.#cache.delete(oldestKey);
+  #decrementInUse(pairId: string, generation: number): void {
+    if (this.#generation !== generation) {
+      return;
+    }
+    const next = (this.#inUseCounts.get(pairId) ?? 0) - 1;
+    if (next <= 0) {
+      this.#inUseCounts.delete(pairId);
+    } else {
+      this.#inUseCounts.set(pairId, next);
+    }
+    this.#notifyWaiters();
+  }
+
+  #notifyWaiters(): void {
+    if (this.#waiters.length === 0) {
+      return;
+    }
+    const waiters = this.#waiters.splice(0);
+    for (const wake of waiters) {
+      wake();
+    }
+  }
+
+  #createLease(pairId: string, model: BergamotLoadedModel, generation: number): BergamotModelLease {
+    let released = false;
+    return {
+      model,
+      release: () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        this.#decrementInUse(pairId, generation);
+      },
+    };
+  }
+
+  #evictOneIdle(): boolean {
+    for (const key of this.#cache.keys()) {
+      if ((this.#inUseCounts.get(key) ?? 0) > 0) {
+        continue;
+      }
+      const evicted = this.#cache.get(key);
+      this.#cache.delete(key);
       try {
         evicted?.dispose();
       } catch {
         // Best-effort disposal of evicted model
       }
+      return true;
     }
+    return false;
+  }
 
-    const loaded = await this.#loadModel(pairId, modelDir);
-    this.#cache.set(pairId, loaded);
-    return loaded;
+  async acquire(pairId: string, modelDir: string): Promise<BergamotModelLease> {
+    while (true) {
+      const generation = this.#generation;
+      const existing = this.#cache.get(pairId);
+      if (existing) {
+        // Refresh LRU recency
+        this.#cache.delete(pairId);
+        this.#cache.set(pairId, existing);
+        this.#incrementInUse(pairId);
+        return this.#createLease(pairId, existing, generation);
+      }
+
+      const pending = this.#inFlight.get(pairId);
+      if (pending) {
+        this.#incrementInUse(pairId);
+        try {
+          const loaded = await pending;
+          return this.#createLease(pairId, loaded, generation);
+        } catch (err) {
+          this.#decrementInUse(pairId, generation);
+          throw err;
+        }
+      }
+
+      let blocked = false;
+      while (this.#cache.size + this.#inFlight.size >= this.#maxLoadedModels) {
+        if (!this.#evictOneIdle()) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) {
+        await new Promise<void>((resolve) => {
+          this.#waiters.push(resolve);
+        });
+        continue;
+      }
+
+      this.#incrementInUse(pairId);
+      let loadPromise!: Promise<BergamotLoadedModel>;
+      loadPromise = (async () => {
+        try {
+          const loaded = await this.#loadModel(pairId, modelDir);
+          if (this.#generation !== generation) {
+            try {
+              loaded.dispose();
+            } catch {
+              // Best-effort disposal of stale load after disposeAll()
+            }
+            throw new Error('Model cache disposed during load');
+          }
+          this.#cache.set(pairId, loaded);
+          return loaded;
+        } finally {
+          if (this.#inFlight.get(pairId) === loadPromise) {
+            this.#inFlight.delete(pairId);
+          }
+          this.#notifyWaiters();
+        }
+      })();
+      this.#inFlight.set(pairId, loadPromise);
+
+      try {
+        const loaded = await loadPromise;
+        return this.#createLease(pairId, loaded, generation);
+      } catch (err) {
+        this.#decrementInUse(pairId, generation);
+        throw err;
+      }
+    }
+  }
+
+  async getOrLoad(pairId: string, modelDir: string): Promise<BergamotLoadedModel> {
+    const lease = await this.acquire(pairId, modelDir);
+    lease.release();
+    return lease.model;
   }
 
   disposeAll(): void {
+    this.#generation += 1;
     for (const model of this.#cache.values()) {
       try {
         model.dispose();
@@ -121,6 +242,9 @@ export class BergamotModelLruCache {
       }
     }
     this.#cache.clear();
+    this.#inFlight.clear();
+    this.#inUseCounts.clear();
+    this.#notifyWaiters();
   }
 }
 
@@ -165,13 +289,14 @@ export function createBergamotWorkerMessageHandler(
         requestId,
         code: 'ABORTED',
         message: 'Translation request cancelled',
+        loadedPairs: cache.getLoadedPairs(),
       });
       return;
     }
 
-    let model: BergamotLoadedModel;
+    let lease: BergamotModelLease;
     try {
-      model = await cache.getOrLoad(pairId, modelDir);
+      lease = await cache.acquire(pairId, modelDir);
     } catch (err) {
       cancelledRequests.delete(requestId);
       deps.postMessage({
@@ -179,28 +304,31 @@ export function createBergamotWorkerMessageHandler(
         requestId,
         code: 'MODEL_LOAD_FAILED',
         message: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-
-    if (cancelledRequests.delete(requestId)) {
-      deps.postMessage({
-        type: 'error',
-        requestId,
-        code: 'ABORTED',
-        message: 'Translation request cancelled',
+        loadedPairs: cache.getLoadedPairs(),
       });
       return;
     }
 
     try {
-      const translations = await model.translate(texts);
       if (cancelledRequests.delete(requestId)) {
         deps.postMessage({
           type: 'error',
           requestId,
           code: 'ABORTED',
           message: 'Translation request cancelled',
+          loadedPairs: cache.getLoadedPairs(),
+        });
+        return;
+      }
+
+      const translations = await lease.model.translate(texts);
+      if (cancelledRequests.delete(requestId)) {
+        deps.postMessage({
+          type: 'error',
+          requestId,
+          code: 'ABORTED',
+          message: 'Translation request cancelled',
+          loadedPairs: cache.getLoadedPairs(),
         });
         return;
       }
@@ -217,7 +345,10 @@ export function createBergamotWorkerMessageHandler(
         requestId,
         code: 'TRANSLATE_FAILED',
         message: err instanceof Error ? err.message : String(err),
+        loadedPairs: cache.getLoadedPairs(),
       });
+    } finally {
+      lease.release();
     }
   };
 

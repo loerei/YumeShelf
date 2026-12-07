@@ -273,6 +273,9 @@ export class BergamotWorkerHost {
     }
 
     if (msg.type === 'error') {
+      if (Array.isArray(msg.loadedPairs)) {
+        this.#loadedPairs = [...msg.loadedPairs];
+      }
       const pending = this.#pendingRequests.get(msg.requestId);
       if (!pending) {
         return;

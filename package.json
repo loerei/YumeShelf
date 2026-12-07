@@ -170,8 +170,7 @@
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
-    "vitest": "^5.1.2",
-    "web-tree-sitter": "^0.20.8"
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@browsermt/bergamot-translator": "^0.4.9",

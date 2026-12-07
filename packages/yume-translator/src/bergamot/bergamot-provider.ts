@@ -1,8 +1,12 @@
-import { TranslationError } from '@yumeshelf/translator';
-import type { ProviderBatchLimits, TranslationProvider } from '@yumeshelf/translator/types';
-import { BERGAMOT_MODEL_MANIFEST, planBergamotRoute, type BergamotModelManifestEntry } from './model-manifest';
-import type { BergamotModelManager } from './model-manager';
-import type { BergamotWorkerHost } from './bergamot-worker-host';
+import { TranslationError } from '../errors.js';
+import type { ProviderBatchLimits, TranslationProvider } from '../types.js';
+import {
+  BERGAMOT_MODEL_MANIFEST,
+  planBergamotRoute,
+  type BergamotModelManifestEntry,
+} from './model-manifest.js';
+import type { BergamotModelManager } from './model-manager.js';
+import type { BergamotWorkerHost } from './bergamot-worker-host.js';
 
 export interface BergamotTranslationProviderOptions {
   readonly modelManager: Pick<BergamotModelManager, 'listModels' | 'getInstalledModelFiles'>;

@@ -1,6 +1,5 @@
 import { App, IpcMain, Shell } from 'electron';
-import type { BergamotModelManager } from '../save-editor/bergamot/model-manager';
-import type { BergamotWorkerHost } from '../save-editor/bergamot/bergamot-worker-host';
+import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export interface RegisterIpcOptions {

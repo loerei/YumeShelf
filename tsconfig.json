@@ -19,6 +19,7 @@
     "paths": {
       "@yumeshelf/engine/types": ["./packages/yume-engine/src/types.ts"],
       "@yumeshelf/engine": ["./packages/yume-engine/src/index.ts"],
+      "@yumeshelf/translator/bergamot": ["./packages/yume-translator/src/bergamot/index.ts"],
       "@yumeshelf/translator/types": ["./packages/yume-translator/src/types.ts"],
       "@yumeshelf/translator": ["./packages/yume-translator/src/index.ts"]
     }

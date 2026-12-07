@@ -42,6 +42,7 @@ export default defineConfig({
         alias: {
             '@yumeshelf/engine/types': resolve(__dirname, 'packages/yume-engine/src/types.ts'),
             '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts'),
+            '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
             '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
             '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts')
         }

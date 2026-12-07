@@ -4,19 +4,17 @@ import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BERGAMOT_MODEL_MANIFEST,
-  PAIR_ID_REGEX,
-  SHA256_HEX_REGEX,
-  isSafeArtifactFilename,
-  planBergamotRoute,
-  type BergamotModelManifestEntry,
-} from './model-manifest';
-import {
   BergamotModelManager,
   MAX_REDIRECTS,
+  PAIR_ID_REGEX,
+  SHA256_HEX_REGEX,
   assertAllowlistedHttpsUrl,
   fetchWithAllowlistedRedirects,
+  isSafeArtifactFilename,
+  planBergamotRoute,
   type BergamotModelManagerFs,
-} from './model-manager';
+  type BergamotModelManifestEntry,
+} from '@yumeshelf/translator/bergamot';
 
 function sha256Hex(data: Uint8Array | string): string {
   return crypto.createHash('sha256').update(data).digest('hex');

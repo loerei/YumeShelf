@@ -7,10 +7,10 @@ import type {
 } from '../../../shared/types/ipc';
 import {
     DEFAULT_WORKER_IDLE_TIMEOUT_MS,
+    isValidPairId,
+    type BergamotDownloadProgress,
     type BergamotWorkerHost,
-} from '../../save-editor/bergamot/bergamot-worker-host';
-import { isValidPairId } from '../../save-editor/bergamot/model-manifest';
-import type { BergamotDownloadProgress } from '../../save-editor/bergamot/model-manager';
+} from '@yumeshelf/translator/bergamot';
 import { isAllowedWindowNavigation } from '../../window/navigation-guard';
 import type { RegisterIpcOptions } from '../types';
 

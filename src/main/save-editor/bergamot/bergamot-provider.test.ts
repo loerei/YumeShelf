@@ -2,21 +2,20 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TranslationError, TranslationPipeline } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
-import type { BergamotModelListItem } from '../../../shared/types/ipc';
-import { BERGAMOT_MODEL_MANIFEST } from './model-manifest';
+import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import {
+  BERGAMOT_MODEL_MANIFEST,
+  BergamotTranslationProvider,
+  BergamotWorkerHost,
   MAX_LOADED_MODELS,
   createBergamotWorkerMessageHandler,
   resolveBergamotWasmAssets,
   type BergamotLoadedModel,
+  type BergamotModelListItem,
+  type BergamotWorkerProcess,
   type BergamotWorkerRequest,
   type BergamotWorkerResponse,
-} from './bergamot-worker';
-import {
-  BergamotWorkerHost,
-  type BergamotWorkerProcess,
-} from './bergamot-worker-host';
-import { BergamotTranslationProvider } from './bergamot-provider';
+} from '@yumeshelf/translator/bergamot';
 
 class FakeUtilityProcess extends EventEmitter implements BergamotWorkerProcess {
   readonly pid?: number;
@@ -190,6 +189,148 @@ describe('bergamot-worker LRU model cache & message handler', () => {
       requestId: 'r3',
       loadedPairs: ['en-vi', 'zh-en'],
     });
+  });
+
+  it('deduplicates concurrent same-pair loads and prevents evicting models currently in use', async () => {
+    const loadCalls: string[] = [];
+    const disposed: string[] = [];
+    const responses: BergamotWorkerResponse[] = [];
+    const releaseTranslates: Record<string, Array<() => void>> = {
+      'ja-en': [],
+      'en-vi': [],
+      'zh-en': [],
+    };
+    const translateStarted: Record<string, Promise<void>> = {};
+    const markStarted: Record<string, () => void> = {};
+
+    for (const pair of ['ja-en', 'en-vi', 'zh-en']) {
+      translateStarted[pair] = new Promise<void>((resolve) => {
+        markStarted[pair] = resolve;
+      });
+    }
+
+    const handler = createBergamotWorkerMessageHandler({
+      maxLoadedModels: 2,
+      loadModel: async (pairId): Promise<BergamotLoadedModel> => {
+        loadCalls.push(pairId);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return {
+          translate: async (texts) => {
+            markStarted[pairId]?.();
+            await new Promise<void>((resolve) => {
+              releaseTranslates[pairId]?.push(resolve);
+            });
+            return texts.map((t) => `[${pairId}]${t}`);
+          },
+          dispose: () => {
+            disposed.push(pairId);
+          },
+        };
+      },
+      postMessage: (res) => responses.push(res),
+    });
+
+    // Two concurrent requests for the same pair should only load once
+    const p1 = handler.handleMessage({
+      type: 'translate',
+      requestId: 'r1',
+      pairId: 'ja-en',
+      modelDir: '/m/ja-en',
+      texts: ['あ'],
+    });
+    const p2 = handler.handleMessage({
+      type: 'translate',
+      requestId: 'r2',
+      pairId: 'ja-en',
+      modelDir: '/m/ja-en',
+      texts: ['い'],
+    });
+    const p3 = handler.handleMessage({
+      type: 'translate',
+      requestId: 'r3',
+      pairId: 'en-vi',
+      modelDir: '/m/en-vi',
+      texts: ['a'],
+    });
+
+    await Promise.all([translateStarted['ja-en'], translateStarted['en-vi']]);
+    expect(loadCalls.filter((id) => id === 'ja-en')).toHaveLength(1);
+    expect(handler.getLoadedPairs()).toHaveLength(2);
+
+    // 3rd distinct pair must wait while both loaded models are in use (no eviction yet)
+    const p4 = handler.handleMessage({
+      type: 'translate',
+      requestId: 'r4',
+      pairId: 'zh-en',
+      modelDir: '/m/zh-en',
+      texts: ['中'],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(disposed).toEqual([]);
+    expect(loadCalls.includes('zh-en')).toBe(false);
+
+    // Releasing en-vi allows zh-en to evict en-vi while ja-en is still in use
+    for (const release of releaseTranslates['en-vi']) release();
+    await p3;
+    await translateStarted['zh-en'];
+    expect(disposed).toEqual(['en-vi']);
+    expect(handler.getLoadedPairs()).toEqual(['ja-en', 'zh-en']);
+
+    for (const release of releaseTranslates['ja-en']) release();
+    for (const release of releaseTranslates['zh-en']) release();
+    await Promise.all([p1, p2, p4]);
+    expect(responses.filter((r) => r.type === 'result')).toHaveLength(4);
+  });
+
+  it('includes loadedPairs on error responses and updates BergamotWorkerHost tracking even on error', async () => {
+    const responses: BergamotWorkerResponse[] = [];
+    const handler = createBergamotWorkerMessageHandler({
+      loadModel: async (): Promise<BergamotLoadedModel> => ({
+        translate: async () => {
+          throw new Error('WASM decode error');
+        },
+        dispose: () => {},
+      }),
+      postMessage: (res) => responses.push(res),
+    });
+
+    await handler.handleMessage({
+      type: 'translate',
+      requestId: 'err-1',
+      pairId: 'ja-en',
+      modelDir: '/m/ja-en',
+      texts: ['あ'],
+    });
+    expect(responses[0]).toMatchObject({
+      type: 'error',
+      requestId: 'err-1',
+      code: 'TRANSLATE_FAILED',
+      loadedPairs: ['ja-en'],
+    });
+
+    // Verify BergamotWorkerHost updates loadedPairs on error responses
+    const host = new BergamotWorkerHost({
+      spawnProcess: () => {
+        const proc = new FakeUtilityProcess(3030);
+        proc.onPostMessage = (msg, p) => {
+          if (msg.type === 'translate') {
+            p.emitResponse({
+              type: 'error',
+              requestId: msg.requestId,
+              code: 'TRANSLATE_FAILED',
+              message: 'WASM decode error',
+              loadedPairs: ['ja-en'],
+            });
+          }
+        };
+        queueMicrotask(() => proc.emitReady());
+        return proc;
+      },
+    });
+
+    await expect(host.translate('ja-en', '/m/ja-en', ['あ'])).rejects.toThrow('WASM decode error');
+    expect(host.getStatus().loadedPairs).toEqual(['ja-en']);
+    await host.dispose();
   });
 });
 
@@ -394,7 +535,7 @@ describe('BergamotWorkerHost lifecycle, teardown & diagnostics', () => {
       return proc;
     });
 
-    const host = new BergamotWorkerHost({ spawnProcess });
+    const host = new BergamotWorkerHost({ spawnProcess, sanitizeMessage: sanitizeUserPaths });
     await expect(host.translate('ja-en', '/m/ja-en', ['金'])).rejects.toSatisfy((err: unknown) => {
       if (!(err instanceof TranslationError)) return false;
       expect(err.message).toContain('<USER_DIR>');

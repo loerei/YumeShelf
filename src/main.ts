@@ -1,4 +1,4 @@
-import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage } from 'electron';
+import { app, ipcMain, shell, dialog, protocol, BrowserWindow, safeStorage, utilityProcess } from 'electron';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
@@ -26,9 +26,11 @@ import { createSaveEditorService } from './main/save-editor';
 import { FileTranslationCache } from './main/save-editor/translation-cache';
 import { TranslationSecretStore } from './main/save-editor/translation-secret-store';
 import { createSaveEditorTranslationOrchestrator } from './main/save-editor/translation-orchestrator';
-import { BergamotModelManager } from './main/save-editor/bergamot/model-manager';
-import { BergamotWorkerHost } from './main/save-editor/bergamot/bergamot-worker-host';
-import { BergamotTranslationProvider } from './main/save-editor/bergamot/bergamot-provider';
+import {
+    BergamotModelManager,
+    BergamotTranslationProvider,
+    BergamotWorkerHost,
+} from '@yumeshelf/translator/bergamot';
 import { sanitizeUserPaths } from './shared/path-sanitizer';
 import { TranslationService } from './main/translation/translation-service';
 
@@ -178,6 +180,9 @@ const bergamotModelManager = new BergamotModelManager({
 });
 
 const bergamotWorkerHost = new BergamotWorkerHost({
+    workerScriptPath: path.join(__dirname, 'main', 'save-editor', 'bergamot', 'bergamot-worker.js'),
+    spawnProcess: (modulePath) => utilityProcess.fork(modulePath),
+    sanitizeMessage: sanitizeUserPaths,
     logger: translationLogger
 });
 

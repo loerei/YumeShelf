@@ -1,5 +1,6 @@
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
+import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
 
 export interface SaveFolderInfo {
@@ -328,20 +329,7 @@ export interface TranslationCacheStats {
     languages: Record<string, { entries: number; bytes: number }>;
 }
 
-export type BergamotModelState =
-    | { readonly kind: 'not-installed' }
-    | { readonly kind: 'downloading'; readonly downloadedBytes: number; readonly totalBytes: number; readonly percent: number }
-    | { readonly kind: 'installed'; readonly sizeBytes: number };
-
-export interface BergamotModelListItem {
-    readonly pairId: string;
-    readonly from: string;
-    readonly to: string;
-    readonly version: string;
-    readonly license: string;
-    readonly totalBytes: number;
-    readonly state: BergamotModelState;
-}
+export type { BergamotModelListItem, BergamotModelState };
 
 export type BergamotDownloadProgressEvent =
     | { readonly pairId: string; readonly status: 'downloading' | 'verifying'; readonly downloadedBytes: number; readonly totalBytes: number; readonly percent: number }

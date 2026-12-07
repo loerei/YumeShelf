@@ -19,6 +19,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 - [ci] Upgraded GitHub Actions in `.github/workflows/` (`test.yml`, `release.yml`, `sonarcloud.yml`) from `@v4` to their latest major versions (`actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `actions/cache@v6`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/setup-dotnet@v6`) to eliminate `node20` runner deprecation annotations.
 - [deps] Removed unused `web-tree-sitter` (`^0.20.8`) from `devDependencies` (its former consumer `docs/tools/generate-repo-map.js` no longer exists).
 - [deps] Upgraded `electron` (`29.4.6` -> `^45.6.1`, Chromium `156`, Node `24.23.0`), removed the obsolete `overrides.yauzl` workaround from `pnpm-workspace.yaml`, updated transitive `node-abi` (`4.43.0`, Electron 45 ABI `150`) for `electron-builder`, migrated `webContents` `console-message` listeners in `main-window.ts` and `save-editor.controller.ts` to Electron 35+ event properties, and configured `ELECTRON_OVERRIDE_DIST_PATH` in `test:node` to avoid parallel lazy-download races under `node --test`.
+- [fix] Updated `resolveUnitySave` in `@yumeshelf/engine` to detect Unity + Utage portable (`<exeDir>/Utage/Save*`) and `LocalLow` (`Save*`) save folders and recognize extensionless Utage save files (`save0..N`, `saveAuto`, `system`) via `UNITY_SAVE_PATTERNS`, preventing `Player.log`-only `LocalLow` directories from outranking active Utage save folders.
 
 ---
 

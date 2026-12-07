@@ -419,6 +419,89 @@ describe('Headless Save Resolvers (YumeEngine.resolveSaveDirectory)', () => {
     assert.deepEqual(result.files, ['GameState.dat']);
   });
 
+  it('prefers portable Unity Utage save folder over Player.log-only LocalLow', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.writeFile('C:/Games/SummerwithTwins/SummerwithTwins_Data/app.info', 'Re:Collection \nSummerwithTwins\n');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/Re_Collection_/SummerwithTwins/Player.log', 'Unity player log');
+    fs.writeFile('C:/Games/SummerwithTwins/Utage/SaveMeikkoSeikatsu/save3', 'utage save');
+    fs.writeFile('C:/Games/SummerwithTwins/Utage/SaveMeikkoSeikatsu/saveAuto', 'utage auto');
+    fs.writeFile('C:/Games/SummerwithTwins/Utage/SaveMeikkoSeikatsu/system', 'utage system');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(
+      profile,
+      'C:/Games/SummerwithTwins/SummerwithTwins.exe',
+      fs
+    );
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Games/SummerwithTwins/Utage/SaveMeikkoSeikatsu');
+    assert.equal(result.confidence, 'high');
+    assert.equal(result.source, 'deterministic');
+    assert.deepEqual(result.files?.sort(), ['save3', 'saveAuto', 'system']);
+  });
+
+  it('does not let empty portable Utage folder override populated LocalLow saves', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.mkdir('C:/Games/UnityGame/Utage/Save');
+    fs.writeFile('C:/Games/UnityGame/UnityGame_Data/app.info', 'IndieDev\nMyVN\n');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/MyVN/save.dat', 'real save');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'mono',
+      arch: 'x64',
+      runtime: 'mono',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-mono-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/UnityGame/UnityGame.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/LocalLow/IndieDev/MyVN');
+    assert.equal(result.source, 'appdata');
+    assert.deepEqual(result.files, ['save.dat']);
+  });
+
+  it('resolves Utage Save* subfolder inside LocalLow when portable Utage folder is absent', async () => {
+    const fs = new MockFileSystemProvider({
+      userProfilePath: 'C:/Users/Sayu',
+    });
+    fs.writeFile('C:/Games/UtageCloud/UtageCloud_Data/app.info', 'IndieDev\nUtageCloud\n');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageCloud/Player.log', 'Unity log');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageCloud/SaveUtageCloud/save0', 'slot 0');
+    fs.writeFile('C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageCloud/SaveUtageCloud/system', 'sys');
+
+    const profile: GameEngineProfile = {
+      tag: 'Unity',
+      family: 'unity',
+      variant: 'il2cpp',
+      arch: 'x64',
+      runtime: 'native',
+      saveStrategy: 'custom',
+      detectedBy: 'unity-il2cpp-rule',
+    };
+
+    const result = await YumeEngine.resolveSaveDirectory(profile, 'C:/Games/UtageCloud/UtageCloud.exe', fs);
+    assert.ok(result);
+    assert.equal(result.path, 'C:/Users/Sayu/AppData/LocalLow/IndieDev/UtageCloud/SaveUtageCloud');
+    assert.equal(result.confidence, 'high');
+    assert.deepEqual(result.files?.sort(), ['save0', 'system']);
+  });
+
   it('resolves Unreal Engine save folder from %LOCALAPPDATA%/<Project>/Saved/SaveGames', async () => {
     const fs = new MockFileSystemProvider({
       localAppDataPath: 'C:/Users/Sayu/AppData/Local',

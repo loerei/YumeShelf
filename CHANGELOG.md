@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.9.0] - working
+## [2.9.0] - 2026-12-07 — released
 
 ### What Changed
 - Added a **Check for updates** button in Settings > Updates so you can check for new app versions manually, even when automatic updates are turned off.

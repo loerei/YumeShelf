@@ -1030,6 +1030,10 @@
     color: var(--text-sub);
 }
 
+.settings-tab-panel > .settings-save-editor-provider-hint {
+    margin-bottom: 1.125rem;
+}
+
 .settings-save-editor-cache-count {
     font-size: 0.75rem;
     color: var(--text-sub);
@@ -1329,6 +1333,10 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+}
+
+.settings-tab-panel > .bergamot-model-list {
+    margin-bottom: 1.125rem;
 }
 
 .bergamot-model-row {

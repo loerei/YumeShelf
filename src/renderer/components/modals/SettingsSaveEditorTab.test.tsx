@@ -997,5 +997,75 @@ describe('SettingsSaveEditorTab', () => {
         expect(statusSpy).toHaveBeenCalledTimes(4);
       });
     });
+
+    it('filters models by From/To language selector (direct, pivot, same-lang) and keeps other installed/active models accessible below', async () => {
+      const { apiOverrides } = createBergamotFixtures({
+        models: [
+          {
+            pairId: 'ja-en',
+            from: 'ja',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 30 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+          {
+            pairId: 'en-vi',
+            from: 'en',
+            to: 'vi',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'installed', sizeBytes: 25 * 1024 * 1024 },
+          },
+          {
+            pairId: 'de-en',
+            from: 'de',
+            to: 'en',
+            version: 'v1',
+            license: 'MPL-2.0',
+            totalBytes: 25 * 1024 * 1024,
+            state: { kind: 'not-installed' },
+          },
+        ],
+      });
+
+      renderTab(
+        {
+          translationConfigStatus: {
+            config: { provider: 'bergamot' },
+            persistenceMode: 'os-keychain',
+            configured: { azure: false, deepl: false, openai: false },
+          },
+        },
+        apiOverrides
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/JA -> EN \(ja-en\)/)).toBeTruthy();
+      });
+
+      // Uninstalled non-selected model (de-en) is hidden; installed model (en-vi) is shown in Installed & Active section
+      expect(screen.queryByText(/DE -> EN \(de-en\)/)).toBeNull();
+      expect(screen.getByText('Installed & Active Models')).toBeTruthy();
+      expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+
+      const fromSelect = screen.getByLabelText('Source language') as HTMLSelectElement;
+      const toSelect = screen.getByLabelText('Target language') as HTMLSelectElement;
+
+      // Selecting pivot pair JA -> VI shows both hops once and hides the separate Installed & Active section
+      fireEvent.change(toSelect, { target: { value: 'vi' } });
+      expect(screen.getAllByText(/JA -> EN \(ja-en\)/)).toHaveLength(1);
+      expect(screen.getAllByText(/EN -> VI \(en-vi\)/)).toHaveLength(1);
+      expect(screen.queryByText('Installed & Active Models')).toBeNull();
+
+      // Selecting same language EN -> EN shows same-language hint while keeping installed en-vi visible below
+      fireEvent.change(fromSelect, { target: { value: 'en' } });
+      fireEvent.change(toSelect, { target: { value: 'en' } });
+      expect(screen.getByText(/No model download needed/i)).toBeTruthy();
+      expect(screen.getByText('Installed & Active Models')).toBeTruthy();
+      expect(screen.getByText(/EN -> VI \(en-vi\)/)).toBeTruthy();
+    });
   });
 });

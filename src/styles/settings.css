@@ -1047,6 +1047,21 @@
     pointer-events: none;
 }
 
+.bergamot-lang-filter {
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.bergamot-lang-filter select {
+    min-width: 4.75rem;
+}
+
+.bergamot-lang-arrow {
+    color: var(--text-sub);
+    font-size: 0.85rem;
+    flex-shrink: 0;
+}
+
 .bergamot-model-list {
     display: flex;
     flex-direction: column;

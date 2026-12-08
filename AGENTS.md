@@ -1,12 +1,8 @@
 # YumeShelf Repository Guidelines
 
-> [!IMPORTANT]
-> Global Policies apply to this repository by default. This file contains repository-specific rules for YumeShelf.
+## GitHub CLI
 
-## GitHub CLI & Authentication
-
-- **Dummy Token Bypass**: The agent sandbox environment automatically injects a dummy `GITHUB_TOKEN=github_pat_antigravitydummytoken` by default. This will cause all `gh` CLI commands to fail with `401 Unauthorized (Bad credentials)`.
-- **Action**: Whenever running `gh` commands, you **MUST** temporarily clear the `GITHUB_TOKEN` environment variable so that the CLI correctly falls back to the user's valid authenticated system keyring (e.g., run `cmd.exe /c "set GITHUB_TOKEN=& gh <command>"` or `$env:GITHUB_TOKEN=$null; gh <command>` in PowerShell).
+- Always clear `GITHUB_TOKEN` before running `gh` (the sandbox injects a dummy token that causes `401`): `$env:GITHUB_TOKEN=$null; gh <cmd>` (PowerShell) or `env -u GITHUB_TOKEN gh <cmd>` (POSIX).
 
 ## Changelogs & Releases
 
@@ -18,21 +14,11 @@
 - All headless domain logic MUST reside in `packages/*` (see `packages/README.md` for package ownership and subpath boundaries).
 - Keep `src/main/` strictly to thin Electron host adapters (IPC, `utilityProcess` bootstraps, OS/app paths, secret stores); NEVER implement headless domain logic directly in `src/main/`.
 
-## MultiOS Architecture & Cross-Platform Standards
+## MultiOS Standards (Windows, Linux, macOS)
 
-YumeShelf supports Windows, Linux, and macOS (defined in `docs/specs/02-codebase-readiness-multios/PRD.md`). All code and bug fixes **MUST** adhere to MultiOS standards:
+Reference spec: `docs/specs/02-codebase-readiness-multios/PRD.md`.
 
-- **Zero Hardcoded Path Assumptions**:
-  - Never assume Windows backslashes (`\`), drive letters (`C:`), or call `path.win32.*` directly on generic paths. On POSIX platforms (Linux/macOS), `\` is a valid filename character, not a directory separator. Using `path.win32.normalize` on POSIX paths corrupts them and causes `fs.stat` to fail with `ENOENT`. Always use cross-platform normalization (`path.normalize` or platform-aware utilities like `normalizeExecutablePath`).
-  - Always handle both CRLF (`\r\n`) and LF (`\n`) when parsing text files, engine configs (e.g. `app.info`), manifests, or logs.
-- **Abstract Platform Environments Behind Deep Seams**:
-  - Never access `%APPDATA%`, `~/Library`, or XDG paths directly in business logic. Always route directory queries through `IEnvironmentPaths` or `FileSystemProvider`.
-  - Platform-specific capabilities (e.g. NSIS vs. DMG auto-updaters, Win32 vs. Linux `/proc` vs. macOS `libproc` process trees) must be isolated behind polymorphic strategy interfaces (`AppUpdaterStrategy`, native conditional compilation `#[cfg(target_os = "...")]`), providing defensive fallback stubs for unsupported targets.
-- **Cross-Platform Executable Recognition & Bundles**:
-  - Never assume an executable is a single file ending with `.exe`. Support Windows (`.exe`), Linux (ELF binaries, `.sh`, `.appimage`), and macOS (`.app` bundles, standalone Mach-O).
-  - macOS `.app` bundles are directories treated as atomic leaves. Scanners must intercept `.app` directories before recursive traversal and resolve internal binary paths (`Contents/MacOS/...`) via `AppBundleInspector`.
-  - Use `pickPreferredExecutable` tiered priority ranking instead of hardcoded extension checks.
-- **100% In-Memory Virtual Testability**:
-  - All platform-dependent logic must accept injectable target platform parameters (`targetPlatform?: NodeJS.Platform = process.platform`) and filesystem providers (`IFileSystem` / `MockFileSystemProvider`).
-  - Cross-platform behavior must be fully testable in-memory on any host OS in CI (`Test (ubuntu-latest)`, `Test (windows-latest)`) without requiring a live instance of each target OS or leaking host filesystem I/O.
-
+- **Paths & Line Endings:** NEVER assume `\`, drive letters, or call `path.win32.*` on generic paths; use `path.normalize` or `normalizeExecutablePath`, and parse both CRLF (`\r\n`) and LF (`\n`).
+- **Platform Seams:** NEVER read `%APPDATA%`, `~/Library`, or XDG paths directly in domain logic; route through `IEnvironmentPaths` or `FileSystemProvider`, and isolate OS-specific capabilities behind strategy interfaces (`AppUpdaterStrategy`) or `#[cfg(target_os = "...")]` with defensive stubs.
+- **Executables & `.app` Bundles:** NEVER hardcode `.exe`; use `pickPreferredExecutable` across Windows (`.exe`), Linux (ELF, `.sh`, `.appimage`), and macOS (`.app`, Mach-O), intercepting `.app` directories as atomic leaves via `AppBundleInspector`.
+- **In-Memory Testability:** Platform-dependent logic MUST accept injectable `targetPlatform` (`= process.platform`) and `IFileSystem` / `MockFileSystemProvider` so all OS paths are testable in-memory on any CI host without leaking host filesystem I/O.

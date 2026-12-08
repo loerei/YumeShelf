@@ -11,7 +11,7 @@
 ## Changelogs & Releases
 
 - Every PR modifying app behavior or tracked source files (`src/`, `packages/`, `native/`, `language-packs/`, `package.json`) MUST add `.changes/<slug>.md` with frontmatter `bump: patch | minor | major` and concise technical notes (skip only with the `skip-changelog` PR label).
-- Never edit `CHANGELOG.md` or bump `package.json` during feature PRs; at release time run `npm run changes:plan`, synthesize `CHANGELOG.md` per `docs/release-policy.md`, and run `npm run release` (or use `.agents/skills/yumeshelf-release/SKILL.md`).
+- Never edit `CHANGELOG.md` or bump `package.json` during feature PRs; at release time follow `.agents/skills/yumeshelf-release/SKILL.md` (`npm run changes:plan`, synthesize `CHANGELOG.md`, and run `npm run release`).
 
 ## Architectural Boundaries & Headless Packages (@yumeshelf/engine, @yumeshelf/translator)
 

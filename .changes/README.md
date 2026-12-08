@@ -11,4 +11,4 @@ bump: minor
 
 Valid `bump` values: `patch`, `minor`, `major`.
 
-At release time, run `npm run changes:plan` to compute the next SemVer and collect all pending fragments, synthesize the `CHANGELOG.md` entry per [docs/release-policy.md](../docs/release-policy.md), and run `npm run release`.
+At release time, run `npm run changes:plan` to compute the next SemVer and collect all pending fragments, synthesize the `CHANGELOG.md` entry per [.agents/skills/yumeshelf-release/SKILL.md](../.agents/skills/yumeshelf-release/SKILL.md), and run `npm run release`.

@@ -75,7 +75,7 @@ test('evaluatePrGate enforces fragment presence and validity on tracked source e
   const readmeOnly = evaluatePrGate(['src/main/app.ts', '.changes/README.md'], () => '# Readme');
   assert.equal(readmeOnly.ok, false);
 
-  const docsOnly = evaluatePrGate(['docs/release-policy.md', 'AGENTS.md'], () => null);
+  const docsOnly = evaluatePrGate(['docs/specs/ROADMAP.md', 'AGENTS.md'], () => null);
   assert.equal(docsOnly.ok, true);
 
   const valid = evaluatePrGate(['packages/yume-engine/src/types.ts', '.changes/add-codec.md'], (relPath) =>

@@ -1,35 +1,49 @@
 /**
  * Master Release Orchestrator for YumeShelf
- * Usage: node scripts/release.js <version> [--dry-run] [--local]
+ * Usage: node scripts/release.js [version] [--dry-run] [--local]
  * Example:
- *   npm run release 2.0.2          (Delegates multi-platform packaging to GitHub Actions)
+ *   npm run release                (Computes next SemVer from .changes/*.md and delegates packaging to GitHub Actions)
+ *   npm run release 2.0.2          (Explicit version; delegates multi-platform packaging to GitHub Actions)
  *   npm run release 2.0.2 --local  (Performs full local packaging for Windows offline)
  */
 
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { readFragments, computeNextVersion, consumeFragments } = require('./changes');
 
 const args = process.argv.slice(2);
 const isDryRun = args.includes('--dry-run');
 const isLocalOnly = args.includes('--local');
 const versionArg = args.find((arg) => !arg.startsWith('--'));
 
-if (!versionArg && !isDryRun) {
-  console.error('❌ Error: Version argument is required.');
-  console.log('Usage: node scripts/release.js <version> [--dry-run] [--local]');
+const rootDir = path.resolve(__dirname, '..');
+const pkgPath = path.join(rootDir, 'package.json');
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+const pendingFragments = readFragments(path.join(rootDir, '.changes'));
+
+let targetVersion;
+if (versionArg) {
+  targetVersion = versionArg.replace(/^v/, '');
+} else if (pendingFragments.length > 0) {
+  const computed = computeNextVersion(pkg.version, pendingFragments);
+  targetVersion = computed.nextVersion;
+  console.log(
+    `ℹ Computed next version v${targetVersion} (${computed.bump}) from ${pendingFragments.length} fragment(s) in .changes/`
+  );
+} else if (isDryRun) {
+  targetVersion = pkg.version;
+} else {
+  console.error('❌ Error: Version argument is required when .changes/ has no fragments.');
+  console.log('Usage: node scripts/release.js [version] [--dry-run] [--local]');
   console.log('Example: npm run release 2.0.2');
   process.exit(1);
 }
-
-const targetVersion = (versionArg || require('../package.json').version).replace(/^v/, '');
 
 if (!/^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$/.test(targetVersion)) {
   console.error(`❌ Error: Invalid version format "${targetVersion}". Expected semver (e.g. 2.0.2).`);
   process.exit(1);
 }
-
-const rootDir = path.resolve(__dirname, '..');
 
 function run(command, options = {}) {
   console.log(`\n▶ Executing: ${command}`);
@@ -52,21 +66,33 @@ if (isLocalOnly) {
 }
 
 // 1. Sync version in package.json if needed
-const pkgPath = path.join(rootDir, 'package.json');
-const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 if (pkg.version !== targetVersion) {
   console.log(`\n📦 Bumping package.json version from ${pkg.version} to ${targetVersion}`);
   pkg.version = targetVersion;
-  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  if (!isDryRun) {
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
+  } else {
+    console.log('[Dry-Run] Skipped writing package.json');
+  }
 }
 
 // 2. Compile release notes
 console.log('\n📝 Step 1: Compiling release notes...');
-run('node scripts/compile-release-notes.js --release');
+run(isDryRun ? `node scripts/compile-release-notes.js ${targetVersion}` : 'node scripts/compile-release-notes.js --release');
 
 // 3. Sync release metadata
 console.log('\n🔄 Step 2: Syncing release metadata...');
-run('node scripts/sync-release-metadata.js');
+run('node scripts/sync-release-metadata.js', { skipInDryRun: true });
+
+// 3b. Consume .changes/ fragments
+if (pendingFragments.length > 0) {
+  if (isDryRun) {
+    console.log(`[Dry-Run] Would consume ${pendingFragments.length} fragment(s) from .changes/`);
+  } else {
+    const consumed = consumeFragments(path.join(rootDir, '.changes'));
+    console.log(`\n🧹 Consumed ${consumed.length} changelog fragment(s): ${consumed.join(', ')}`);
+  }
+}
 
 // 4. (Optional Local Mode): Build production installer package locally
 if (isLocalOnly) {
@@ -99,7 +125,10 @@ if (isLocalOnly) {
 // 5. Git commit & tag
 console.log('\n📌 Step 3: Git commit & tagging...');
 const commitMsg = `release: v${targetVersion} - release notes & version bump`;
-run(`git add CHANGELOG.md package.json pnpm-lock.yaml src/ packages/ language-packs/ scripts/ tests/ .agents/`, { skipInDryRun: true });
+run(`git add -- CHANGELOG.md package.json language-packs/ src/locales/builtins/`, { skipInDryRun: true });
+if (fs.existsSync(path.join(rootDir, '.changes'))) {
+  run(`git add -A -- .changes/`, { skipInDryRun: true });
+}
 run(`git commit -m "${commitMsg}"`, { skipInDryRun: true });
 run(`git push origin main`, { skipInDryRun: true });
 run(`git tag v${targetVersion}`, { skipInDryRun: true });

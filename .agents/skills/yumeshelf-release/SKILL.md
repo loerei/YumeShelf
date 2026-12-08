@@ -10,16 +10,19 @@ Use this skill when preparing, compiling, building, signing, or publishing a new
 
 ## Quick Start
 
-To execute an instant multi-platform release for version `X.Y.Z`:
+1. Collect pending fragments and compute the next SemVer deterministically:
 
 ```bash
-npm run release <version>
+npm run changes:plan
 ```
 
-Example:
+2. Synthesize `## [<nextVersion>] - working` at the top of `CHANGELOG.md` following **Editorial Changelog Rules** below.
+
+3. Trigger the multi-platform release (auto-computes version from `.changes/*.md` when omitted, or accepts an explicit `X.Y.Z`):
 
 ```bash
-npm run release 2.0.2
+npm run release
+npm run release <version>
 ```
 
 For offline local Windows packaging:
@@ -31,8 +34,17 @@ npm run release <version> --local
 For a dry-run check without committing or pushing:
 
 ```bash
-node scripts/release.js <version> --dry-run
+node scripts/release.js --dry-run
 ```
+
+---
+
+## Editorial Changelog Rules (At Release Time)
+
+- **Net-Diff Changelog (`prev_release -> next_release`)**: Report only the net delta since the previous release. Collapse superseded unreleased work (`Add A` + `Replace A with B` -> `Add B`) and drop fixes for regressions introduced by unreleased PRs in the same cycle.
+- **Two-tier structure under `## [<version>] - working`**:
+  - **`### What Changed` (End Users)**: One short clause per bullet (~5-12 words), plain user outcome, zero internal architecture or codec jargon. Keep user-visible boundaries (file extensions, feature area, scope qualifiers like `standard` or `encrypted`) without hype, exclamation marks, emojis, or em dashes.
+  - **`### For the Nerds` (Developers)**: Group by subsystem tag (`[save-codecs]`, `[save-editor]`, `[ui]`, `[updates]`, `[resolver]`, etc.). State architectural changes and verified scope directly; omit WIP regressions, internal ref trivia, and routine test/lint churn.
 
 ---
 

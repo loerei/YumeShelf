@@ -1,39 +1,24 @@
 # YumeShelf Repository Guidelines
 
-> [!IMPORTANT]
-> Global Policies apply to this repository by default. This file contains repository-specific rules for YumeShelf.
+## GitHub CLI
 
-## GitHub CLI & Authentication
-
-- **Dummy Token Bypass**: The agent sandbox environment automatically injects a dummy `GITHUB_TOKEN=github_pat_antigravitydummytoken` by default. This will cause all `gh` CLI commands to fail with `401 Unauthorized (Bad credentials)`.
-- **Action**: Whenever running `gh` commands, you **MUST** temporarily clear the `GITHUB_TOKEN` environment variable so that the CLI correctly falls back to the user's valid authenticated system keyring (e.g., run `cmd.exe /c "set GITHUB_TOKEN=& gh <command>"` or `$env:GITHUB_TOKEN=$null; gh <command>` in PowerShell).
+- Always clear `GITHUB_TOKEN` before running `gh` (the sandbox injects a dummy token that causes `401`): `$env:GITHUB_TOKEN=$null; gh <cmd>` (PowerShell) or `env -u GITHUB_TOKEN gh <cmd>` (POSIX).
 
 ## Changelogs & Releases
 
-- **Single Source of Truth**: Document all codebase changes incrementally in English inside `CHANGELOG.md` at the repository root under `## [<version>] - working`. Do not create temporary version changelog files inside `docs/changelogs/`.
-- **One-Click Release Pipeline**: Use the local skill `.agents/skills/yumeshelf-release/SKILL.md` or execute `npm run release <version>` to trigger the unified release pipeline. The orchestrator script automatically handles release notes compilation, metadata sync, offline NSIS packaging, asset verification, git commit/tag/push, and GitHub Release publication.
+- Every PR modifying app behavior or tracked source files (`src/`, `packages/`, `native/`, `language-packs/`, `package.json`) MUST add `.changes/<slug>.md` with frontmatter `bump: patch | minor | major` and concise technical notes (skip only with the `skip-changelog` PR label).
+- Never edit `CHANGELOG.md` or bump `package.json` during feature PRs; at release time follow `.agents/skills/yumeshelf-release/SKILL.md` (`npm run changes:plan`, synthesize `CHANGELOG.md`, and run `npm run release`).
 
-## Architectural Boundaries & Headless Packages (@yumeshelf/engine, @yumeshelf/translator)
+## Architectural Boundaries (`packages/` vs. `src/main/`)
 
-- **Headless Engine Single Source of Truth (`@yumeshelf/engine`)**: All game engine inspection (PE binary headers, section mapping, import tables, declarative engine rules), save folder resolution (deterministic paths, Wine/Proton prefixes, heuristic scans), and save codecs (decoding, encoding, ciphers/crypto, sandboxed deserialization) **MUST** reside strictly inside `packages/yume-engine/`.
-- **Headless Translation Single Source of Truth (`@yumeshelf/translator`)**: All translation pipelines, online/BYOK providers, offline NMT core logic (model manifests, route planning, download/integrity managers, worker host state machines, WASM runtime loaders, and language detection) **MUST** reside strictly inside `packages/yume-translator/` (with heavy/Node-only offline adapters isolated behind dedicated subpaths such as `@yumeshelf/translator/bergamot`).
-- **Zero Core Logic in App Main Process (`src/main/`)**: Modules in `src/main/` (e.g. `save-folder-resolver`, `save-editor`, `translation`) must remain lightweight Electron consumer/orchestration adapters (IPC controllers, `utilityProcess` bootstrap entrypoints, `userData` paths, secret stores). Never implement low-level binary parsing, bespoke cipher/encryption loops, standalone heuristic scanners, or translation provider/model-management logic directly in `src/main/`. Always implement headless capabilities in `@yumeshelf/engine` or `@yumeshelf/translator` and wire them through clean host seams.
+- All headless domain logic MUST reside in `packages/*` (see `packages/README.md` for package ownership and subpath boundaries).
+- Keep `src/main/` strictly to thin Electron host adapters (IPC, `utilityProcess` bootstraps, OS/app paths, secret stores); NEVER implement headless domain logic directly in `src/main/`.
 
-## MultiOS Architecture & Cross-Platform Standards
+## MultiOS Standards (Windows, Linux, macOS)
 
-YumeShelf supports Windows, Linux, and macOS (defined in `docs/specs/02-codebase-readiness-multios/PRD.md`). All code and bug fixes **MUST** adhere to MultiOS standards:
+Reference spec: `docs/specs/02-codebase-readiness-multios/PRD.md`.
 
-- **Zero Hardcoded Path Assumptions**:
-  - Never assume Windows backslashes (`\`), drive letters (`C:`), or call `path.win32.*` directly on generic paths. On POSIX platforms (Linux/macOS), `\` is a valid filename character, not a directory separator. Using `path.win32.normalize` on POSIX paths corrupts them and causes `fs.stat` to fail with `ENOENT`. Always use cross-platform normalization (`path.normalize` or platform-aware utilities like `normalizeExecutablePath`).
-  - Always handle both CRLF (`\r\n`) and LF (`\n`) when parsing text files, engine configs (e.g. `app.info`), manifests, or logs.
-- **Abstract Platform Environments Behind Deep Seams**:
-  - Never access `%APPDATA%`, `~/Library`, or XDG paths directly in business logic. Always route directory queries through `IEnvironmentPaths` or `FileSystemProvider`.
-  - Platform-specific capabilities (e.g. NSIS vs. DMG auto-updaters, Win32 vs. Linux `/proc` vs. macOS `libproc` process trees) must be isolated behind polymorphic strategy interfaces (`AppUpdaterStrategy`, native conditional compilation `#[cfg(target_os = "...")]`), providing defensive fallback stubs for unsupported targets.
-- **Cross-Platform Executable Recognition & Bundles**:
-  - Never assume an executable is a single file ending with `.exe`. Support Windows (`.exe`), Linux (ELF binaries, `.sh`, `.appimage`), and macOS (`.app` bundles, standalone Mach-O).
-  - macOS `.app` bundles are directories treated as atomic leaves. Scanners must intercept `.app` directories before recursive traversal and resolve internal binary paths (`Contents/MacOS/...`) via `AppBundleInspector`.
-  - Use `pickPreferredExecutable` tiered priority ranking instead of hardcoded extension checks.
-- **100% In-Memory Virtual Testability**:
-  - All platform-dependent logic must accept injectable target platform parameters (`targetPlatform?: NodeJS.Platform = process.platform`) and filesystem providers (`IFileSystem` / `MockFileSystemProvider`).
-  - Cross-platform behavior must be fully testable in-memory on any host OS in CI (`Test (ubuntu-latest)`, `Test (windows-latest)`) without requiring a live instance of each target OS or leaking host filesystem I/O.
-
+- **Paths & Line Endings:** NEVER assume `\`, drive letters, or call `path.win32.*` on generic paths; use `path.normalize` or `normalizeExecutablePath`, and parse both CRLF (`\r\n`) and LF (`\n`).
+- **Platform Seams:** NEVER read `%APPDATA%`, `~/Library`, or XDG paths directly in domain logic; route through `IEnvironmentPaths` or `FileSystemProvider`, and isolate OS-specific capabilities behind strategy interfaces (`AppUpdaterStrategy`) or `#[cfg(target_os = "...")]` with defensive stubs.
+- **Executables & `.app` Bundles:** NEVER hardcode `.exe`; use `pickPreferredExecutable` across Windows (`.exe`), Linux (ELF, `.sh`, `.appimage`), and macOS (`.app`, Mach-O), intercepting `.app` directories as atomic leaves via `AppBundleInspector`.
+- **In-Memory Testability:** Platform-dependent logic MUST accept injectable `targetPlatform` (`= process.platform`) and `IFileSystem` / `MockFileSystemProvider` so all OS paths are testable in-memory on any CI host without leaking host filesystem I/O.

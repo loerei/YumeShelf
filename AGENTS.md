@@ -13,11 +13,10 @@
 - Every PR modifying app behavior or tracked source files (`src/`, `packages/`, `native/`, `language-packs/`, `package.json`) MUST add `.changes/<slug>.md` with frontmatter `bump: patch | minor | major` and concise technical notes (skip only with the `skip-changelog` PR label).
 - Never edit `CHANGELOG.md` or bump `package.json` during feature PRs; at release time follow `.agents/skills/yumeshelf-release/SKILL.md` (`npm run changes:plan`, synthesize `CHANGELOG.md`, and run `npm run release`).
 
-## Architectural Boundaries & Headless Packages (@yumeshelf/engine, @yumeshelf/translator)
+## Architectural Boundaries (`packages/` vs. `src/main/`)
 
-- **Headless Engine Single Source of Truth (`@yumeshelf/engine`)**: All game engine inspection (PE binary headers, section mapping, import tables, declarative engine rules), save folder resolution (deterministic paths, Wine/Proton prefixes, heuristic scans), and save codecs (decoding, encoding, ciphers/crypto, sandboxed deserialization) **MUST** reside strictly inside `packages/yume-engine/`.
-- **Headless Translation Single Source of Truth (`@yumeshelf/translator`)**: All translation pipelines, online/BYOK providers, offline NMT core logic (model manifests, route planning, download/integrity managers, worker host state machines, WASM runtime loaders, and language detection) **MUST** reside strictly inside `packages/yume-translator/` (with heavy/Node-only offline adapters isolated behind dedicated subpaths such as `@yumeshelf/translator/bergamot`).
-- **Zero Core Logic in App Main Process (`src/main/`)**: Modules in `src/main/` (e.g. `save-folder-resolver`, `save-editor`, `translation`) must remain lightweight Electron consumer/orchestration adapters (IPC controllers, `utilityProcess` bootstrap entrypoints, `userData` paths, secret stores). Never implement low-level binary parsing, bespoke cipher/encryption loops, standalone heuristic scanners, or translation provider/model-management logic directly in `src/main/`. Always implement headless capabilities in `@yumeshelf/engine` or `@yumeshelf/translator` and wire them through clean host seams.
+- All headless domain logic MUST reside in `packages/*` (see `packages/README.md` for package ownership and subpath boundaries).
+- Keep `src/main/` strictly to thin Electron host adapters (IPC, `utilityProcess` bootstraps, OS/app paths, secret stores); NEVER implement headless domain logic directly in `src/main/`.
 
 ## MultiOS Architecture & Cross-Platform Standards
 

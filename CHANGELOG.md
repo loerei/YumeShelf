@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.10.0] - working
+## [2.10.0] - 2026-12-08 — released
 
 ### What Changed
 - Added Save Editor support for Unity Utage saves.

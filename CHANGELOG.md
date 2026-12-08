@@ -6,6 +6,19 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.10.0] - working
+
+### What Changed
+- Added Save Editor support for Unity Utage saves.
+- Fixed Save Editor number inputs keeping **Save Changes** locked while typing.
+
+### For the Nerds
+- [save-codecs] Added headless `UnityUtageSaveCodec` (`packages/yume-engine/src/save-codecs/unity-utage.ts`) and `extractUnityUtageSchema` / `applyUnityUtageDelta` (`packages/yume-engine/src/save-codecs/schema/unity-utage.ts`) supporting Utage zero-preserving XOR, 11-bit LZSS, .NET `BinaryReader`/`BinaryWriter` framing (`Save` v10+ and `Syst` v4), lossless passthrough for untouched `BinaryBuffer` sections and PNG thumbnails, and header-only prefix sniffing ahead of `unity-es3`.
+- [save-editor] Added `UnityUtageFormat` (`src/main/save-editor/formats/unity-utage.ts`) registered ahead of `unityEs3` in `SaveDataEngine`.
+- [ui] Updated `NumberInput` (`src/renderer/save-editor/components/inputs/SaveFieldInputs.tsx`) to emit valid numeric and arithmetic-expression values live in `onChange` while preserving in-progress drafts (`-`, `12.`, `100+50`) until blur or Enter.
+
+---
+
 ## [2.9.0] - 2026-12-07 — released
 
 ### What Changed

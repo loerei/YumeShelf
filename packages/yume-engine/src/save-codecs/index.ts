@@ -16,6 +16,7 @@ import { TincDoubleAesJsonSaveCodec } from './tinc-double-aes-json.js';
 import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import { UnityAesJsonSaveCodec, UNITY_AES_JSON_WIRE_META } from './unity-aes-json.js';
+import { UnityUtageSaveCodec, UTAGE_WIRE_META } from './unity-utage.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import { UnrealGvasSaveCodec, GVAS_WIRE_META } from './unreal-gvas.js';
@@ -40,6 +41,7 @@ import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
 import { applyUnrealGvasDelta } from './schema/unreal-gvas.js';
+import { applyUnityUtageDelta } from './schema/unity-utage.js';
 import { applyGenericJsonDelta } from './schema/generic-json.js';
 
 export * from './errors.js';
@@ -60,6 +62,17 @@ export * from './unity-aes-json.js';
 export * from './unity-string-extractor.js';
 export * from './es3-key-extractor.js';
 export { RpgMakerRgssSaveCodec, RGSS_WIRE_META, type RpgMakerRgssWireMeta } from './rpg-maker-rgss.js';
+export {
+  UnityUtageSaveCodec,
+  UTAGE_WIRE_META,
+  DEFAULT_UTAGE_CRYPT_KEY,
+  compressUtageLzss,
+  decompressUtageLzss,
+  encryptUtageXor,
+  decryptUtageXor,
+  type UtageWireMeta,
+} from './unity-utage.js';
+export { encodeUtageParamKey, decodeUtageParamKey } from './schema/unity-utage.js';
 export { UnrealGvasSaveCodec, GVAS_WIRE_META, type UnrealGvasWireMeta } from './unreal-gvas.js';
 export {
   loadRubyMarshal,
@@ -140,6 +153,8 @@ export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'gen
     'es3': 'unity-es3',
     'unity-aes-json': 'unity-aes-json',
     'unity-aes': 'unity-aes-json',
+    'unity-utage': 'unity-utage',
+    'utage': 'unity-utage',
     'unreal-gvas': 'unreal-gvas',
     'gvas': 'unreal-gvas',
     'unreal-sav': 'unreal-gvas',
@@ -175,6 +190,9 @@ export function detectSaveStrategy(
   }
   if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META]) || Boolean(options?.unityAesKey)) {
     return 'unity-aes-json';
+  }
+  if (Boolean(jsonData?.[UTAGE_WIRE_META])) {
+    return 'unity-utage';
   }
   if (Boolean(jsonData?.[RGSS_WIRE_META])) {
     return 'rpg-maker-rgss';
@@ -214,6 +232,9 @@ export function detectSaveStrategy(
     }
     if (FlashSolSaveCodec.sniff(rawBuffer)) {
       return 'flash-sol';
+    }
+    if (UnityUtageSaveCodec.sniff(rawBuffer, options)) {
+      return 'unity-utage';
     }
     if (UnityEs3SaveCodec.sniff(rawBuffer, options)) {
       return 'unity-es3';
@@ -316,6 +337,11 @@ export function isCandidateSaveFile(
 
   if (isNonEs3BinaryMagic(headerBytes)) {
     return false;
+  }
+
+  // Unity Utage binary save (XOR + LZSS + Save/Syst magic)
+  if (UnityUtageSaveCodec.sniff(headerBytes, { engine: 'unity' })) {
+    return true;
   }
 
   // GZip ES3 (1f 8b)
@@ -438,6 +464,10 @@ export async function decodeSaveFile(
     case 'unity-aes':
       return UnityAesJsonSaveCodec.decode(rawBuffer, context);
 
+    case 'unity-utage':
+    case 'utage':
+      return UnityUtageSaveCodec.decode(rawBuffer, context);
+
     case 'rpg-maker-rgss':
     case 'rgss':
     case 'rpg-maker-xp':
@@ -527,6 +557,10 @@ export async function encodeSaveFile(
     case 'unity-aes-json':
     case 'unity-aes':
       return UnityAesJsonSaveCodec.encode(jsonData, context);
+
+    case 'unity-utage':
+    case 'utage':
+      return UnityUtageSaveCodec.encode(jsonData, context);
 
     case 'rpg-maker-rgss':
     case 'rgss':
@@ -936,6 +970,17 @@ export async function applySaveUpdates(
 
       case 'unreal-gvas': {
         applyUnrealGvasDelta(
+          decoded as Record<string, unknown>,
+          tabId,
+          key,
+          rawVal,
+          options?.logger
+        );
+        break;
+      }
+
+      case 'unity-utage': {
+        applyUnityUtageDelta(
           decoded as Record<string, unknown>,
           tabId,
           key,

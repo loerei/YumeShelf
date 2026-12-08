@@ -21,6 +21,7 @@ import rpgMakerRgss from './formats/rpg-maker-rgss';
 import unrealGvas from './formats/unreal-gvas';
 import rpgWolfSav from './formats/rpg-wolf-sav';
 import unityMonoBin from './formats/unity-mono-bin';
+import unityUtage from './formats/unity-utage';
 import unityEs3 from './formats/unity-es3';
 import unityAesJson from './formats/unity-aes-json';
 import renpy from './formats/renpy';
@@ -119,6 +120,7 @@ export class SaveDataEngine {
       unrealGvas,
       rpgWolfSav,
       unityMonoBin,
+      unityUtage,
       unityEs3,
       unityAesJson,
       renpy,

@@ -1754,4 +1754,103 @@ describe('SaveDataEngine', () => {
       expect(loadedWolf.strategy).toBe('wolf-sav');
     });
   });
+
+  describe('Unity Utage (save0..N, saveAuto, system) integration', () => {
+    it('lists, loads, and surgically updates extensionless Unity Utage saves via SaveDataEngine', async () => {
+      const saveDir = path.resolve('/utage-game/Utage/SaveDemo');
+      const makeParamSave = (magic: 'Save' | 'Syst', money: string, flag: string) => {
+        const dnStr = (s: string) => {
+          const b = Buffer.from(s, 'utf8');
+          return Buffer.concat([Buffer.from([b.length]), b]);
+        };
+        const dnI32 = (v: number) => {
+          const b = Buffer.alloc(4);
+          b.writeInt32LE(v, 0);
+          return b;
+        };
+        const dnI64 = (v: bigint) => {
+          const b = Buffer.alloc(8);
+          b.writeBigInt64LE(v, 0);
+          return b;
+        };
+        const dnBuf = (b: Buffer) => Buffer.concat([dnI32(b.length), b]);
+
+        const st = Buffer.concat([
+          dnI32(0),
+          dnI32(2),
+          dnStr('Money'),
+          dnStr(money),
+          dnStr('Cleared'),
+          dnStr(flag),
+        ]);
+        const tbl = Buffer.concat([dnI32(0), dnI32(1), dnStr(''), dnBuf(st)]);
+        const pm = Buffer.concat([dnI32(0), dnI32(1), dnStr('Param'), dnBuf(tbl)]);
+
+        const parts: Buffer[] = [Buffer.from(magic, 'ascii'), dnI32(magic === 'Save' ? 10 : 4)];
+        if (magic === 'Save') {
+          parts.push(dnI64(639311605748453492n), dnBuf(Buffer.from([0x89, 0x50, 0x4e, 0x47])), dnStr('Day 1'));
+        }
+        parts.push(dnI32(1), dnStr('ParamManagerIoInerface'), dnBuf(pm));
+        const uncompressed = Buffer.concat(parts);
+
+        // Literal-only Utage LZSS encoding (100% valid Utage.Compression stream)
+        const lzChunks: Buffer[] = [dnI32(uncompressed.length)];
+        for (let off = 0; off < uncompressed.length; off += 128) {
+          const slice = uncompressed.subarray(off, Math.min(off + 128, uncompressed.length));
+          lzChunks.push(Buffer.from([slice.length - 1]), slice);
+        }
+        const compressed = Buffer.concat(lzChunks);
+        const key = Buffer.from('InputOriginalKey', 'utf8');
+        const out = Buffer.from(compressed);
+        for (let i = 0; i < out.length; i += 1) {
+          if (out[i] !== 0) {
+            const b = key[i % key.length]!;
+            out[i] = (out[i]! ^ b) === 0 ? b : out[i]! ^ b;
+          }
+        }
+        return out;
+      };
+
+      const save3Buf = makeParamSave('Save', '500', 'False');
+      const systemBuf = makeParamSave('Syst', '0', 'False');
+
+      const vfs = createVirtualFs({
+        [path.join(saveDir, 'save3')]: save3Buf,
+        [path.join(saveDir, 'system')]: systemBuf,
+      });
+
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/utage-game'),
+            saveDir,
+            dataDir: path.resolve('/utage-game/Game_Data'),
+            langDataDir: null,
+            engine: 'Unity',
+          }),
+        })
+      );
+
+      expect(await engine.listSaveFiles('utage')).toEqual(['save3', 'system']);
+
+      const loaded = await engine.loadSave('utage', 'save3');
+      expect(loaded.strategy).toBe('unity-utage');
+      expect(loaded.data.params.Param.Money).toBe(500);
+      expect(loaded.data.params.Param.Cleared).toBe(false);
+
+      const writeRes = await engine.writeSave(
+        'utage',
+        'save3',
+        { 'Param:Param//Money': 9999, 'Param:Param//Cleared': true },
+        { isUpdates: true, createBackup: true }
+      );
+      expect(writeRes).toEqual({ ok: true });
+
+      const reloaded = await engine.loadSave('utage', 'save3');
+      expect(reloaded.strategy).toBe('unity-utage');
+      expect(reloaded.data.params.Param.Money).toBe(9999);
+      expect(reloaded.data.params.Param.Cleared).toBe(true);
+      expect(reloaded.data.title).toBe('Day 1');
+    });
+  });
 });

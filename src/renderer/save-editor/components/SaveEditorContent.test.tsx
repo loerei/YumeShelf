@@ -50,28 +50,31 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     expect(input.value).toBe('100');
     expect(onChange).not.toHaveBeenCalled();
 
-    // Negative number '-250' commits on blur
+    // Negative number '-250' emits live as soon as valid digits are typed without requiring blur
     await user.clear(input);
     await user.type(input, '-250');
     expect(input.value).toBe('-250');
-    fireEvent.blur(input);
-    expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenLastCalledWith(-250);
+    const callsBeforeBlur = onChange.mock.calls.length;
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledTimes(callsBeforeBlur);
 
-    // Floating-point entry '12.' -> '12.5' preserves intermediate dot and commits 12.5 without integer truncation
+    // Floating-point entry '12.' -> '12.5' preserves intermediate dot and emits 12.5 live without integer truncation
     await user.clear(input);
     await user.type(input, '12.');
     expect(input.value).toBe('12.');
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(12);
 
     await user.type(input, '5');
     expect(input.value).toBe('12.5');
+    expect(onChange).toHaveBeenLastCalledWith(12.5);
+    const callsAfterDecimal = onChange.mock.calls.length;
     fireEvent.blur(input);
-    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(callsAfterDecimal);
     expect(onChange).toHaveBeenLastCalledWith(12.5);
   });
 
-  it('retains focus on Enter for valid numbers, prevents duplicate onChange on post-Enter blur, and commits a second edit on subsequent blur', async () => {
+  it('retains focus on Enter for valid numbers, prevents duplicate onChange on post-Enter blur, and emits live on subsequent edits', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
 
@@ -96,29 +99,35 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     await user.click(input);
     await user.clear(input);
     await user.type(input, '250');
+    expect(onChange).toHaveBeenLastCalledWith(250);
+    const callsBeforeEnter = onChange.mock.calls.length;
     await user.keyboard('{Enter}');
 
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(callsBeforeEnter);
     expect(onChange).toHaveBeenLastCalledWith(250);
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('250');
 
     // Immediate blur after Enter commit must not duplicate onChange
     fireEvent.blur(input);
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(callsBeforeEnter);
 
-    // Second edit while focused after Enter, followed by Tab/blur, commits new value
+    // Second edit while focused after Enter emits live and does not duplicate on Enter or blur
     await user.click(input);
     await user.clear(input);
     await user.type(input, '300');
+    expect(onChange).toHaveBeenLastCalledWith(300);
+    const callsAfter300 = onChange.mock.calls.length;
     await user.keyboard('{Enter}');
-    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledTimes(callsAfter300);
     expect(document.activeElement).toBe(input);
 
     await user.clear(input);
     await user.type(input, '450');
+    expect(onChange).toHaveBeenLastCalledWith(450);
+    const callsAfter450 = onChange.mock.calls.length;
     await user.tab();
-    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenCalledTimes(callsAfter450);
     expect(onChange).toHaveBeenLastCalledWith(450);
   });
 
@@ -138,12 +147,12 @@ describe('SaveFieldInputs (Pure Presentational Typed Inputs)', () => {
     const input = screen.getByRole('textbox', { name: 'StaticProp' });
     await user.clear(input);
     await user.type(input, '42{Enter}');
-    expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith(42);
+    expect(onChange).toHaveBeenLastCalledWith(42);
+    const callsAtEnter = onChange.mock.calls.length;
     expect(document.activeElement).toBe(input);
 
     fireEvent.blur(input);
-    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledTimes(callsAtEnter);
   });
 
   it('keeps invalid draft visible with aria-invalid and error message on Enter and blur, and reverts when clicking the error badge', async () => {
@@ -827,19 +836,23 @@ describe('SaveEditorContent (Virtualized Table Container)', () => {
     expect(screen.getByRole('textbox', { name: 'toString' })).toHaveValue('safe');
     expect(screen.getByRole('textbox', { name: 'constructor' })).toHaveValue('safe2');
 
-    // Focus retention and non-duplicate blur commit on Enter inside virtualized SaveEditorContent
+    // Live update on typing (delta renders without blur), focus retention on Enter, and non-duplicate blur commit
     const updateSpy = vi.spyOn(store, 'updateField');
     await user.click(coffeeInput);
     await user.clear(coffeeInput);
-    await user.type(coffeeInput, '75{Enter}');
+    await user.type(coffeeInput, '75');
 
-    expect(updateSpy).toHaveBeenCalledTimes(1);
-    expect(updateSpy).toHaveBeenCalledWith('variables:1', 75);
+    expect(updateSpy).toHaveBeenLastCalledWith('variables:1', 75);
     expect(store.getSnapshot().modifiedFields['variables:1']).toBe(75);
+    expect(container.querySelector('.data-delta')?.textContent).toBe('+50');
+    const callsBeforeEnter = updateSpy.mock.calls.length;
+
+    await user.keyboard('{Enter}');
+    expect(updateSpy).toHaveBeenCalledTimes(callsBeforeEnter);
     expect(document.activeElement).toBe(coffeeInput);
 
     fireEvent.blur(coffeeInput);
-    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledTimes(callsBeforeEnter);
 
     // Switch tab to switches and verify CheckboxSwitch DOM + Space/pointer toggling
     act(() => {

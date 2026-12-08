@@ -10,10 +10,12 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ### What Changed
 - Added Save Editor support for Unity Utage (`save0..N`, `saveAuto`, `system`) save files, including reading and editing game parameters and save titles while keeping thumbnails and other save sections intact.
+- Numeric fields in the Save Editor now show change deltas and unlock **Save Changes** immediately as you type, without needing to click outside or press Enter first.
 
 ### For the Nerds
 - [engine] Added headless `UnityUtageSaveCodec` (`packages/yume-engine/src/save-codecs/unity-utage.ts`) and `extractUnityUtageSchema` / `applyUnityUtageDelta` (`packages/yume-engine/src/save-codecs/schema/unity-utage.ts`) implementing Utage's zero-preserving XOR cipher, 11-bit LZSS compression, bounded .NET `BinaryReader`/`BinaryWriter` framing (`Save` v10+ and `Syst` v4), lossless `UTAGE_WIRE_META` passthrough for untouched `BinaryBuffer` sections/PNG thumbnails, header-only 4KB sniffing ahead of `unity-es3`, and `SAVE_TOO_LARGE` guards.
 - [save-editor] Added thin `UnityUtageFormat` (`src/main/save-editor/formats/unity-utage.ts`) registered ahead of `unityEs3` in `SaveDataEngine`, plus unit tests (`packages/yume-engine/tests/unity-utage.test.ts`) and integration tests (`src/main/save-editor/engine.test.ts`).
+- [ui] Updated `NumberInput` (`src/renderer/save-editor/components/inputs/SaveFieldInputs.tsx`) to emit valid numeric/expression values live in `onChange` while preserving local drafting state (`-`, `12.`, `100+50`) via `lastCommittedRef` and `baselineValueRef`.
 
 ---
 

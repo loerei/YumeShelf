@@ -123,7 +123,8 @@ export function evaluateArithmeticExpression(raw: string): EvalResult {
 /**
  * Pure presentational numeric input maintaining local string drafting state so
  * negative signs, intermediate decimals, backspace clearing, and simple
- * arithmetic (+ - * /) remain intact until Enter or blur validation.
+ * arithmetic (+ - * /) remain intact while emitting valid numeric values live
+ * on input so delta indicators and Save Changes unlock without requiring blur.
  */
 export function NumberInput({
   id,
@@ -138,20 +139,32 @@ export function NumberInput({
 }: NumberInputProps): React.JSX.Element {
   const [draft, setDraft] = useState(String(value));
   const [draftError, setDraftError] = useState<string | null>(null);
+  const lastCommittedRef = useRef(value);
+  const baselineValueRef = useRef(value);
   const skipBlurCommitRef = useRef(false);
   const isComposingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    if (value === lastCommittedRef.current) {
+      return;
+    }
+    lastCommittedRef.current = value;
+    baselineValueRef.current = value;
     skipBlurCommitRef.current = false;
     setDraft(String(value));
     setDraftError(null);
   }, [value]);
 
   const handleRevert = () => {
+    const revertTarget = baselineValueRef.current;
     skipBlurCommitRef.current = false;
-    setDraft(String(value));
+    setDraft(String(revertTarget));
     setDraftError(null);
+    if (revertTarget !== lastCommittedRef.current) {
+      lastCommittedRef.current = revertTarget;
+      onChange(revertTarget);
+    }
     inputRef.current?.focus();
   };
 
@@ -159,9 +172,14 @@ export function NumberInput({
     const evaluated = evaluateArithmeticExpression(draft);
     if (!evaluated.ok) {
       if (evaluated.reason === 'empty') {
+        const revertTarget = baselineValueRef.current;
         skipBlurCommitRef.current = false;
-        setDraft(String(value));
+        setDraft(String(revertTarget));
         setDraftError(null);
+        if (revertTarget !== lastCommittedRef.current) {
+          lastCommittedRef.current = revertTarget;
+          onChange(revertTarget);
+        }
         return;
       }
       skipBlurCommitRef.current = false;
@@ -173,9 +191,11 @@ export function NumberInput({
 
     const normalized = evaluated.value;
     skipBlurCommitRef.current = fromEnter;
+    baselineValueRef.current = normalized;
     setDraft(String(normalized));
     setDraftError(null);
-    if (normalized !== value) {
+    if (normalized !== lastCommittedRef.current) {
+      lastCommittedRef.current = normalized;
       onChange(normalized);
     }
   };
@@ -194,6 +214,9 @@ export function NumberInput({
           aria-describedby={draftError && id ? `${id}-error` : undefined}
           value={draft}
           disabled={disabled}
+          onFocus={() => {
+            baselineValueRef.current = value;
+          }}
           onCompositionStart={() => {
             isComposingRef.current = true;
           }}
@@ -201,9 +224,15 @@ export function NumberInput({
             isComposingRef.current = false;
           }}
           onChange={(e) => {
+            const nextDraft = e.target.value;
             skipBlurCommitRef.current = false;
-            setDraft(e.target.value);
+            setDraft(nextDraft);
             setDraftError(null);
+            const evaluated = evaluateArithmeticExpression(nextDraft);
+            if (evaluated.ok && evaluated.value !== lastCommittedRef.current) {
+              lastCommittedRef.current = evaluated.value;
+              onChange(evaluated.value);
+            }
           }}
           onBlur={() => {
             if (skipBlurCommitRef.current) {

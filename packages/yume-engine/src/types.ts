@@ -254,6 +254,7 @@ export interface SaveCodecOptions {
   fileSystem?: IFileSystem;
   signal?: AbortSignal;
   unityAesKey?: import('./save-codecs/unity-aes-json.js').UnityAesKeyDescriptor;
+  utageCryptKey?: string;
   unityStringLiterals?: string[];
   maxUnityAesDiscoveryMs?: number;
   onUnityAesKeyMatched?: (
@@ -281,6 +282,7 @@ export type CanonicalSaveStrategy =
   | 'flash-sol'
   | 'unity-es3'
   | 'unity-aes-json'
+  | 'unity-utage'
   | 'unreal-gvas';
 
 export type ShorthandSaveStrategy =
@@ -316,6 +318,7 @@ export type ShorthandSaveStrategy =
   | 'flash'
   | 'es3'
   | 'unity-aes'
+  | 'utage'
   | 'gvas'
   | 'unreal-sav'
   | 'generic';

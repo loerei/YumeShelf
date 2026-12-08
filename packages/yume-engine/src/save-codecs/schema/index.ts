@@ -10,6 +10,7 @@ import { extractFlashSolSchema } from './flash-sol.js';
 import { extractUnityEs3Schema } from './unity-es3.js';
 import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
 import { extractUnrealGvasSchema } from './unreal-gvas.js';
+import { extractUnityUtageSchema } from './unity-utage.js';
 import { extractGenericJsonSchema } from './generic-json.js';
 import type {
   EngineLogger,
@@ -162,6 +163,7 @@ const TAB_LABELS: Record<string, string> = {
   variables: 'Variables',
   switches: 'Switches',
   party: 'Party',
+  'save-info': 'Save Info',
   system: 'System',
   items: 'Items',
   weapons: 'Weapons',
@@ -533,6 +535,11 @@ export function extractSaveSchema(
 
     case 'unreal-gvas': {
       extractUnrealGvasSchema(rawData, addField, options?.shouldCancel);
+      break;
+    }
+
+    case 'unity-utage': {
+      extractUnityUtageSchema(rawData, addField, options?.shouldCancel);
       break;
     }
 

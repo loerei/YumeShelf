@@ -10,8 +10,8 @@
 
 ## Changelogs & Releases
 
-- **Single Source of Truth**: Document all codebase changes incrementally in English inside `CHANGELOG.md` at the repository root under `## [<version>] - working`. Do not create temporary version changelog files inside `docs/changelogs/`.
-- **One-Click Release Pipeline**: Use the local skill `.agents/skills/yumeshelf-release/SKILL.md` or execute `npm run release <version>` to trigger the unified release pipeline. The orchestrator script automatically handles release notes compilation, metadata sync, offline NSIS packaging, asset verification, git commit/tag/push, and GitHub Release publication.
+- Every PR modifying app behavior or tracked source files (`src/`, `packages/`, `native/`, `language-packs/`, `package.json`) MUST add `.changes/<slug>.md` with frontmatter `bump: patch | minor | major` and concise technical notes (skip only with the `skip-changelog` PR label).
+- Never edit `CHANGELOG.md` or bump `package.json` during feature PRs; at release time run `npm run changes:plan`, synthesize `CHANGELOG.md` per `docs/release-policy.md`, and run `npm run release` (or use `.agents/skills/yumeshelf-release/SKILL.md`).
 
 ## Architectural Boundaries & Headless Packages (@yumeshelf/engine, @yumeshelf/translator)
 

@@ -10,16 +10,19 @@ Use this skill when preparing, compiling, building, signing, or publishing a new
 
 ## Quick Start
 
-To execute an instant multi-platform release for version `X.Y.Z`:
+1. Collect pending fragments and compute the next SemVer deterministically:
 
 ```bash
-npm run release <version>
+npm run changes:plan
 ```
 
-Example:
+2. Synthesize `## [<nextVersion>] - working` in `CHANGELOG.md` per `docs/release-policy.md`.
+
+3. Trigger the multi-platform release (auto-computes version from `.changes/*.md` when omitted, or accepts an explicit `X.Y.Z`):
 
 ```bash
-npm run release 2.0.2
+npm run release
+npm run release <version>
 ```
 
 For offline local Windows packaging:
@@ -31,7 +34,7 @@ npm run release <version> --local
 For a dry-run check without committing or pushing:
 
 ```bash
-node scripts/release.js <version> --dry-run
+node scripts/release.js --dry-run
 ```
 
 ---

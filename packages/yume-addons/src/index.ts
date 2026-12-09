@@ -70,6 +70,17 @@ export {
 } from './installer.js';
 
 export {
+  AddonLifecycleEngine,
+  BACKUP_FILE_SUFFIX,
+  SESSION_FILE_NAME,
+  isStrictlyContained,
+  type AddonLifecycleEngineOptions,
+  type CompanionLaunchSpec,
+  type EnabledAddonInput,
+  type PreparedLaunchPlan,
+} from './lifecycle-engine.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonCategory,

@@ -4,7 +4,7 @@
 - **Spec Depth:** `HORIZON`
 - **Review Status:** `TO_BE_REVIEWED`
 - **Reviewed-At-Commit:** `d5215e5`
-- **Upstream Prerequisite:** `04.1-addon-marketplace-core`
+- **Upstream Prerequisite:** `04.1-addon-core-package` + `04.2-addon-host-and-ui`
 
 ## Problem Statement
 
@@ -27,7 +27,7 @@ YumeShelf currently contains an unbuilt, broken C++ DLL injector (`native/backgr
 
 ## Upstream Assumptions
 
-- `04.1-addon-marketplace-core` supports `strategy: 'launch-args'` merging `launchArgs` into `PlaytimeSessionManager` / `ResolvedLaunchParameters`.
+- `04.1-addon-core-package` + `04.2-addon-host-and-ui` supports `strategy: 'launch-args'` merging `launchArgs` into `PlaytimeSessionManager` / `ResolvedLaunchParameters`.
 - `yumeshelf/addon-registry` is live and reachable by `AddonRegistry`.
 
 ## Intentional Deltas

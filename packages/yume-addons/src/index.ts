@@ -27,6 +27,16 @@ export {
 } from './manifest-parser.js';
 
 export {
+  DEFAULT_FETCH_TIMEOUT_MS,
+  SSRFValidator,
+  isBlockedIp,
+  safeFetch,
+  type DnsResolver,
+  type SSRFValidatorOptions,
+  type SafeFetchOptions,
+} from './ssrf-validator.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonCategory,

@@ -1,0 +1,111 @@
+/**
+ * @yumeshelf/addons — Headless Add-on Core & Runtime Engine
+ */
+
+export {
+  AddonError,
+  ShimFileCollisionError,
+  isAddonError,
+  type AddonErrorCode,
+} from './errors.js';
+
+export {
+  InMemoryAddonFileSystem,
+  NodeAddonFileSystem,
+  type AddonFileStat,
+  type IAddonFileSystem,
+  type NodeAddonFileSystemOptions,
+  type NodeFsOps,
+} from './fs-adapter.js';
+
+export {
+  compareSemver,
+  isValidSemver,
+  parseAddonManifest,
+  parseSemver,
+  type ParsedSemver,
+} from './manifest-parser.js';
+
+export {
+  DEFAULT_FETCH_TIMEOUT_MS,
+  SSRFValidator,
+  isBlockedIp,
+  safeFetch,
+  type DnsResolver,
+  type SSRFValidatorOptions,
+  type SafeFetchOptions,
+} from './ssrf-validator.js';
+
+export {
+  AddonRegistryClient,
+  DEFAULT_ADDON_REGISTRY_URL,
+  DEFAULT_MAX_REGISTRY_RESPONSE_BYTES,
+  resolveRegistryUrlFromEnv,
+  type RegistryCacheEnvelope,
+  type RegistryClientOptions,
+} from './registry.js';
+
+export {
+  InstalledAddonStore,
+  type InstalledAddonStoreOptions,
+  type InstalledAddonsEnvelope,
+} from './installed-store.js';
+
+export {
+  DEFAULT_MAX_COMPRESSION_RATIO,
+  DEFAULT_MAX_UNCOMPRESSED_BYTES,
+  DEFAULT_MAX_ZIP_ENTRIES,
+  MAX_CENTRAL_DIRECTORY_BYTES,
+  ZipExtractor,
+  type ZipExtractorOptions,
+} from './zip-extractor.js';
+
+export {
+  AddonInstaller,
+  LocalArchiveImporter,
+  resolveAddonVariant,
+  type InstallAddonParams,
+  type InstallerOptions,
+  type LocalImportOptions,
+} from './installer.js';
+
+export {
+  AddonLifecycleEngine,
+  BACKUP_FILE_SUFFIX,
+  SESSION_FILE_NAME,
+  isStrictlyContained,
+  type AddonLifecycleEngineOptions,
+  type CompanionLaunchSpec,
+  type EnabledAddonInput,
+  type PreparedLaunchPlan,
+} from './lifecycle-engine.js';
+
+export {
+  CompanionSupervisor,
+  DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+  type CompanionLaunchRequest,
+  type CompanionSpawnFn,
+  type CompanionSpawnOptions,
+  type CompanionSupervisorOptions,
+  type KillTreeFn,
+} from './companion-supervisor.js';
+
+export {
+  NOOP_LOGGER,
+  safeLog,
+  type AddonCategory,
+  type AddonConfigField,
+  type AddonLogger,
+  type AddonManifest,
+  type AddonManifestBase,
+  type AddonStrategy,
+  type AddonVariantAsset,
+  type CompanionVariantAsset,
+  type CompositeVariantAsset,
+  type EngineCompatibilityRule,
+  type EngineCompatibilityRules,
+  type F95EngineTag,
+  type GameAddonConfig,
+  type InstalledAddonRecord,
+  type ShimVariantAsset,
+} from './types.js';

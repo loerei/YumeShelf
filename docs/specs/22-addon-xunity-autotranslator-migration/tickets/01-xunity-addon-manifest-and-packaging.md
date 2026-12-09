@@ -7,7 +7,7 @@ PRD: XUnity.AutoTranslator Add-on Migration & Legacy Decommissioning (Epic 22)
 planned
 
 ## Blocked by
-None - can start after `04.1-addon-marketplace-core` lands and `!REC` runs
+None - can start after `04.1-addon-core-package` + `04.2-addon-host-and-ui` lands and `!REC` runs
 
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.

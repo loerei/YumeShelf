@@ -1,0 +1,48 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+
+describe('@yumeshelf/addons dual-format exports smoke test', () => {
+  it('exports core runtime symbols from both ESM and CJS builds with cross-realm isAddonError()', async () => {
+    const esm = await import('../dist/index.js');
+    const cjs = require('../dist/index.cjs') as typeof esm;
+
+    const requiredExports = [
+      'parseAddonManifest',
+      'AddonError',
+      'ShimFileCollisionError',
+      'isAddonError',
+      'InMemoryAddonFileSystem',
+      'NodeAddonFileSystem',
+      'SSRFValidator',
+      'safeFetch',
+      'AddonRegistryClient',
+      'InstalledAddonStore',
+      'ZipExtractor',
+      'AddonInstaller',
+      'LocalArchiveImporter',
+      'AddonLifecycleEngine',
+      'CompanionSupervisor',
+    ] as const;
+
+    for (const key of requiredExports) {
+      assert.equal(typeof esm[key], 'function', `ESM missing export ${key}`);
+      assert.equal(typeof cjs[key], 'function', `CJS missing export ${key}`);
+    }
+
+    assert.equal(esm.DEFAULT_FETCH_TIMEOUT_MS, 30_000);
+    assert.equal(cjs.DEFAULT_FETCH_TIMEOUT_MS, 30_000);
+    assert.equal(esm.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
+    assert.equal(cjs.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
+
+    const cjsErr = new cjs.AddonError('MANIFEST_INVALID', 'x');
+    const esmCollision = new esm.ShimFileCollisionError(['a', 'b'], 'foo.dll');
+
+    assert.equal(esm.isAddonError(cjsErr), true);
+    assert.equal(cjs.isAddonError(esmCollision), true);
+    assert.equal(esm.isAddonError(new Error('plain')), false);
+    assert.equal(cjs.isAddonError(null), false);
+  });
+});

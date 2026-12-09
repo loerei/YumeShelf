@@ -4,7 +4,7 @@
 - **Spec Depth:** `HORIZON`
 - **Review Status:** `TO_BE_REVIEWED`
 - **Reviewed-At-Commit:** `d5215e5`
-- **Upstream Prerequisite:** `04.1-addon-marketplace-core`
+- **Upstream Prerequisite:** `04.1-addon-core-package` + `04.2-addon-host-and-ui`
 
 ## Problem Statement
 
@@ -29,7 +29,7 @@ Playtime supervision logic is split across `native/playtime-helper/` (Rust crate
 
 ## Upstream Assumptions
 
-- `04.1-addon-marketplace-core` has stabilized the `registerSessionLifecycleHook` and `isGameActive` interfaces on `PlaytimeSessionManager`.
+- `04.1-addon-core-package` + `04.2-addon-host-and-ui` has stabilized the `registerSessionLifecycleHook` and `isGameActive` interfaces on `PlaytimeSessionManager`.
 - `19-addon-background-chromium-and-cleanup` has removed or decoupled `injectRunInBackgroundDll` from `src/main/playtime-session-manager/injector.ts` (or `21` drops the dead hook during extraction).
 
 ## Intentional Deltas

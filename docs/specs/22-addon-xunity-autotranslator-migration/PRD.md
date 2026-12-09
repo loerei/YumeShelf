@@ -4,7 +4,7 @@
 - **Spec Depth:** `HORIZON`
 - **Review Status:** `TO_BE_REVIEWED`
 - **Reviewed-At-Commit:** `d5215e5`
-- **Upstream Prerequisite:** `04.1-addon-marketplace-core`
+- **Upstream Prerequisite:** `04.1-addon-core-package` + `04.2-addon-host-and-ui`
 
 ## Problem Statement
 
@@ -27,7 +27,7 @@ XUnity.AutoTranslator and BepInEx deployment is currently hardcoded inside YumeS
 
 ## Upstream Assumptions
 
-- `04.1-addon-marketplace-core` provides `strategy: 'shim'`, `EngineCompatibilityRule` (`variants: ['mono', 'il2cpp']`, `arch: ['x86', 'x64']`), `AddonLifecycleEngine` rollback/crash recovery, and `game.addons` persistence.
+- `04.1-addon-core-package` + `04.2-addon-host-and-ui` provides `strategy: 'shim'`, `EngineCompatibilityRule` (`variants: ['mono', 'il2cpp']`, `arch: ['x86', 'x64']`), `AddonLifecycleEngine` rollback/crash recovery, and `game.addons` persistence.
 
 ## Intentional Deltas
 

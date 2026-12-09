@@ -1,7 +1,7 @@
 # 03 - Floating Task Drawer, Action Input Popover & Credential Modal
 
 ## Epic
-PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.2)
+PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.3)
 
 ## Status
 planned

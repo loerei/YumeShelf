@@ -4,7 +4,7 @@
 - **Spec Depth:** `HORIZON`
 - **Review Status:** `TO_BE_REVIEWED`
 - **Reviewed-At-Commit:** `d5215e5`
-- **Upstream Prerequisite:** `04.1-addon-marketplace-core`
+- **Upstream Prerequisite:** `04.1-addon-core-package` + `04.2-addon-host-and-ui`
 
 ## Problem Statement
 
@@ -29,7 +29,7 @@ Win32, Unity, DirectX, Wolf RPG, and classic visual novel games often pause game
 
 ## Upstream Assumptions
 
-- `04.1-addon-marketplace-core` provides `strategy: 'companion'`, `CompanionSupervisor`, SHA-256 verification, and `yumeshelf/addon-registry` installation.
+- `04.1-addon-core-package` + `04.2-addon-host-and-ui` provides `strategy: 'companion'`, `CompanionSupervisor`, SHA-256 verification, and `yumeshelf/addon-registry` installation.
 
 ## Testing Decisions
 

@@ -1,13 +1,13 @@
 # 01 - Task Manifest Extension, Parameter/Stream Parser & FIFO Task Queue
 
 ## Epic
-PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.2)
+PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.3)
 
 ## Status
 planned
 
 ## Blocked by
-None - can start after `04.1-addon-marketplace-core` lands and `!REC` runs
+None - can start after `04.1-addon-core-package` and `04.2-addon-host-and-ui` land and `!REC` runs
 
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.

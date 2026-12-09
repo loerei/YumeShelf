@@ -200,6 +200,9 @@ importers:
       '@tanstack/react-virtual':
         specifier: ^3.14.32
         version: 3.14.32(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@yumeshelf/addons':
+        specifier: workspace:*
+        version: link:packages/yume-addons
       '@yumeshelf/engine':
         specifier: workspace:*
         version: link:packages/yume-engine
@@ -333,6 +336,22 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(happy-dom@21.0.4)(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
+
+  packages/yume-addons:
+    dependencies:
+      '@yumeshelf/engine':
+        specifier: workspace:*
+        version: link:../yume-engine
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      tsup:
+        specifier: ^9.0.0
+        version: 9.0.0(jiti@2.7.0)(postcss@8.5.34)(typescript@7.0.2)
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
 
   packages/yume-engine:
     devDependencies:

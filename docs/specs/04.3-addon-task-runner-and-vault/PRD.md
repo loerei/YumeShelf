@@ -1,14 +1,14 @@
-# PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.2)
+# PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.3)
 
 - **Change Mode:** `BROWNFIELD`
 - **Spec Depth:** `HORIZON`
 - **Review Status:** `TO_BE_REVIEWED`
-- **Reviewed-At-Commit:** `d5215e5`
-- **Upstream Prerequisite:** `04.1-addon-marketplace-core`
+- **Reviewed-At-Commit:** `5f064e8`
+- **Upstream Prerequisite:** `04.1-addon-core-package`, `04.2-addon-host-and-ui`
 
 ## Problem Statement
 
-Epic 04.1 establishes launch-bound add-ons (`launch-args`, `shim`, `companion`, `composite`), but batch CLI tools (such as RPG Maker pre-translators, asset extractors, or patchers) require queued background execution with streaming progress, cancellation, mutual exclusion with active game sessions, and secure per-addon credential storage (BYOK API keys, VIP tokens).
+Epics 04.1 and 04.2 establish launch-bound add-ons (`launch-args`, `shim`, `companion`, `composite`), host persistence, and the unified Add-on Manager UI, but batch CLI tools (such as RPG Maker pre-translators, asset extractors, or patchers) require queued background execution with streaming progress, cancellation, mutual exclusion with active game sessions, and secure per-addon credential storage (BYOK API keys, VIP tokens).
 
 ## Solution
 
@@ -26,11 +26,11 @@ Epic 04.1 establishes launch-bound add-ons (`launch-args`, `shim`, `companion`, 
 
 - Extend `@yumeshelf/addons` (`AddonStrategy` adds `'task'`, `AddonActionSpec`, `AddonCredentialField`).
 - Keep headless queue, stream parser, and parameter interpolator in `packages/yume-addons/`; keep Electron `safeStorage` vault binding and IPC broadcaster in `src/main/addons/`.
-- Standalone batch tools (such as `yumeshelf/addon-rpgm-pre-translator`) live in separate GitHub Organization repositories consuming the `04.2` manifest contract.
+- Standalone batch tools (such as `yumeshelf/addon-rpgm-pre-translator`) live in separate GitHub Organization repositories consuming the `04.3` manifest contract.
 
 ## Upstream Assumptions
 
-- `04.1-addon-marketplace-core` has landed `packages/yume-addons`, `src/main/addons/`, `PlaytimeSessionManager.isGameActive()`, Marketplace UI, `GameAddonsModal`, and `GameCardAddonsSubmenu`.
+- `04.1-addon-core-package` and `04.2-addon-host-and-ui` have landed `packages/yume-addons`, `src/main/addons/`, `PlaytimeSessionManager.isGameActive()`, `AddonsManagerModal`, and `GameCardAddonsSubmenu`.
 - `TranslationSecretStore` (`safeStorage` + atomic persistence) pattern from Epic 17 remains available as reference/shared seam.
 
 ## Intentional Deltas

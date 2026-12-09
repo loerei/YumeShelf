@@ -37,6 +37,21 @@ export {
 } from './ssrf-validator.js';
 
 export {
+  AddonRegistryClient,
+  DEFAULT_ADDON_REGISTRY_URL,
+  DEFAULT_MAX_REGISTRY_RESPONSE_BYTES,
+  resolveRegistryUrlFromEnv,
+  type RegistryCacheEnvelope,
+  type RegistryClientOptions,
+} from './registry.js';
+
+export {
+  InstalledAddonStore,
+  type InstalledAddonStoreOptions,
+  type InstalledAddonsEnvelope,
+} from './installed-store.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonCategory,

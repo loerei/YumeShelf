@@ -52,6 +52,24 @@ export {
 } from './installed-store.js';
 
 export {
+  DEFAULT_MAX_COMPRESSION_RATIO,
+  DEFAULT_MAX_UNCOMPRESSED_BYTES,
+  DEFAULT_MAX_ZIP_ENTRIES,
+  MAX_CENTRAL_DIRECTORY_BYTES,
+  ZipExtractor,
+  type ZipExtractorOptions,
+} from './zip-extractor.js';
+
+export {
+  AddonInstaller,
+  LocalArchiveImporter,
+  resolveAddonVariant,
+  type InstallAddonParams,
+  type InstallerOptions,
+  type LocalImportOptions,
+} from './installer.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonCategory,

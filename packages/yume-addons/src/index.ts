@@ -81,6 +81,16 @@ export {
 } from './lifecycle-engine.js';
 
 export {
+  CompanionSupervisor,
+  DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+  type CompanionLaunchRequest,
+  type CompanionSpawnFn,
+  type CompanionSpawnOptions,
+  type CompanionSupervisorOptions,
+  type KillTreeFn,
+} from './companion-supervisor.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonCategory,

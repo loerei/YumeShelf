@@ -16,12 +16,26 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'isAddonError',
       'InMemoryAddonFileSystem',
       'NodeAddonFileSystem',
+      'SSRFValidator',
+      'safeFetch',
+      'AddonRegistryClient',
+      'InstalledAddonStore',
+      'ZipExtractor',
+      'AddonInstaller',
+      'LocalArchiveImporter',
+      'AddonLifecycleEngine',
+      'CompanionSupervisor',
     ] as const;
 
     for (const key of requiredExports) {
       assert.equal(typeof esm[key], 'function', `ESM missing export ${key}`);
       assert.equal(typeof cjs[key], 'function', `CJS missing export ${key}`);
     }
+
+    assert.equal(esm.DEFAULT_FETCH_TIMEOUT_MS, 30_000);
+    assert.equal(cjs.DEFAULT_FETCH_TIMEOUT_MS, 30_000);
+    assert.equal(esm.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
+    assert.equal(cjs.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
 
     const cjsErr = new cjs.AddonError('MANIFEST_INVALID', 'x');
     const esmCollision = new esm.ShimFileCollisionError(['a', 'b'], 'foo.dll');

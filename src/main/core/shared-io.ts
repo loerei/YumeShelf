@@ -157,11 +157,13 @@ export async function writeAtomicJsonWithBackup(
     }
 }
 
+let quarantineSequence = 0;
+
 export async function quarantineCorruptFile(
     filePath: string,
     options?: { fs?: AtomicFsAdapter }
 ): Promise<string | null> {
-    const quarantinePath = `${filePath}.corrupt.${Date.now()}`;
+    const quarantinePath = `${filePath}.corrupt.${Date.now()}.${++quarantineSequence}`;
     try {
         if (options?.fs) {
             if (typeof options.fs.rename === 'function') {

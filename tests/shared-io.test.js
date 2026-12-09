@@ -341,6 +341,16 @@ test('quarantineCorruptFile renames corrupt file and logs sanitized warning with
     assert.equal(await fs.readFile(quarantinedPath, 'utf8'), '{bad');
     await assert.rejects(() => fs.stat(targetFile), { code: 'ENOENT' });
 
+    // Same-millisecond quarantines must produce distinct paths instead of overwriting each other
+    t.mock.method(Date, 'now', () => 1700000000000);
+    await fs.writeFile(targetFile, '{bad-1');
+    const sameMsFirst = await quarantineCorruptFile(targetFile);
+    await fs.writeFile(targetFile, '{bad-2');
+    const sameMsSecond = await quarantineCorruptFile(targetFile);
+    assert.ok(sameMsFirst && sameMsSecond && sameMsFirst !== sameMsSecond);
+    assert.equal(await fs.readFile(sameMsFirst, 'utf8'), '{bad-1');
+    assert.equal(await fs.readFile(sameMsSecond, 'utf8'), '{bad-2');
+
     const warnings = [];
     t.mock.method(console, 'warn', (...args) => {
         warnings.push(args);

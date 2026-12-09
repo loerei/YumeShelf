@@ -315,19 +315,18 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
 
     const fallbackTargets: Array<HTMLElement | null> = [];
+    const wrappedSetters = new WeakSet<(el: HTMLElement | null) => void>();
     function FallbackTracker({ children }: { children: React.ReactNode }) {
       const notif = useNotification();
-      const origRef = React.useRef(notif.setFallbackFocusTarget);
-      origRef.current = notif.setFallbackFocusTarget;
-      React.useLayoutEffect(() => {
+      if (!wrappedSetters.has(notif.setFallbackFocusTarget)) {
         const orig = notif.setFallbackFocusTarget;
-        (notif as { setFallbackFocusTarget: (el: HTMLElement | null) => void }).setFallbackFocusTarget = (
-          el: HTMLElement | null
-        ) => {
+        const spy = (el: HTMLElement | null) => {
           fallbackTargets.push(el);
           orig(el);
         };
-      }, [notif]);
+        wrappedSetters.add(spy);
+        (notif as { setFallbackFocusTarget: (el: HTMLElement | null) => void }).setFallbackFocusTarget = spy;
+      }
       return <>{children}</>;
     }
 
@@ -354,7 +353,9 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
 
     const gridEl = screen.getByTestId('library-grid');
-    expect(fallbackTargets).toContain(gridEl);
+    await waitFor(() => {
+      expect(fallbackTargets).toContain(gridEl);
+    });
 
     await waitFor(() => {
       expect(screen.getByText(/Application updated to v2\.3\.0/)).toBeTruthy();

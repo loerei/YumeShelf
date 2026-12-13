@@ -6,7 +6,7 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
-## [2.11.0] - working
+## [2.11.0] - 2026-12-13 — released
 
 ### What Changed
 - Show unowned items, equipment, variables, and switches in standard RPG Maker saves.

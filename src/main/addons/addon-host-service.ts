@@ -12,15 +12,21 @@ import {
   LocalArchiveImporter,
   NodeAddonFileSystem,
   SSRFValidator,
+  TaskRunnerService,
   ZipExtractor,
   compareSemver,
+  interpolateTaskArgs,
   isAddonError,
   isStrictlyContained,
   parseAddonManifest,
   resolveRegistryUrlFromEnv,
   safeFetch,
+  validateTaskActionInputs,
   type AddonLogger,
   type AddonManifest,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
   type EnabledAddonInput,
   type GameAddonConfig,
   type IAddonFileSystem,
@@ -103,6 +109,13 @@ export type AddonInstallProgressEvent =
       readonly message: string;
     };
 
+export interface EnqueueAddonTaskParams {
+  readonly gameKey: string;
+  readonly addonId: string;
+  readonly actionId: string;
+  readonly inputs?: Readonly<Record<string, unknown>>;
+}
+
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
   readonly appVersion: string;
@@ -123,6 +136,7 @@ export interface AddonHostServiceOptions {
   readonly localArchiveImporter?: LocalArchiveImporter;
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
+  readonly taskRunner?: TaskRunnerService;
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
@@ -273,9 +287,11 @@ export class AddonHostService {
   private readonly localArchiveImporter: LocalArchiveImporter;
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly companionSupervisor: CompanionSupervisor;
+  private readonly taskRunner: TaskRunnerService;
 
   private readonly addonQueues = new Map<string, Promise<unknown>>();
   private readonly activeSessionGameDirs = new Map<string, string>();
+  private readonly launchingGameKeys = new Set<string>();
   private readonly installProgressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
   private readonly downloadContext = new AsyncLocalStorage<{ addonId: string; version: string }>();
 
@@ -360,6 +376,15 @@ export class AddonHostService {
       options.companionSupervisor ??
       new CompanionSupervisor({
         fs: this.fs,
+        logger: this.logger,
+      });
+
+    this.taskRunner =
+      options.taskRunner ??
+      new TaskRunnerService({
+        fs: this.fs,
+        targetPlatform: this.targetPlatform,
+        nowFn: this.nowFn,
         logger: this.logger,
       });
 
@@ -501,89 +526,102 @@ export class AddonHostService {
   private async handleBeforeLaunch(
     context: SessionLaunchHookContext
   ): Promise<SessionBeforeLaunchResult | void> {
-    const gameRecord = (await this.libraryState.getGameRecord(context.gameKey)) as StoredGameRecord | null;
-    const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
-    const enabledConfigs = rawAddons.filter(
-      (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
-    );
-    if (enabledConfigs.length === 0) {
-      return undefined;
+    if (this.taskRunner.hasBlockingTaskForGame(context.gameKey)) {
+      throw new AddonError(
+        'GAME_LAUNCH_TASK_CONFLICT',
+        `Cannot launch game "${context.gameKey}" while a file-mutating add-on task is active or queued`,
+        { gameKey: context.gameKey }
+      );
     }
 
-    const installedEnvelope = await this.installedStore.load();
-    const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
-    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
-
-    const enabledInputs: EnabledAddonInput[] = [];
-    for (const cfg of enabledConfigs) {
-      const record = installedById.get(cfg.addonId);
-      if (!record || !record.manifest) {
-        continue;
-      }
-      const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
-      const variantIndex = this.selectVariantIndex(record);
-      enabledInputs.push({
-        manifest: record.manifest,
-        installDir,
-        ...(variantIndex !== undefined ? { variantIndex } : {}),
-      });
-    }
-
-    if (enabledInputs.length === 0) {
-      return undefined;
-    }
-
-    const rawFolder =
-      typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
-        ? gameRecord.folderPath.trim()
-        : path.dirname(context.exePath);
-    const gameDir = normalizeGameDirPath(rawFolder);
-
-    let prepared = false;
+    this.launchingGameKeys.add(context.gameKey);
     try {
-      const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
-      prepared = true;
+      const gameRecord = (await this.libraryState.getGameRecord(context.gameKey)) as StoredGameRecord | null;
+      const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
+      const enabledConfigs = rawAddons.filter(
+        (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
+      );
+      if (enabledConfigs.length === 0) {
+        return undefined;
+      }
 
-      for (const comp of plan.companions) {
-        await this.companionSupervisor.launch(context.gameKey, {
-          addonId: comp.addonId,
-          addonDir: comp.addonDir,
-          entryPoint: comp.entryPoint,
-          args: comp.args,
-          cwd: comp.addonDir,
-          env: { ...context.launchParams.env, ...plan.launchEnv },
+      const installedEnvelope = await this.installedStore.load();
+      const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
+      const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+
+      const enabledInputs: EnabledAddonInput[] = [];
+      for (const cfg of enabledConfigs) {
+        const record = installedById.get(cfg.addonId);
+        if (!record || !record.manifest) {
+          continue;
+        }
+        const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+        const variantIndex = this.selectVariantIndex(record);
+        enabledInputs.push({
+          manifest: record.manifest,
+          installDir,
+          ...(variantIndex !== undefined ? { variantIndex } : {}),
         });
       }
 
-      this.activeSessionGameDirs.set(context.gameKey, gameDir);
-      return {
-        launchArgs: plan.launchArgs,
-        launchEnv: plan.launchEnv,
-      };
-    } catch (launchErr) {
+      if (enabledInputs.length === 0) {
+        return undefined;
+      }
+
+      const rawFolder =
+        typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
+          ? gameRecord.folderPath.trim()
+          : path.dirname(context.exePath);
+      const gameDir = normalizeGameDirPath(rawFolder);
+
+      let prepared = false;
       try {
-        await this.companionSupervisor.stop(context.gameKey);
-      } catch (stopErr) {
-        this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Companion stop failed during launch rollback', {
-          gameKey: sanitizeUserPaths(context.gameKey),
-          gameDir: sanitizeUserPaths(gameDir),
-          errorChain: extractSanitizedCauseChain(stopErr),
-        });
-      }
+        const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
+        prepared = true;
 
-      if (prepared) {
-        try {
-          await this.lifecycleEngine.cleanupSession(gameDir);
-        } catch (cleanupErr) {
-          this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Session cleanup failed during launch rollback', {
-            gameKey: sanitizeUserPaths(context.gameKey),
-            gameDir: sanitizeUserPaths(gameDir),
-            errorChain: extractSanitizedCauseChain(cleanupErr),
+        for (const comp of plan.companions) {
+          await this.companionSupervisor.launch(context.gameKey, {
+            addonId: comp.addonId,
+            addonDir: comp.addonDir,
+            entryPoint: comp.entryPoint,
+            args: comp.args,
+            cwd: comp.addonDir,
+            env: { ...context.launchParams.env, ...plan.launchEnv },
           });
         }
-      }
 
-      throw launchErr;
+        this.activeSessionGameDirs.set(context.gameKey, gameDir);
+        return {
+          launchArgs: plan.launchArgs,
+          launchEnv: plan.launchEnv,
+        };
+      } catch (launchErr) {
+        try {
+          await this.companionSupervisor.stop(context.gameKey);
+        } catch (stopErr) {
+          this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Companion stop failed during launch rollback', {
+            gameKey: sanitizeUserPaths(context.gameKey),
+            gameDir: sanitizeUserPaths(gameDir),
+            errorChain: extractSanitizedCauseChain(stopErr),
+          });
+        }
+
+        if (prepared) {
+          try {
+            await this.lifecycleEngine.cleanupSession(gameDir);
+          } catch (cleanupErr) {
+            this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Session cleanup failed during launch rollback', {
+              gameKey: sanitizeUserPaths(context.gameKey),
+              gameDir: sanitizeUserPaths(gameDir),
+              errorChain: extractSanitizedCauseChain(cleanupErr),
+            });
+          }
+        }
+
+        throw launchErr;
+      }
+    } finally {
+      this.launchingGameKeys.delete(context.gameKey);
     }
   }
 
@@ -704,6 +742,14 @@ export class AddonHostService {
       }
 
       try {
+        await this.taskRunner.dispose();
+      } catch (err) {
+        console.error('[ADDONS][DISPOSE] Task runner teardown failed:', {
+          errorChain: extractSanitizedCauseChain(err),
+        });
+      }
+
+      try {
         await this.companionSupervisor.dispose();
       } catch (err) {
         console.error('[ADDONS][DISPOSE] Companion supervisor teardown failed:', {
@@ -799,6 +845,10 @@ export class AddonHostService {
         throw new Error(
           `Cannot update add-on "${manifest.id}" while an active game session is using it`
         );
+      }
+
+      if (existing && this.taskRunner.hasTaskForAddon(manifest.id)) {
+        await this.taskRunner.cancelByAddon(manifest.id);
       }
 
       this.emitInstallProgress(
@@ -931,6 +981,10 @@ export class AddonHostService {
         throw new Error(
           `Cannot import add-on "${manifest.id}" while an active game session is using it`
         );
+      }
+
+      if (this.taskRunner.hasTaskForAddon(manifest.id)) {
+        await this.taskRunner.cancelByAddon(manifest.id);
       }
 
       const existing = (await this.installedStore.load()).addons.find(
@@ -1089,6 +1143,9 @@ export class AddonHostService {
       if (await this.isAddonUsedByActiveGame(addonId)) {
         return existing;
       }
+      if (this.taskRunner.hasTaskForAddon(addonId)) {
+        return existing;
+      }
 
       const updatedRecord = await this.installer.install(manifest, {
         currentAppVersion: this.appVersion,
@@ -1158,6 +1215,9 @@ export class AddonHostService {
           continue;
         }
         if (await this.isAddonUsedByActiveGame(inst.id)) {
+          continue;
+        }
+        if (this.taskRunner.hasTaskForAddon(inst.id)) {
           continue;
         }
         candidates.push({ addonId: inst.id, manifest: remote });
@@ -1508,6 +1568,140 @@ export class AddonHostService {
 
   public async deleteSentRequest(id: string): Promise<boolean> {
     return this.sentRequestsStore.delete(id);
+  }
+
+  public async enqueueAddonTask(params: EnqueueAddonTaskParams): Promise<AddonTaskRecord> {
+    this.assertNotDisposed();
+    assertValidGameKey(params.gameKey);
+    assertValidAddonId(params.addonId);
+    if (typeof params.actionId !== 'string' || params.actionId.trim().length === 0) {
+      throw new AddonError('TASK_ACTION_NOT_FOUND', 'Invalid or empty task actionId');
+    }
+
+    const [installedEnvelope, rawGameRecord] = await Promise.all([
+      this.installedStore.load(),
+      this.libraryState.getGameRecord(params.gameKey),
+    ]);
+    this.assertNotDisposed();
+
+    const record = installedEnvelope.addons.find((entry) => entry.id === params.addonId);
+    if (!record || !record.manifest || record.manifest.strategy !== 'task') {
+      throw new AddonError(
+        'TASK_ACTION_NOT_FOUND',
+        `Task add-on "${params.addonId}" is not installed`,
+        { addonId: params.addonId }
+      );
+    }
+
+    const action = record.manifest.actions.find((entry) => entry.id === params.actionId);
+    if (!action) {
+      throw new AddonError(
+        'TASK_ACTION_NOT_FOUND',
+        `Action "${params.actionId}" not found on add-on "${params.addonId}"`,
+        { addonId: params.addonId, actionId: params.actionId }
+      );
+    }
+
+    const validatedInputs = validateTaskActionInputs(action.inputSchema, params.inputs);
+
+    const variantIndex = this.selectVariantIndex(record) ?? 0;
+    const variant = record.manifest.variants[variantIndex];
+    if (!variant || !variant.entryPoint) {
+      throw new AddonError(
+        'VARIANT_NOT_FOUND',
+        `No runnable variant found for add-on "${params.addonId}"`,
+        { addonId: params.addonId }
+      );
+    }
+
+    const gameRecord = rawGameRecord as StoredGameRecord | null;
+    if (
+      !gameRecord ||
+      typeof gameRecord.folderPath !== 'string' ||
+      gameRecord.folderPath.trim().length === 0
+    ) {
+      throw new AddonError(
+        'TASK_INVALID_INPUT',
+        `Game "${params.gameKey}" does not have a valid folderPath`,
+        { gameKey: params.gameKey }
+      );
+    }
+
+    const gameDir = normalizeGameDirPath(gameRecord.folderPath);
+    const rawExe =
+      typeof (gameRecord as { exePath?: unknown }).exePath === 'string'
+        ? ((gameRecord as { exePath?: string }).exePath ?? '').trim()
+        : '';
+    const gameExe = rawExe.length > 0 ? normalizeGameDirPath(rawExe) : '';
+    const rawGameName =
+      typeof (gameRecord as { title?: unknown }).title === 'string'
+        ? ((gameRecord as { title?: string }).title ?? '').trim()
+        : typeof (gameRecord as { name?: unknown }).name === 'string'
+          ? ((gameRecord as { name?: string }).name ?? '').trim()
+          : '';
+    const gameName = rawGameName.length > 0 ? rawGameName : undefined;
+
+    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const addonDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+
+    const gameAddonCfg = Array.isArray(gameRecord.addons)
+      ? gameRecord.addons.find((entry) => entry && entry.addonId === params.addonId)
+      : undefined;
+
+    const args = interpolateTaskArgs(action.argsTemplate, {
+      builtIns: {
+        gameDir,
+        gameExe,
+        gameKey: params.gameKey,
+        addonDir,
+      },
+      actionInputs: validatedInputs,
+      addonSettings: gameAddonCfg?.settings,
+      inputSchema: action.inputSchema,
+    });
+
+    // Synchronous re-check immediately before synchronous taskRunner.enqueue() with zero awaits between them
+    const mutatesGameFiles = action.mutatesGameFiles !== false;
+    if (
+      mutatesGameFiles &&
+      (this.playtimeSessionManager.isGameActive(params.gameKey) ||
+        this.launchingGameKeys.has(params.gameKey))
+    ) {
+      throw new AddonError(
+        'TASK_GAME_ACTIVE_CONFLICT',
+        `Cannot run file-mutating task "${action.label}" while game "${params.gameKey}" is active or launching`,
+        { gameKey: params.gameKey, addonId: params.addonId, actionId: params.actionId }
+      );
+    }
+
+    return this.taskRunner.enqueue({
+      gameKey: params.gameKey,
+      ...(gameName !== undefined ? { gameName } : {}),
+      addonId: record.id,
+      addonName: record.manifest.name,
+      actionId: action.id,
+      actionLabel: action.label,
+      addonDir,
+      entryPoint: variant.entryPoint,
+      args,
+      cwd: addonDir,
+      ...(action.progressFormat !== undefined ? { progressFormat: action.progressFormat } : {}),
+      ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
+      mutatesGameFiles,
+      cancellable: action.cancellable !== false,
+    });
+  }
+
+  public async cancelAddonTask(taskId: string): Promise<boolean> {
+    return this.taskRunner.cancel(taskId);
+  }
+
+  public listAddonTasks(): AddonTaskListSnapshot {
+    return this.taskRunner.listTasks();
+  }
+
+  public onTaskEvent(listener: (event: AddonTaskEvent) => void): () => void {
+    return this.taskRunner.onTaskEvent(listener);
   }
 }
 

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,8 +12,10 @@ import {
   BACKUP_FILE_SUFFIX,
   CompanionSupervisor,
   InMemoryAddonFileSystem,
+  InstalledAddonStore,
   SESSION_FILE_NAME,
   SSRFValidator,
+  TaskRunnerService,
   isAddonError,
   parseAddonManifest,
   type AddonManifest,
@@ -1597,5 +1600,416 @@ describe('AddonHostService', () => {
     expect(await store.list()).toEqual([]);
     const afterBadUrlFiles = await fsPromises.readdir(tmpRoot);
     expect(afterBadUrlFiles.filter((name) => name.includes('.corrupt.'))).toHaveLength(2);
+  });
+});
+
+function makeTaskManifest(
+  zipBuf: Buffer,
+  overrides: Record<string, unknown> = {}
+): AddonManifest {
+  const id = typeof overrides.id === 'string' ? overrides.id : 'rpgm-pre-translator';
+  const version = typeof overrides.version === 'string' ? overrides.version : '1.0.0';
+  return parseAddonManifest({
+    manifestVersion: 1,
+    id,
+    name: `Task ${id}`,
+    version,
+    author: 'YumeShelf',
+    description: 'Batch task add-on',
+    engineCompatibility: ['RPGM'],
+    category: 'translation',
+    strategy: 'task',
+    variants: [
+      {
+        id: 'default',
+        downloadUrl: `https://addons.example.com/${id}-${version}.zip`,
+        sha256: sha256Hex(zipBuf),
+        entryPoint: 'bin/tool.exe',
+      },
+    ],
+    actions: [
+      {
+        id: 'pre-translate',
+        label: 'Pre-Translate',
+        argsTemplate: ['translate', '--dir', '{{gameDir}}', '--lang', '{{targetLang}}'],
+        inputSchema: [
+          {
+            key: 'targetLang',
+            type: 'select',
+            label: 'Target Language',
+            options: ['en', 'ja', 'zh'],
+            required: true,
+          },
+        ],
+        progressFormat: 'json-stream',
+        mutatesGameFiles: true,
+        cancellable: true,
+      },
+      {
+        id: 'scan-only',
+        label: 'Scan Only',
+        argsTemplate: ['scan', '{{gameDir}}'],
+        mutatesGameFiles: false,
+      },
+    ],
+    ...overrides,
+  });
+}
+
+function createMockTaskChild(pid = 4321): ChildProcess & EventEmitter {
+  const emitter = new EventEmitter() as ChildProcess & EventEmitter;
+  Object.assign(emitter, {
+    pid,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: vi.fn(() => true),
+  });
+  return emitter;
+}
+
+async function seedInstalledTaskAddon(
+  memFs: InMemoryAddonFileSystem,
+  manifest: AddonManifest,
+  autoUpdate = true
+): Promise<InstalledAddonStore> {
+  const addonDir = `/addons/${manifest.id}`;
+  await memFs.mkdir(`${addonDir}/bin`, { recursive: true });
+  await memFs.writeFileAtomic(`${addonDir}/bin/tool.exe`, Buffer.from('bin'));
+  const store = new InstalledAddonStore('/addons/installed.json', memFs);
+  await store.upsert({
+    id: manifest.id,
+    version: manifest.version,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    pinned: false,
+    autoUpdate,
+    installDir: addonDir,
+    manifest,
+  });
+  return store;
+}
+
+describe('AddonHostService task runner integration & mutual exclusion', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('validates task inputs strictly against inputSchema and rejects undeclared keys and invalid select options', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const spawnedChildren: Array<ChildProcess & EventEmitter> = [];
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => {
+        const c = createMockTaskChild(5100 + spawnedChildren.length);
+        spawnedChildren.push(c);
+        return c;
+      },
+    });
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-1': { folderPath: '/games/rpg-1', title: 'My RPG', addons: [] },
+      },
+    });
+
+    // Undeclared input key attempting to shadow addonSettings
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-1',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en', secretOverride: 'evil' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT');
+
+    // Invalid select option
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-1',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'klingon' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT');
+
+    expect(service.listAddonTasks().active).toBeNull();
+    expect(service.listAddonTasks().queued).toHaveLength(0);
+    await service.dispose();
+  });
+
+  it('blocks enqueueAddonTask when isGameActive transitions from false to true during async lookup', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const recordDeferred = createDeferred<any>();
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-race': { folderPath: '/games/rpg-race', addons: [] },
+      },
+    });
+
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => recordDeferred.promise
+    );
+
+    const enqueuePromise = harness.service.enqueueAddonTask({
+      gameKey: 'g-race',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    // Game becomes active while enqueueAddonTask is awaiting getGameRecord()
+    harness.activeGames.add('g-race');
+    recordDeferred.resolve({ folderPath: '/games/rpg-race', addons: [] });
+
+    await expect(enqueuePromise).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    expect(harness.service.listAddonTasks().active).toBeNull();
+    expect(harness.service.listAddonTasks().queued).toHaveLength(0);
+    await harness.service.dispose();
+  });
+
+  it('blocks enqueueAddonTask while handleBeforeLaunch is suspended and releases launchingGameKeys on both resolve and reject', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+      killTreeFn: vi.fn(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-launch': { folderPath: '/games/rpg-launch', addons: [] },
+      },
+    });
+
+    // 1) Suspended on getGameRecord -> resolves normally with isGameActive === false
+    const launchGate1 = createDeferred<any>();
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => launchGate1.promise
+    );
+
+    const beforeLaunch1 = harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-launch',
+      exePath: '/games/rpg-launch/Game.exe',
+      launchParams: {
+        command: '/games/rpg-launch/Game.exe',
+        args: [],
+        cwd: '/games/rpg-launch',
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    // While handleBeforeLaunch is suspended, enqueueAddonTask must reject with TASK_GAME_ACTIVE_CONFLICT
+    await expect(
+      harness.service.enqueueAddonTask({
+        gameKey: 'g-launch',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    expect(harness.service.listAddonTasks().active).toBeNull();
+
+    // Settle handleBeforeLaunch via resolution -> launchingGameKeys released by finally
+    launchGate1.resolve({ folderPath: '/games/rpg-launch', addons: [] });
+    await beforeLaunch1;
+
+    // 2) Suspended on getGameRecord -> rejects -> launchingGameKeys still released by finally
+    const launchGate2 = createDeferred<any>();
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => launchGate2.promise
+    );
+
+    const beforeLaunch2 = harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-launch',
+      exePath: '/games/rpg-launch/Game.exe',
+      launchParams: {
+        command: '/games/rpg-launch/Game.exe',
+        args: [],
+        cwd: '/games/rpg-launch',
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    await expect(
+      harness.service.enqueueAddonTask({
+        gameKey: 'g-launch',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+
+    launchGate2.reject(new Error('DB read error'));
+    await expect(beforeLaunch2).rejects.toThrow('DB read error');
+
+    // Subsequent enqueueAddonTask must now succeed
+    const enqueued = await harness.service.enqueueAddonTask({
+      gameKey: 'g-launch',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    expect(enqueued.gameKey).toBe('g-launch');
+    expect(harness.service.listAddonTasks().active?.taskId).toBe(enqueued.taskId);
+    await harness.service.dispose();
+  });
+
+  it('blocks onBeforeLaunch with GAME_LAUNCH_TASK_CONFLICT when a mutating task is active even if gameRecord.addons is empty', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+      killTreeFn: vi.fn(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-empty-addons': { folderPath: '/games/rpg-empty', addons: [] },
+      },
+    });
+
+    await harness.service.enqueueAddonTask({
+      gameKey: 'g-empty-addons',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    await expect(
+      harness.hooks[0].onBeforeLaunch!({
+        gameKey: 'g-empty-addons',
+        exePath: '/games/rpg-empty/Game.exe',
+        launchParams: {
+          command: '/games/rpg-empty/Game.exe',
+          args: [],
+          cwd: '/games/rpg-empty',
+          env: {},
+          runnerMode: 'native',
+          targetPlatform: 'windows',
+        },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'GAME_LAUNCH_TASK_CONFLICT'
+    );
+    await harness.service.dispose();
+  });
+
+  it('defers background auto-update in listCatalog while a task for that addonId is active without cancelling the task', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const v1Zip = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const v2Zip = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v2') }]);
+    const v1Manifest = makeTaskManifest(v1Zip, { version: '1.0.0' });
+    const v2Manifest = makeTaskManifest(v2Zip, { version: '2.0.0' });
+    const installedStore = await seedInstalledTaskAddon(memFs, v1Manifest, true);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(7001),
+      killTreeFn: vi.fn(),
+    });
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.zip')) {
+        return new Response(new Uint8Array(v2Zip), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          addons: [v2Manifest],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      fetchFn,
+      initialGames: {
+        'g-upd': { folderPath: '/games/rpg-upd', addons: [] },
+      },
+    });
+
+    const task = await harness.service.enqueueAddonTask({
+      gameKey: 'g-upd',
+      addonId: v1Manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    await harness.service.listCatalog();
+
+    // Installed version must remain 1.0.0 and active task must still be running
+    const installed = (await installedStore.load()).addons;
+    expect(installed.find((a) => a.id === v1Manifest.id)?.version).toBe('1.0.0');
+    expect(harness.service.listAddonTasks().active?.taskId).toBe(task.taskId);
+    expect(harness.service.listAddonTasks().active?.status).toBe('running');
+    await harness.service.dispose();
+  });
+
+  it('isolates taskRunner.dispose() and companionSupervisor.dispose() errors during before-quit teardown', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const taskRunner = new TaskRunnerService({ fs: memFs });
+    const companionSupervisor = new CompanionSupervisor({ fs: memFs });
+    const taskDisposeSpy = vi
+      .spyOn(taskRunner, 'dispose')
+      .mockRejectedValueOnce(new Error('task runner teardown boom'));
+    const companionDisposeSpy = vi
+      .spyOn(companionSupervisor, 'dispose')
+      .mockResolvedValueOnce(undefined);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      taskRunner,
+      companionSupervisor,
+    });
+
+    await expect(service.dispose()).resolves.toBeUndefined();
+    expect(taskDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(companionDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalled();
   });
 });

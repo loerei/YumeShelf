@@ -245,4 +245,50 @@ describe('OverlayProvider', () => {
     expect(getOverlay().isModalOpen('addons-manager')).toBe(false);
     expect(getOverlay().activeModal).toBeNull();
   });
+
+  it('supports addon-task-input and addons-manager deep-link payloads (focusAddonId + initialDetailSubTab)', () => {
+    const { getOverlay } = createHarness();
+
+    const taskPayload = {
+      gameKey: 'game-1',
+      gameName: 'Test Game',
+      addonId: 'addon-pre-tl',
+      addonName: 'Pre-Translator',
+      action: {
+        id: 'translate',
+        label: 'Pre-Translate',
+        argsTemplate: ['--target', '{{input.lang}}'],
+        inputSchema: [{ key: 'lang', type: 'string' as const, label: 'Language', required: true }],
+      },
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+    };
+
+    act(() => {
+      getOverlay().openModal('addon-task-input', taskPayload);
+    });
+    expect(getOverlay().isModalOpen('addon-task-input')).toBe(true);
+    expect(getOverlay().activeModal).toBe('addon-task-input');
+    expect(getOverlay().getModalPayload('addon-task-input')).toEqual(taskPayload);
+
+    act(() => {
+      getOverlay().closeModal('addon-task-input');
+      getOverlay().openModal('addons-manager', {
+        focusAddonId: 'addon-pre-tl',
+        initialDetailSubTab: 'settings',
+      });
+    });
+    expect(getOverlay().isModalOpen('addon-task-input')).toBe(false);
+    expect(getOverlay().getModalPayload('addon-task-input')).toBeUndefined();
+    expect(getOverlay().isModalOpen('addons-manager')).toBe(true);
+    expect(getOverlay().getModalPayload('addons-manager')).toEqual({
+      focusAddonId: 'addon-pre-tl',
+      initialDetailSubTab: 'settings',
+    });
+
+    act(() => {
+      getOverlay().closeModal('addons-manager');
+    });
+    expect(getOverlay().isModalOpen('addons-manager')).toBe(false);
+    expect(getOverlay().getModalPayload('addons-manager')).toBeUndefined();
+  });
 });

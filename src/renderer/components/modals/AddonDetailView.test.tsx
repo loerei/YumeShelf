@@ -513,4 +513,141 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     });
     expect(saveBtn).toHaveAttribute('aria-disabled', 'false');
   });
+
+  it('remounts AddonCredentialsSection cleanly on addonId switch (clearing drafts) and discards late status promises from prior addonId', async () => {
+    const statusA = createDeferred<{
+      persistenceMode: 'os-keychain' | 'session-memory';
+      configured: Record<string, boolean>;
+    }>();
+    const statusB = createDeferred<{
+      persistenceMode: 'os-keychain' | 'session-memory';
+      configured: Record<string, boolean>;
+    }>();
+
+    const getAddonCredentialsStatus = vi.fn((id: string) =>
+      id === 'addon-a' ? statusA.promise : statusB.promise
+    );
+
+    const manifestA = makeManifest({
+      id: 'addon-a',
+      name: 'Addon A',
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+    });
+    const manifestB = makeManifest({
+      id: 'addon-b',
+      name: 'Addon B',
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+    });
+
+    const api: Partial<ElectronAPI> = {
+      getAddonDoc: vi.fn(async () => null),
+      getAddonCredentialsStatus,
+    };
+
+    const { rerender } = render(
+      <AddonDetailView
+        addonId="addon-a"
+        initialSubTab="settings"
+        catalogManifest={manifestA}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    // Resolve A first so we can type a draft password for A, then re-verify with another pending fetch or switch
+    await act(async () => {
+      statusA.resolve({
+        persistenceMode: 'session-memory',
+        configured: { apiKey: true },
+      });
+      await Promise.resolve();
+    });
+
+    const inputA = screen.getByTestId('addon-credential-input-apiKey') as HTMLInputElement;
+    fireEvent.change(inputA, { target: { value: 'draft-for-a' } });
+    expect(inputA.value).toBe('draft-for-a');
+
+    // Now test late-resolving promise for addon-a2 when switching to addon-b
+    const lateStatusA2 = createDeferred<{
+      persistenceMode: 'os-keychain' | 'session-memory';
+      configured: Record<string, boolean>;
+    }>();
+    getAddonCredentialsStatus.mockImplementation((id: string) =>
+      id === 'addon-a2' ? lateStatusA2.promise : statusB.promise
+    );
+
+    rerender(
+      <AddonDetailView
+        addonId="addon-a2"
+        initialSubTab="settings"
+        catalogManifest={makeManifest({
+          id: 'addon-a2',
+          name: 'Addon A2',
+          credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+        })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    // Immediately switch to addon-b before addon-a2 resolves
+    rerender(
+      <AddonDetailView
+        addonId="addon-b"
+        initialSubTab="settings"
+        catalogManifest={manifestB}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    await act(async () => {
+      statusB.resolve({
+        persistenceMode: 'os-keychain',
+        configured: { apiKey: false },
+      });
+      await Promise.resolve();
+    });
+
+    // Draft password was cleared by key={addonId} remount
+    const inputB = screen.getByTestId('addon-credential-input-apiKey') as HTMLInputElement;
+    expect(inputB.value).toBe('');
+    expect(screen.getByTestId('addon-credential-status-apiKey')).toHaveTextContent(
+      'Not configured'
+    );
+
+    // Late resolution of addon-a2 must NOT overwrite addon-b state
+    await act(async () => {
+      lateStatusA2.resolve({
+        persistenceMode: 'session-memory',
+        configured: { apiKey: true },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('addon-credential-status-apiKey')).toHaveTextContent(
+      'Not configured'
+    );
+    expect(screen.getByTestId('addon-credentials-persistence-badge')).toHaveTextContent(
+      'OS Keychain'
+    );
+  });
 });

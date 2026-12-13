@@ -9,6 +9,7 @@ import {
   type AddonPendingAction,
 } from '../../hooks/useAddonsManager';
 import { MarkdownLite } from '../MarkdownLite';
+import { AddonCredentialsSection } from './AddonCredentialsSection';
 import { isValidHttpOrHttpsUrl } from './AddonRequestView';
 import { AddonSettingsForm, type AddonSettingsMap } from './AddonSettingsForm';
 
@@ -32,6 +33,7 @@ export interface AddonDetailViewProps {
   readonly addonId: string;
   readonly gameKey?: string;
   readonly isGameRunning?: boolean;
+  readonly initialSubTab?: AddonDetailSubTab;
   readonly catalogManifest?: AddonManifest;
   readonly installedRecord?: InstalledAddonRecord;
   readonly gameAddonConfig?: GameAddonConfig;
@@ -63,6 +65,7 @@ export function AddonDetailView({
   addonId,
   gameKey,
   isGameRunning = false,
+  initialSubTab,
   catalogManifest,
   installedRecord,
   gameAddonConfig,
@@ -81,9 +84,15 @@ export function AddonDetailView({
   const api: Partial<ElectronAPI> | undefined =
     electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
 
-  const [activeSubTab, setActiveSubTab] = useState<AddonDetailSubTab>('details');
+  const [activeSubTab, setActiveSubTab] = useState<AddonDetailSubTab>(initialSubTab ?? 'details');
   const [docReloadCount, setDocReloadCount] = useState(0);
   const [docState, setDocState] = useState<DocFetchState>({ status: 'idle' });
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   const manifest = installedRecord?.manifest ?? catalogManifest;
   const displayName = manifest?.name || addonId;
@@ -385,18 +394,29 @@ export function AddonDetailView({
       )}
 
       {activeSubTab === 'settings' && (
-        <AddonSettingsForm
-          addonId={addonId}
-          gameKey={gameKey}
-          isGameRunning={isGameRunning}
-          configSchema={manifest?.configSchema}
-          initialSettings={gameAddonConfig?.settings}
-          strings={strings}
-          onSaveSettings={async (nextSettings) => {
-            if (!gameKey) return false;
-            return onSaveSettings(gameKey, addonId, nextSettings);
-          }}
-        />
+        <div className="addons-settings-container" data-testid="addon-settings-tab-content">
+          {manifest?.credentialsSchema && manifest.credentialsSchema.length > 0 && (
+            <AddonCredentialsSection
+              key={addonId}
+              addonId={addonId}
+              credentialsSchema={manifest.credentialsSchema}
+              electronAPI={api}
+              strings={strings}
+            />
+          )}
+          <AddonSettingsForm
+            addonId={addonId}
+            gameKey={gameKey}
+            isGameRunning={isGameRunning}
+            configSchema={manifest?.configSchema}
+            initialSettings={gameAddonConfig?.settings}
+            strings={strings}
+            onSaveSettings={async (nextSettings) => {
+              if (!gameKey) return false;
+              return onSaveSettings(gameKey, addonId, nextSettings);
+            }}
+          />
+        </div>
       )}
     </div>
   );

@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 
+import type { AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
 import type { GameEntry } from '../types/game';
 
 export type ModalType =
@@ -17,7 +18,8 @@ export type ModalType =
   | 'updates-review'
   | 'duplicate-stack'
   | 'delete-game'
-  | 'addons-manager';
+  | 'addons-manager'
+  | 'addon-task-input';
 
 export interface ModalPayloadMap {
   settings: undefined;
@@ -27,8 +29,21 @@ export interface ModalPayloadMap {
   'duplicate-stack': { groupKey: string };
   'delete-game': { game: GameEntry };
   'addons-manager':
-    | { gameKey?: string; initialTab?: 'marketplace' | 'game' | 'installed' }
+    | {
+        gameKey?: string;
+        initialTab?: 'marketplace' | 'game' | 'installed';
+        focusAddonId?: string;
+        initialDetailSubTab?: 'details' | 'settings' | 'changelog';
+      }
     | undefined;
+  'addon-task-input': {
+    readonly gameKey: string;
+    readonly gameName: string;
+    readonly addonId: string;
+    readonly addonName: string;
+    readonly action: AddonActionSpec;
+    readonly credentialsSchema?: readonly AddonCredentialField[];
+  };
 }
 
 export type ActiveModalEntry =
@@ -38,7 +53,8 @@ export type ActiveModalEntry =
   | { readonly type: 'updates-review'; readonly payload?: undefined }
   | { readonly type: 'duplicate-stack'; readonly payload: { groupKey: string } }
   | { readonly type: 'delete-game'; readonly payload: { game: GameEntry } }
-  | { readonly type: 'addons-manager'; readonly payload?: ModalPayloadMap['addons-manager'] };
+  | { readonly type: 'addons-manager'; readonly payload?: ModalPayloadMap['addons-manager'] }
+  | { readonly type: 'addon-task-input'; readonly payload: ModalPayloadMap['addon-task-input'] };
 
 export type ActiveModalState =
   | { readonly type: null; readonly payload?: undefined }

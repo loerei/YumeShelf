@@ -33,6 +33,13 @@ export type AddSaveFieldFn = (
   readOnly?: boolean
 ) => void;
 
+export type SynthesizeMetadataCatalogFn = (
+  tabId: string,
+  metadataCollection: unknown,
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean'
+) => void;
+
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   if (!val || typeof val !== 'object') return false;
   if (
@@ -280,6 +287,7 @@ export function extractSaveSchema(
   }
 
   const fields: SaveFieldDto[] = [];
+  const seenFieldIds = new Set<string>();
   const tabCounts = new Map<string, number>();
   const userMappings = rawData._userMappings;
 
@@ -296,6 +304,11 @@ export function extractSaveSchema(
       throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
     }
     if (isDangerousKey(key) || isDangerousKey(tabId)) {
+      return;
+    }
+
+    const fieldId = `${tabId}:${key}`;
+    if (seenFieldIds.has(fieldId)) {
       return;
     }
 
@@ -317,7 +330,7 @@ export function extractSaveSchema(
     }
 
     const field: SaveFieldDto = {
-      id: `${tabId}:${key}`,
+      id: fieldId,
       tabId,
       key,
       label,
@@ -328,11 +341,62 @@ export function extractSaveSchema(
       field.readOnly = readOnly;
     }
 
+    seenFieldIds.add(fieldId);
     fields.push(field);
     tabCounts.set(tabId, (tabCounts.get(tabId) ?? 0) + 1);
 
     if (tracker && fields.length % 250 === 0) {
       tracker.update(fields.length);
+    }
+  }
+
+  function extractNormalizedMetadataName(entry: unknown): string {
+    let rawName: unknown = entry;
+    if (rawName && typeof rawName === 'object' && 'name' in (rawName as Record<string, unknown>)) {
+      rawName = (rawName as { name?: unknown }).name;
+    }
+    if (
+      rawName === null ||
+      rawName === undefined ||
+      typeof rawName === 'object' ||
+      typeof rawName === 'function' ||
+      typeof rawName === 'symbol'
+    ) {
+      return '';
+    }
+    return String(rawName).replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
+  }
+
+  function synthesizeMetadataCatalogEntries(
+    tabId: string,
+    metadataCollection: unknown,
+    defaultScalar: number | string | boolean,
+    defaultType: 'number' | 'string' | 'boolean'
+  ): void {
+    if (!metadataCollection || typeof metadataCollection !== 'object') return;
+    if (Array.isArray(metadataCollection)) {
+      for (let i = 1; i < metadataCollection.length; i++) {
+        const key = String(i);
+        if (seenFieldIds.has(`${tabId}:${key}`)) continue;
+        const name = extractNormalizedMetadataName(metadataCollection[i]);
+        if (!name) continue;
+        addField(tabId, key, defaultScalar, defaultScalar, defaultType, name);
+      }
+      return;
+    }
+    if (isPlainRecord(metadataCollection)) {
+      const candidates: Array<{ key: string; numericId: number; name: string }> = [];
+      for (const key of Object.keys(metadataCollection)) {
+        if (!/^[1-9]\d*$/.test(key) || isDangerousKey(key)) continue;
+        if (seenFieldIds.has(`${tabId}:${key}`)) continue;
+        const name = extractNormalizedMetadataName(metadataCollection[key]);
+        if (!name) continue;
+        candidates.push({ key, numericId: Number.parseInt(key, 10), name });
+      }
+      candidates.sort((a, b) => a.numericId - b.numericId);
+      for (const entry of candidates) {
+        addField(tabId, entry.key, defaultScalar, defaultScalar, defaultType, entry.name);
+      }
     }
   }
 
@@ -365,7 +429,13 @@ export function extractSaveSchema(
       const switchesContainer = unwrapRpgMakerContainer(root.switches ?? root._switches);
 
       extractCollection('variables', varsContainer, 0, 'number', true);
+      if (Array.isArray(varsContainer) || isPlainRecord(varsContainer)) {
+        synthesizeMetadataCatalogEntries('variables', options?.metadata?.variables, 0, 'number');
+      }
       extractCollection('switches', switchesContainer, false, 'boolean', true);
+      if (Array.isArray(switchesContainer) || isPlainRecord(switchesContainer)) {
+        synthesizeMetadataCatalogEntries('switches', options?.metadata?.switches, false, 'boolean');
+      }
 
       const party = isPlainRecord(root.party)
         ? root.party
@@ -393,6 +463,7 @@ export function extractSaveSchema(
           const rawInv = unwrapRpgMakerContainer(party[`_${invTab}`] ?? party[invTab]);
           if (isPlainRecord(rawInv)) {
             extractCollection(invTab, rawInv, 0, 'number', false);
+            synthesizeMetadataCatalogEntries(invTab, options?.metadata?.[invTab], 0, 'number');
           }
         }
       }
@@ -529,7 +600,13 @@ export function extractSaveSchema(
     }
 
     case 'rpg-maker-rgss': {
-      extractRpgMakerRgssSchema(rawData, addField, options?.shouldCancel);
+      extractRpgMakerRgssSchema(
+        rawData,
+        addField,
+        options?.shouldCancel,
+        options?.metadata,
+        synthesizeMetadataCatalogEntries
+      );
       break;
     }
 

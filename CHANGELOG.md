@@ -6,6 +6,20 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.11.0] - 2026-12-13 — released
+
+### What Changed
+- Show unowned items, equipment, variables, and switches in standard RPG Maker saves.
+- Fixed loading RPG Maker MZ plugin saves with a `.rpgsave` extension.
+
+### For the Nerds
+- [save-codecs] Synthesized named unowned/unset catalog entries (`items`, `weapons`, `armors`, `variables`, `switches`) from RPG Maker MV/MZ `data/*.json` and RGSS (XP/VX/VX Ace) `Data/*.rxdata|rvdata|rvdata2` metadata when backing save containers exist, keeping config, global, and generic saves unpolluted.
+- [save-codecs] Updated `applyRpgMakerDelta` and `applyRpgMakerRgssDelta` to truncate inventory counts to integers, delete keys when set to `<= 0` (including `RubyHash` entries in RGSS), and initialize missing inventory containers on positive writes.
+- [save-codecs] Added `RpgMakerMzSaveCodec.sniff` (RFC 1950 zlib header check for raw binary and UTF-8 pako-string payloads) to route MZ-encoded `.rpgsave` files to `rpg-maker-mz`, and forwarded `rawData`, `jsonData`, and `options` through `RpgMakerMzFormat.match` and `RpgMakerMvFormat.match`.
+- [release] Added `.changes/` changelog fragment workflow (`scripts/changes.js`), deterministic SemVer planning (`npm run changes:plan`), and a PR changelog gate.
+
+---
+
 ## [2.10.0] - 2026-12-08 — released
 
 ### What Changed

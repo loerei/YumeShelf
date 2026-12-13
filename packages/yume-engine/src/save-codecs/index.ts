@@ -212,7 +212,12 @@ export function detectSaveStrategy(
     const clean = fileName.trim().replace(/\\/g, '/');
     baseName = clean.substring(clean.lastIndexOf('/') + 1).toLowerCase();
 
-    if (baseName.endsWith('.rpgsave')) return 'rpg-maker-mv';
+    if (baseName.endsWith('.rpgsave')) {
+      if (rawBuffer && RpgMakerMzSaveCodec.sniff(rawBuffer)) {
+        return 'rpg-maker-mz';
+      }
+      return 'rpg-maker-mv';
+    }
     if (baseName.endsWith('.rmmzsave')) return 'rpg-maker-mz';
     if (baseName.endsWith('.sav')) return 'wolf-sav';
     if (baseName.endsWith('.save')) return 'renpy-pickle';
@@ -670,9 +675,20 @@ function applyRpgMakerDelta(
 
   if (tabId === 'items' || tabId === 'weapons' || tabId === 'armors') {
     if (party) {
-      const inv = unwrapRpgMakerContainerForUpdate(party[`_${tabId}`] ?? party[tabId]);
-      if (isPlainObject(inv)) {
-        inv[key] = normalizeScalarValue(rawVal, 'number');
+      const propKey = `_${tabId}`;
+      const existingContainer = party[propKey] ?? party[tabId];
+      const inv = unwrapRpgMakerContainerForUpdate(existingContainer);
+      const rawNum = normalizeScalarValue(rawVal, 'number') as number;
+      const qty = Math.trunc(rawNum);
+      if (qty <= 0) {
+        if (isPlainObject(inv)) {
+          delete inv[key];
+        }
+      } else if (isPlainObject(inv)) {
+        inv[key] = qty;
+      } else {
+        const fresh: Record<string, unknown> = { [key]: qty };
+        party[propKey] = fresh;
       }
     }
     return;

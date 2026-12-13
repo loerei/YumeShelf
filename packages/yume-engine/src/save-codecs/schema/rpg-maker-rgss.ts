@@ -1,4 +1,4 @@
-import type { EngineLogger } from '../../types.js';
+import type { EngineLogger, SaveMetadataDto } from '../../types.js';
 import { SaveCodecError } from '../errors.js';
 import { RGSS_WIRE_META, type RpgMakerRgssWireMeta, unwrapRubyScalar } from '../rpg-maker-rgss.js';
 import {
@@ -12,7 +12,7 @@ import {
 } from '../ruby-marshal.js';
 import { safeLog } from '../safe-log.js';
 import { inferScalarTargetType, isDangerousKey, isPlainObject, normalizeScalarValue } from '../sanitize.js';
-import type { AddSaveFieldFn } from './index.js';
+import type { AddSaveFieldFn, SynthesizeMetadataCatalogFn } from './index.js';
 
 const MAX_RGSS_SCHEMA_DEPTH = 64;
 const MAX_RGSS_SCHEMA_VISITS = 50_000;
@@ -193,7 +193,9 @@ function visitFallbackNode(
 export function extractRpgMakerRgssSchema(
   rawData: Record<string, unknown>,
   addField: AddSaveFieldFn,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  metadata?: SaveMetadataDto,
+  synthesizeCatalog?: SynthesizeMetadataCatalogFn
 ): void {
   if (!rawData || typeof rawData !== 'object') {
     return;
@@ -217,6 +219,7 @@ export function extractRpgMakerRgssSchema(
         if (val === undefined) continue;
         addField('variables', String(i), val, 0, 'number');
       }
+      synthesizeCatalog?.('variables', metadata?.variables, 0, 'number');
     }
 
     if (Array.isArray(rawData.switches)) {
@@ -224,6 +227,7 @@ export function extractRpgMakerRgssSchema(
         const val = unwrapForSchema(rawData.switches[i]);
         addField('switches', String(i), Boolean(val), false, 'boolean');
       }
+      synthesizeCatalog?.('switches', metadata?.switches, false, 'boolean');
     }
 
     if (isPlainObject(rawData.party)) {
@@ -248,11 +252,13 @@ export function extractRpgMakerRgssSchema(
             if (!keyStr || isDangerousKey(keyStr)) continue;
             addField(invTab, keyStr, unwrapForSchema(rawV), 0, 'number');
           }
+          synthesizeCatalog?.(invTab, metadata?.[invTab], 0, 'number');
         } else if (isPlainObject(container)) {
           for (const k of Object.keys(container)) {
             if (isDangerousKey(k)) continue;
             addField(invTab, k, unwrapForSchema(container[k]), 0, 'number');
           }
+          synthesizeCatalog?.(invTab, metadata?.[invTab], 0, 'number');
         }
       }
     }
@@ -421,6 +427,29 @@ export function applyRpgMakerRgssDelta(
         return;
       }
     }
+    const rawNum = normalizeScalarValue(rawVal, 'number') as number;
+    const qty = Number.isFinite(rawNum) ? Math.trunc(rawNum) : 0;
+
+    if (qty <= 0) {
+      if (isPlainObject(decoded.party)) {
+        const party = decoded.party as Record<string, unknown>;
+        if (isPlainObject(party[tabId])) {
+          delete (party[tabId] as Record<string, unknown>)[key];
+        }
+      }
+      const hash = meta?.partyTarget?.[`@${tabId}`];
+      if (hash instanceof RubyHash && /^\d+$/.test(key)) {
+        const idNum = Number.parseInt(key, 10);
+        for (const k of hash.keys()) {
+          if (unwrapRubyScalar(k) === idNum) {
+            hash.delete(k);
+            break;
+          }
+        }
+      }
+      return;
+    }
+
     if (!isPlainObject(decoded.party)) {
       decoded.party = {};
     }
@@ -428,10 +457,8 @@ export function applyRpgMakerRgssDelta(
     if (!isPlainObject(party[tabId])) {
       party[tabId] = {};
     }
-    const numVal = normalizeScalarValue(rawVal, 'number') as number;
-    (party[tabId] as Record<string, unknown>)[key] = numVal;
+    (party[tabId] as Record<string, unknown>)[key] = qty;
 
-    const meta = (decoded as Record<symbol, unknown>)[RGSS_WIRE_META] as RpgMakerRgssWireMeta | undefined;
     const hash = meta?.partyTarget?.[`@${tabId}`];
     if (hash instanceof RubyHash && /^\d+$/.test(key)) {
       const idNum = Number.parseInt(key, 10);
@@ -443,9 +470,9 @@ export function applyRpgMakerRgssDelta(
         }
       }
       if (matchedKey !== undefined) {
-        hash.set(matchedKey, new RubyInteger(numVal));
+        hash.set(matchedKey, new RubyInteger(qty));
       } else {
-        hash.set(new RubyInteger(idNum), new RubyInteger(numVal));
+        hash.set(new RubyInteger(idNum), new RubyInteger(qty));
       }
     }
     return;

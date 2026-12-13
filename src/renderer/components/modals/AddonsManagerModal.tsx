@@ -18,6 +18,7 @@ import {
   useAddonsManager,
   type UseAddonsManagerResult,
 } from '../../hooks/useAddonsManager';
+import { AddonDetailView } from './AddonDetailView';
 import { AddonRequestView } from './AddonRequestView';
 import { AddonsGameTab } from './AddonsGameTab';
 import { Modal } from './Modal';
@@ -937,9 +938,9 @@ export function AddonsManagerModal({
           )}
 
           {activeTab === 'detail' && selectedAddonId && (
-            <div className="addons-list" data-testid="addons-detail-tab-view">
-              {renderAddonDetail ? (
-                renderAddonDetail({
+            renderAddonDetail ? (
+              <div className="addons-list" data-testid="addons-detail-tab-view">
+                {renderAddonDetail({
                   addonId: selectedAddonId,
                   gameKey,
                   manager,
@@ -947,32 +948,31 @@ export function AddonsManagerModal({
                     setSelectedAddonId(null);
                     setActiveTab(gameKey ? 'game' : 'installed');
                   },
-                })
-              ) : (
-                <div className="addons-row">
-                  <div className="addons-row-meta">
-                    <div className="addons-row-header">
-                      <span className="addons-row-title">{selectedAddonName}</span>
-                    </div>
-                    <p className="addons-row-desc">{strings.addons_detail_placeholder}</p>
-                  </div>
-                  <div className="addons-row-actions">
-                    {installedById.has(selectedAddonId) && (
-                      <button
-                        type="button"
-                        className="addons-btn is-danger"
-                        aria-disabled={Boolean(manager.pendingById[selectedAddonId])}
-                        onClick={() => void handleUninstallWithFocus(selectedAddonId)}
-                      >
-                        {manager.pendingById[selectedAddonId] === 'uninstall'
-                          ? strings.addons_uninstalling
-                          : strings.addons_uninstall}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+                })}
+              </div>
+            ) : (
+              <AddonDetailView
+                addonId={selectedAddonId}
+                gameKey={gameKey}
+                isGameRunning={Boolean(resolvedGame?.isRunning)}
+                catalogManifest={catalogById.get(selectedAddonId)}
+                installedRecord={installedById.get(selectedAddonId)}
+                gameAddonConfig={resolvedGame?.addons?.find((a) => a.addonId === selectedAddonId)}
+                appVersion={manager.appVersion}
+                pendingAction={manager.pendingById[selectedAddonId]}
+                installProgress={manager.installProgressById[selectedAddonId]}
+                electronAPI={api}
+                strings={strings}
+                onInstall={handleInstallOrUpdate}
+                onUninstall={(id) => handleUninstallWithFocus(id)}
+                onTogglePin={handleTogglePin}
+                onToggleAutoUpdate={handleToggleAutoUpdate}
+                onSaveSettings={async (gk, id, nextSettings) => {
+                  const res = await manager.saveGameAddonSettings(gk, id, nextSettings);
+                  return res !== null;
+                }}
+              />
+            )
           )}
 
           {(activeTab === 'request' || activeTab === 'sent-requests') && (

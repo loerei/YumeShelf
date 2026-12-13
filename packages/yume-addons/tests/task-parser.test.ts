@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   LineBufferedProgressParser,
   MAX_TASK_STEP_CHARS,
+  createSecretRedactor,
   interpolateTaskArgs,
   isAddonError,
+  redactSecretValues,
   validateTaskActionInputs,
   type AddonActionInputField,
 } from '../dist/index.js';
@@ -249,5 +251,28 @@ describe('LineBufferedProgressParser', () => {
     assert.deepEqual(u1, []);
     const u2 = parser.push('\nProgress 75%\n');
     assert.deepEqual(u2, [{ percent: 75, step: null }]);
+  });
+});
+
+describe('createSecretRedactor and redactSecretValues', () => {
+  it('redacts raw and URL-encoded secrets longest-first while ignoring values shorter than 4 chars', () => {
+    const redactor = createSecretRedactor([
+      'abc', // < 4 chars, ignored
+      'sk-secret',
+      'sk-secret+plus/slash=1',
+    ]);
+
+    const input =
+      'abc token=sk-secret+plus/slash=1 url=https://api.example/?k=sk-secret%2Bplus%2Fslash%3D1 other=sk-secret';
+    const output = redactor(input);
+
+    assert.equal(
+      output,
+      'abc token=[REDACTED] url=https://api.example/?k=[REDACTED] other=[REDACTED]'
+    );
+    assert.equal(
+      redactSecretValues('Bearer top-secret-key!', ['top-secret-key!']),
+      'Bearer [REDACTED]'
+    );
   });
 });

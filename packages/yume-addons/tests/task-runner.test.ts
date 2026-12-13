@@ -543,4 +543,74 @@ describe('TaskRunnerService', () => {
     assert.equal(runner.listTasks().active, null);
     assert.equal(runner.listTasks().recent.length, 3);
   });
+
+  it('applies redactOutput and URL-encoded secret redaction across progress, errors, and logger calls', async () => {
+    const fs = await makeSeededFs();
+    const logWarnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+    let child!: MockChild;
+    const secret = 'sk-live+key/999';
+    const encodedSecret = encodeURIComponent(secret);
+
+    const runner = new TaskRunnerService({
+      fs,
+      logger: {
+        warn: (msg, meta) => logWarnings.push({ msg, meta }),
+      },
+      redactOutput: (line) => line.replace(/C:\\Users\\alice/gi, '<USER_DIR>'),
+      spawnFn: () => {
+        child = createMockChild(9191);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const events: AddonTaskEvent[] = [];
+    runner.onTaskEvent((ev) => events.push(ev));
+    runner.onTaskEvent((ev) => {
+      if (ev.task.status === 'failed' || (ev.task.status === 'running' && ev.task.step !== null)) {
+        throw new Error(`listener leaked ${secret} at C:\\Users\\alice\\app`);
+      }
+    });
+
+    runner.enqueue(
+      makeRequest({
+        resolveEnv: async () => ({
+          env: { API_KEY: secret },
+          secretValues: [secret],
+        }),
+      })
+    );
+    await flushMicrotasks();
+
+    child.stdout.write(
+      JSON.stringify({ percent: 40, step: `Calling https://api.test/?k=${encodedSecret} from C:\\Users\\alice` }) + '\n'
+    );
+    child.stderr.write(`Fatal at C:\\Users\\alice with ${encodedSecret} and ${secret}\n`);
+    child.exitCode = 1;
+    child.emit('close', 1, null);
+    await flushMicrotasks();
+
+    const stepEvent = events.find((e) => e.task.status === 'running' && e.task.step !== null);
+    assert.ok(stepEvent && stepEvent.task.status === 'running');
+    assert.ok(!stepEvent.task.step?.includes(secret));
+    assert.ok(!stepEvent.task.step?.includes(encodedSecret));
+    assert.ok(!stepEvent.task.step?.includes('alice'));
+    assert.ok(stepEvent.task.step?.includes('<USER_DIR>'));
+
+    const failed = events[events.length - 1].task;
+    assert.equal(failed.status, 'failed');
+    if (failed.status === 'failed') {
+      assert.ok(!failed.errorMessage.includes(secret));
+      assert.ok(!failed.errorMessage.includes(encodedSecret));
+      assert.ok(!failed.errorMessage.includes('alice'));
+      assert.ok(failed.errorMessage.includes('<USER_DIR>'));
+    }
+
+    // Logger warnings also scrubbed
+    assert.ok(logWarnings.length > 0);
+    for (const entry of logWarnings) {
+      const serialized = JSON.stringify(entry);
+      assert.ok(!serialized.includes(secret));
+      assert.ok(!serialized.includes('alice'));
+    }
+  });
 });

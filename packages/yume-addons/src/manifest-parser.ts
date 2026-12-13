@@ -10,6 +10,7 @@ import type {
   AddonActionSpec,
   AddonCategory,
   AddonConfigField,
+  AddonCredentialField,
   AddonManifest,
   AddonManifestBase,
   AddonStrategy,
@@ -22,6 +23,9 @@ import type {
 
 const ADDON_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const ACTION_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const CREDENTIAL_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const CREDENTIAL_ENV_VAR_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+const MAX_CREDENTIAL_FIELDS = 16;
 const SHA256_PATTERN = /^[a-fA-F0-9]{64}$/;
 const BLOCKED_TASK_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
 const MAX_ARGS_TEMPLATE_LENGTH = 64;
@@ -33,6 +37,47 @@ const SEMVER_PRERELEASE_ID = /^[0-9A-Za-z-]+$/;
 const SEMVER_BUILD_ID = /^[0-9A-Za-z-]+$/;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const BLOCKED_CREDENTIAL_ENV_EXACT = new Set([
+  'PATH',
+  'PATHEXT',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'ELECTRON_RUN_AS_NODE',
+  'COMSPEC',
+  'SYSTEMROOT',
+  'WINDIR',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'BASH_ENV',
+  'ENV',
+  'IFS',
+  'OPENSSL_CONF',
+]);
+
+export function isBlockedCredentialEnvVar(name: string): boolean {
+  const normalized = name.trim().toUpperCase();
+  if (normalized.length === 0) {
+    return true;
+  }
+  if (normalized.startsWith('DYLD_') || normalized.startsWith('LD_')) {
+    return true;
+  }
+  return BLOCKED_CREDENTIAL_ENV_EXACT.has(normalized);
+}
+
+export function resolveCredentialEnvVarName(
+  field: Pick<AddonCredentialField, 'key' | 'envVar'>
+): string {
+  if (field.envVar !== undefined) {
+    return field.envVar;
+  }
+  return `YUMESHELF_CREDENTIAL_${field.key.replace(/-/g, '_').toUpperCase()}`;
+}
 
 const VALID_STRATEGIES = new Set<AddonStrategy>(['launch-args', 'shim', 'companion', 'composite', 'task']);
 const VALID_PROGRESS_FORMATS = new Set<AddonActionProgressFormat>(['json-stream', 'percent', 'regex']);
@@ -685,6 +730,88 @@ function parseTaskActions(value: unknown): readonly AddonActionSpec[] {
   });
 }
 
+function parseCredentialsSchema(value: unknown): readonly AddonCredentialField[] {
+  if (!Array.isArray(value)) {
+    throw new AddonError('MANIFEST_INVALID', 'Field "credentialsSchema" must be an array');
+  }
+  if (value.length > MAX_CREDENTIAL_FIELDS) {
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      `Field "credentialsSchema" exceeds maximum of ${MAX_CREDENTIAL_FIELDS} fields`
+    );
+  }
+
+  const seenKeys = new Set<string>();
+  const seenEnvVars = new Set<string>();
+
+  return value.map((item, idx) => {
+    const field = `credentialsSchema[${idx}]`;
+    const obj = assertPlainObject(item, field);
+
+    const key = assertNonEmptyString(obj.key, `${field}.key`);
+    if (FORBIDDEN_KEYS.has(key) || !CREDENTIAL_KEY_PATTERN.test(key)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Invalid credential key "${key}" at ${field}.key (must match /^[a-zA-Z0-9_-]{1,64}$/)`
+      );
+    }
+    if (seenKeys.has(key)) {
+      throw new AddonError('MANIFEST_INVALID', `Duplicate credential key "${key}" at ${field}.key`);
+    }
+    seenKeys.add(key);
+
+    const label = assertNonEmptyString(obj.label, `${field}.label`);
+    const description =
+      obj.description !== undefined
+        ? assertNonEmptyString(obj.description, `${field}.description`)
+        : undefined;
+
+    let envVar: string | undefined;
+    if (obj.envVar !== undefined) {
+      envVar = assertNonEmptyString(obj.envVar, `${field}.envVar`);
+      if (!CREDENTIAL_ENV_VAR_PATTERN.test(envVar)) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Invalid credential envVar "${envVar}" at ${field}.envVar (must match /^[A-Z][A-Z0-9_]{1,63}$/)`
+        );
+      }
+      if (isBlockedCredentialEnvVar(envVar)) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Blocked credential envVar "${envVar}" at ${field}.envVar`
+        );
+      }
+    }
+
+    const effectiveEnvVar = resolveCredentialEnvVarName({ key, envVar }).toUpperCase();
+    if (isBlockedCredentialEnvVar(effectiveEnvVar)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Blocked effective credential envVar "${effectiveEnvVar}" at ${field}`
+      );
+    }
+    if (seenEnvVars.has(effectiveEnvVar)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Duplicate effective credential envVar "${effectiveEnvVar}" at ${field}`
+      );
+    }
+    seenEnvVars.add(effectiveEnvVar);
+
+    if (obj.required !== undefined && typeof obj.required !== 'boolean') {
+      throw new AddonError('MANIFEST_INVALID', `Field "${field}.required" must be a boolean`);
+    }
+
+    return {
+      key,
+      label,
+      ...(description !== undefined ? { description } : {}),
+      ...(envVar !== undefined ? { envVar } : {}),
+      ...(obj.required !== undefined ? { required: obj.required } : {}),
+    };
+  });
+}
+
 export function parseAddonManifest(raw: unknown): AddonManifest {
   const obj = assertPlainObject(raw, 'manifest');
   assertNoPrototypePollution(obj);
@@ -734,6 +861,8 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
   const strategy = obj.strategy as AddonStrategy;
 
   const configSchema = obj.configSchema !== undefined ? parseConfigSchema(obj.configSchema) : undefined;
+  const credentialsSchema =
+    obj.credentialsSchema !== undefined ? parseCredentialsSchema(obj.credentialsSchema) : undefined;
 
   const base: AddonManifestBase = {
     manifestVersion: 1,
@@ -748,6 +877,7 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
     ...(readmeUrl !== undefined ? { readmeUrl } : {}),
     ...(changelogUrl !== undefined ? { changelogUrl } : {}),
     ...(configSchema !== undefined ? { configSchema } : {}),
+    ...(credentialsSchema !== undefined ? { credentialsSchema } : {}),
   };
 
   const hasTopLevelAsset = obj.downloadUrl !== undefined || obj.sha256 !== undefined;

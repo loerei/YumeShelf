@@ -6,6 +6,7 @@ import {
   ShimFileCollisionError,
   compareSemver,
   isAddonError,
+  isBlockedCredentialEnvVar,
   isValidSemver,
   parseAddonManifest,
   type AddonManifest,
@@ -455,5 +456,108 @@ describe('parseAddonManifest', () => {
 
     const err = new AddonError('TASK_GAME_ACTIVE_CONFLICT', 'Game is running');
     assert.equal(err.code, 'TASK_GAME_ACTIVE_CONFLICT');
+  });
+
+  it('validates credentialsSchema and rejects blocked env vars, mixed-case Path, > 16 fields, and duplicate effective env vars', () => {
+    // Direct helper assertions
+    for (const blocked of [
+      'DYLD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'LD_AUDIT',
+      'LD_PRELOAD',
+      'PATHEXT',
+      'NODE_EXTRA_CA_CERTS',
+      'Path',
+      'ComSpec',
+      'ELECTRON_RUN_AS_NODE',
+      'OPENSSL_CONF',
+    ]) {
+      assert.equal(
+        isBlockedCredentialEnvVar(blocked),
+        true,
+        `Expected "${blocked}" to be blocked`
+      );
+    }
+    assert.equal(isBlockedCredentialEnvVar('OPENAI_API_KEY'), false);
+    assert.equal(isBlockedCredentialEnvVar('YUMESHELF_CREDENTIAL_API_KEY'), false);
+
+    // Valid credentialsSchema on companion manifest
+    const valid = parseAddonManifest(
+      makeBaseManifest({
+        strategy: 'companion',
+        shimFiles: undefined,
+        entryPoint: 'bin/companion.exe',
+        credentialsSchema: [
+          {
+            key: 'api_key',
+            label: 'API Key',
+            description: 'Provider API key',
+            envVar: 'OPENAI_API_KEY',
+            required: true,
+          },
+          {
+            key: 'org-id',
+            label: 'Organization ID',
+          },
+        ],
+      })
+    );
+    assert.equal(valid.credentialsSchema?.length, 2);
+
+    // Blocked env vars in manifest
+    for (const badEnv of ['DYLD_LIBRARY_PATH', 'LD_AUDIT', 'PATHEXT', 'NODE_EXTRA_CA_CERTS', 'PATH']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              credentialsSchema: [{ key: 'k1', label: 'K1', envVar: badEnv }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected manifest envVar "${badEnv}" to be rejected`
+      );
+    }
+
+    // Duplicate effective env var: api_key and api-key both map to YUMESHELF_CREDENTIAL_API_KEY
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: [
+              { key: 'api_key', label: 'Key 1' },
+              { key: 'api-key', label: 'Key 2' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Explicit envVar colliding with default effective envVar
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: [
+              { key: 'token', label: 'Token' },
+              { key: 'other', label: 'Other', envVar: 'YUMESHELF_CREDENTIAL_TOKEN' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // More than 16 credential fields
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: Array.from({ length: 17 }, (_, i) => ({
+              key: `k_${i}`,
+              label: `Key ${i}`,
+            })),
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
   });
 });

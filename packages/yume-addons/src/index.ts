@@ -20,9 +20,11 @@ export {
 
 export {
   compareSemver,
+  isBlockedCredentialEnvVar,
   isValidSemver,
   parseAddonManifest,
   parseSemver,
+  resolveCredentialEnvVarName,
   type ParsedSemver,
 } from './manifest-parser.js';
 
@@ -94,7 +96,9 @@ export {
   DEFAULT_MAX_LINE_BUFFER_BYTES,
   LineBufferedProgressParser,
   MAX_TASK_STEP_CHARS,
+  createSecretRedactor,
   interpolateTaskArgs,
+  redactSecretValues,
   truncateTaskStep,
   validateTaskActionInputs,
   type LineBufferedProgressParserOptions,
@@ -129,6 +133,7 @@ export {
   type AddonActionSpec,
   type AddonCategory,
   type AddonConfigField,
+  type AddonCredentialField,
   type AddonLogger,
   type AddonManifest,
   type AddonManifestBase,

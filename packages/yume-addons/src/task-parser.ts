@@ -48,6 +48,50 @@ export function truncateTaskStep(step: string, maxChars = MAX_TASK_STEP_CHARS): 
   return step.length > maxChars ? step.slice(0, maxChars) : step;
 }
 
+const MIN_REDACT_SECRET_LENGTH = 4;
+
+export function createSecretRedactor(
+  secretValues: readonly string[]
+): (text: string) => string {
+  const needleSet = new Set<string>();
+  for (const raw of secretValues) {
+    if (typeof raw !== 'string' || raw.length < MIN_REDACT_SECRET_LENGTH) {
+      continue;
+    }
+    needleSet.add(raw);
+    try {
+      const encoded = encodeURIComponent(raw);
+      if (encoded.length >= MIN_REDACT_SECRET_LENGTH) {
+        needleSet.add(encoded);
+      }
+    } catch {
+      // Ignore malformed surrogate sequences during URL encoding
+    }
+  }
+
+  if (needleSet.size === 0) {
+    return (text: string) => text;
+  }
+
+  const needles = [...needleSet].sort((a, b) => b.length - a.length);
+  return (text: string): string => {
+    if (text.length === 0) {
+      return text;
+    }
+    let out = text;
+    for (const needle of needles) {
+      if (out.includes(needle)) {
+        out = out.split(needle).join('[REDACTED]');
+      }
+    }
+    return out;
+  };
+}
+
+export function redactSecretValues(text: string, secretValues: readonly string[]): string {
+  return createSecretRedactor(secretValues)(text);
+}
+
 export function validateTaskActionInputs(
   inputSchema: readonly AddonActionInputField[] | undefined,
   rawInputs: Readonly<Record<string, unknown>> | undefined

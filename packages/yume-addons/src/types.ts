@@ -166,6 +166,14 @@ export interface AddonConfigField {
   readonly options?: readonly string[];
 }
 
+export interface AddonCredentialField {
+  readonly key: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly envVar?: string;
+  readonly required?: boolean;
+}
+
 export interface AddonManifestBase {
   readonly manifestVersion: 1;
   readonly id: string;
@@ -179,6 +187,7 @@ export interface AddonManifestBase {
   readonly readmeUrl?: string;
   readonly changelogUrl?: string;
   readonly configSchema?: readonly AddonConfigField[];
+  readonly credentialsSchema?: readonly AddonCredentialField[];
 }
 
 export type TaskAddonManifest = AddonManifestBase & {

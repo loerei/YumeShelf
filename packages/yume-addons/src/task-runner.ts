@@ -11,6 +11,7 @@ import { isStrictlyContained } from './lifecycle-engine.js';
 import {
   LineBufferedProgressParser,
   MAX_TASK_STEP_CHARS,
+  createSecretRedactor,
   truncateTaskStep,
 } from './task-parser.js';
 import {
@@ -83,6 +84,7 @@ export interface TaskRunnerServiceOptions {
   readonly maxRecentHistory?: number;
   readonly nowFn?: () => number;
   readonly logger?: AddonLogger;
+  readonly redactOutput?: (line: string) => string;
 }
 
 export interface DefaultKillTreeOptions {
@@ -113,7 +115,7 @@ interface ActiveEntry {
   throttleTimer?: ReturnType<typeof setTimeout>;
   lastProgressEmitAt: number;
   pendingProgressEmit: boolean;
-  secretValues: readonly string[];
+  redactSecrets: (text: string) => string;
 }
 
 function toPosix(p: string): string {
@@ -140,20 +142,6 @@ function defaultSpawnFn(
     env: options.env,
     detached: options.detached,
   });
-}
-
-function redactSecretValues(text: string, secretValues: readonly string[]): string {
-  if (secretValues.length === 0 || text.length === 0) {
-    return text;
-  }
-  const uniqueNonEmpty = [...new Set(secretValues.filter((s) => s.length > 0))].sort(
-    (a, b) => b.length - a.length
-  );
-  let out = text;
-  for (const secret of uniqueNonEmpty) {
-    out = out.split(secret).join('[REDACTED]');
-  }
-  return out;
 }
 
 function truncateErrorTail(text: string, maxChars = MAX_TASK_ERROR_CHARS): string {
@@ -295,6 +283,7 @@ export class TaskRunnerService implements AsyncDisposable {
   private readonly maxRecentHistory: number;
   private readonly nowFn: () => number;
   private readonly logger: AddonLogger;
+  private readonly redactOutput: ((line: string) => string) | undefined;
 
   private seq = 0;
   private active: ActiveEntry | null = null;
@@ -336,6 +325,19 @@ export class TaskRunnerService implements AsyncDisposable {
     this.maxRecentHistory = maxRecent;
     this.nowFn = options?.nowFn ?? (() => Date.now());
     this.logger = options?.logger ?? NOOP_LOGGER;
+    this.redactOutput = options?.redactOutput;
+  }
+
+  private sanitizeText(text: string, entry?: ActiveEntry): string {
+    let out = entry ? entry.redactSecrets(text) : text;
+    if (this.redactOutput) {
+      try {
+        out = this.redactOutput(out);
+      } catch {
+        // Never allow output redactor failures to break task lifecycle
+      }
+    }
+    return out;
   }
 
   enqueue(request: TaskEnqueueRequest): AddonTaskRecord {
@@ -540,7 +542,7 @@ export class TaskRunnerService implements AsyncDisposable {
         safeLog(this.logger, 'warn', 'Task killTreeFn threw during cancellation', () => ({
           operation: 'task.killTree',
           taskId: entry.record.taskId,
-          error: err instanceof Error ? err.message : String(err),
+          error: this.sanitizeText(err instanceof Error ? err.message : String(err), entry),
         }));
       });
     }
@@ -569,7 +571,7 @@ export class TaskRunnerService implements AsyncDisposable {
       exitAbortController: new AbortController(),
       lastProgressEmitAt: Number.NEGATIVE_INFINITY,
       pendingProgressEmit: false,
-      secretValues: [],
+      redactSecrets: (text: string) => text,
     };
 
     this.active = entry;
@@ -623,7 +625,7 @@ export class TaskRunnerService implements AsyncDisposable {
       } else if (outcome.status === 'cancelled') {
         terminal = { ...base, status: 'cancelled' };
       } else {
-        const redacted = redactSecretValues(outcome.errorMessage, entry.secretValues);
+        const redacted = this.sanitizeText(outcome.errorMessage, entry);
         const capped = truncateErrorTail(redacted, MAX_TASK_ERROR_CHARS);
         terminal = {
           ...base,
@@ -634,7 +636,7 @@ export class TaskRunnerService implements AsyncDisposable {
       }
 
       this.recordRecent(terminal);
-      this.emitEvent({ seq: terminal.seq, task: terminal });
+      this.emitEvent({ seq: terminal.seq, task: terminal }, entry);
 
       if (!this.isDisposed) {
         this.pumpQueue();
@@ -690,7 +692,7 @@ export class TaskRunnerService implements AsyncDisposable {
       }
       try {
         const resolved = await request.resolveEnv();
-        entry.secretValues = resolved.secretValues ?? [];
+        entry.redactSecrets = createSecretRedactor(resolved.secretValues ?? []);
         mergedEnv = {
           ...(request.env ?? process.env),
           ...resolved.env,
@@ -777,7 +779,7 @@ export class TaskRunnerService implements AsyncDisposable {
         }
         if (u.step !== null) {
           const redactedStep = truncateTaskStep(
-            redactSecretValues(u.step, entry.secretValues),
+            this.sanitizeText(u.step, entry),
             MAX_TASK_STEP_CHARS
           );
           if (redactedStep !== nextStep) {
@@ -858,7 +860,7 @@ export class TaskRunnerService implements AsyncDisposable {
       entry.lastProgressEmitAt = now;
       const nextSeq = ++this.seq;
       entry.record = { ...entry.record, seq: nextSeq };
-      this.emitEvent({ seq: nextSeq, task: entry.record });
+      this.emitEvent({ seq: nextSeq, task: entry.record }, entry);
       return;
     }
 
@@ -874,7 +876,7 @@ export class TaskRunnerService implements AsyncDisposable {
         entry.lastProgressEmitAt = this.nowFn();
         const nextSeq = ++this.seq;
         entry.record = { ...entry.record, seq: nextSeq };
-        this.emitEvent({ seq: nextSeq, task: entry.record });
+        this.emitEvent({ seq: nextSeq, task: entry.record }, entry);
       }, remaining);
       entry.throttleTimer.unref?.();
     }
@@ -898,7 +900,8 @@ export class TaskRunnerService implements AsyncDisposable {
     }
   }
 
-  private emitEvent(event: AddonTaskEvent): void {
+  private emitEvent(event: AddonTaskEvent, entry?: ActiveEntry): void {
+    const activeEntry = entry ?? this.active ?? undefined;
     for (const listener of [...this.listeners]) {
       try {
         listener(event);
@@ -906,7 +909,7 @@ export class TaskRunnerService implements AsyncDisposable {
         safeLog(this.logger, 'warn', 'Task event listener threw an error', () => ({
           operation: 'task.emitEvent',
           taskId: event.task.taskId,
-          error: err instanceof Error ? err.message : String(err),
+          error: this.sanitizeText(err instanceof Error ? err.message : String(err), activeEntry),
         }));
       }
     }

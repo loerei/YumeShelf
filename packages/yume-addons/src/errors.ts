@@ -23,7 +23,9 @@ export type AddonErrorCode =
   | 'TASK_ACTION_NOT_FOUND'
   | 'TASK_INVALID_INPUT'
   | 'TASK_QUEUE_FULL'
-  | 'TASK_EXEC_BLOCKED';
+  | 'TASK_EXEC_BLOCKED'
+  | 'CREDENTIAL_MISSING'
+  | 'CREDENTIAL_INVALID_KEY';
 
 function redactString(value: string): string {
   return value.replace(URL_USERINFO_PATTERN, '$1[REDACTED]@');

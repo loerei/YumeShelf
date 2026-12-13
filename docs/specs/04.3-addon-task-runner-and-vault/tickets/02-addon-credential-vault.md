@@ -32,7 +32,7 @@ planned
   }
   ```
 
-- [ ] 2a. **Elevate Shared Secret-Store Types & `resilientRename` to `src/main/core/`**:
+- [x] 2a. **Elevate Shared Secret-Store Types & `resilientRename` to `src/main/core/`**:
   - **Files:** **[NEW]** [secret-store-types.ts](file:///d:/Projects/YumeShelf/src/main/core/secret-store-types.ts), **[NEW]** [resilient-rename.ts](file:///d:/Projects/YumeShelf/src/main/core/resilient-rename.ts), **[MODIFY]** [translation-secret-store.ts](file:///d:/Projects/YumeShelf/src/main/save-editor/translation-secret-store.ts), **[MODIFY]** [fs-utils.ts](file:///d:/Projects/YumeShelf/src/main/save-editor/fs-utils.ts)
   - Elevate the domain-agnostic secret-store contracts (`SafeStorageLike`, `SecretPersistenceMode`, `SecretStoreFsPromises`) and `resilientRename` together with `ensureWritable` from `src/main/save-editor/` to `src/main/core/secret-store-types.ts` and `src/main/core/resilient-rename.ts` (avoiding any `core/` -> `save-editor/` circular dependency), re-exporting them from `src/main/save-editor/translation-secret-store.ts` and `src/main/save-editor/fs-utils.ts` for zero-breakage brownfield compatibility.
 

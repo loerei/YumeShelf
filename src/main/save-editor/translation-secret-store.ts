@@ -2,25 +2,15 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { resilientRename } from './fs-utils';
+import { resilientRename } from '../core/resilient-rename';
+import type {
+  SafeStorageLike,
+  SecretPersistenceMode,
+  SecretStoreFsPromises,
+} from '../core/secret-store-types';
 
+export type { SafeStorageLike, SecretPersistenceMode, SecretStoreFsPromises };
 export type SecretProviderId = 'azure' | 'deepl' | 'openai';
-export type SecretPersistenceMode = 'os-keychain' | 'session-memory';
-
-export interface SafeStorageLike {
-  isEncryptionAvailable(): boolean;
-  encryptString(plainText: string): Buffer;
-  decryptString(encrypted: Buffer): string;
-}
-
-export interface SecretStoreFsPromises {
-  readFile: typeof fs.promises.readFile;
-  open: typeof fs.promises.open;
-  rename: typeof fs.promises.rename;
-  unlink: typeof fs.promises.unlink;
-  mkdir: typeof fs.promises.mkdir;
-  copyFile?: typeof fs.promises.copyFile;
-}
 
 export interface TranslationSecretStoreOptions {
   readonly safeStorage: SafeStorageLike;

@@ -1,10 +1,13 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import { buildDuplicateChipLabel, buildPathSubtitle } from '../game-annotations';
 import { useCardMenu } from '../hooks/useCardMenu';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { GameEntry } from '../types/game';
 import { formatBytes, formatPlaytime, timeSince } from '../utils/formatting';
+import { GameCardAddonsSubmenu } from './GameCardAddonsSubmenu';
 import { GameIcon } from './GameIcon';
 
 export type GameCardMenuAction =
@@ -13,6 +16,8 @@ export type GameCardMenuAction =
   | 'open-saves'
   | 'set-save-folder'
   | 'reset-save-folder'
+  | 'manage-addons'
+  | 'toggle-addon'
   | 'toggle-live-tl'
   | 'tl-sync'
   | 'toggle-bg'
@@ -21,6 +26,8 @@ export type GameCardMenuAction =
 export interface GameCardMenuPayload {
   readonly newName?: string;
   readonly targetLang?: string;
+  readonly addonId?: string;
+  readonly enabled?: boolean;
 }
 
 export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -86,6 +93,10 @@ export const GameCard = React.memo(
 
     const [openSubmenu, setOpenSubmenu] = useState<'saves' | 'addons' | null>(null);
     const [translationSupported, setTranslationSupported] = useState<boolean | null>(null);
+    const [pinnedAddons, setPinnedAddons] = useState<
+      readonly GameAddonCompatibilityIpcEntry[] | null
+    >(null);
+    const [isLoadingPinnedAddons, setIsLoadingPinnedAddons] = useState(false);
     const [isRenaming, setIsRenaming] = useState(false);
     const [draftName, setDraftName] = useState(displayName);
 
@@ -142,6 +153,29 @@ export const GameCard = React.memo(
           })
           .catch(() => {
             if (!cancelled) setTranslationSupported(true);
+          });
+      }
+
+      if (!gameKey || typeof api?.listAddonsForGame !== 'function') {
+        setPinnedAddons([]);
+        setIsLoadingPinnedAddons(false);
+      } else {
+        setPinnedAddons(null);
+        setIsLoadingPinnedAddons(true);
+        void Promise.resolve(api.listAddonsForGame(gameKey))
+          .then((entries) => {
+            if (cancelled) return;
+            setPinnedAddons(Array.isArray(entries) ? entries : []);
+            setIsLoadingPinnedAddons(false);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            console.warn('[GameCard] Failed to load pinned addons:', {
+              gameKey: sanitizeUserPaths(gameKey),
+              error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+            });
+            setIsLoadingPinnedAddons(false);
+            setPinnedAddons([]);
           });
       }
 
@@ -513,6 +547,18 @@ export const GameCard = React.memo(
               </svg>
               <span>{strings.action_addons_group || 'Add-ons'}</span>
               <div className={`dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}`} role="menu" aria-label="Add-ons">
+                <GameCardAddonsSubmenu
+                  isGameRunning={Boolean(game.isRunning)}
+                  gameAddons={game.addons ?? []}
+                  pinnedAddons={pinnedAddons}
+                  isLoadingPinnedAddons={isLoadingPinnedAddons}
+                  strings={strings}
+                  onManageAddons={() => handleMenuSelect('manage-addons')}
+                  onToggleAddon={(addonId, enabled) =>
+                    handleMenuSelect('toggle-addon', { addonId, enabled })
+                  }
+                />
+
                 <button
                   type="button"
                   role="menuitemcheckbox"

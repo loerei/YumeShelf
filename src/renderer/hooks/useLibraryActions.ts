@@ -397,6 +397,35 @@ export function useLibraryActions({
             }
             break;
           }
+          case 'manage-addons': {
+            if (!key) return;
+            openModal('addons-manager', { gameKey: key, initialTab: 'game' });
+            break;
+          }
+          case 'toggle-addon': {
+            const addonId = payload?.addonId;
+            const nextEnabled = payload?.enabled;
+            if (!key || !addonId || typeof nextEnabled !== 'boolean' || !api?.setGameAddonConfig) {
+              return;
+            }
+            try {
+              const currentGame = findGameEntryByKey(store.getSnapshot().allGames, key);
+              const existing = currentGame?.addons?.find((a) => a.addonId === addonId);
+              const updatedAddons = await api.setGameAddonConfig(key, {
+                addonId,
+                enabled: nextEnabled,
+                ...(existing?.settings ? { settings: existing.settings } : {}),
+              });
+              store.updateGame(key, { addons: updatedAddons });
+            } catch (err) {
+              console.error(
+                `[AppShell] Failed to toggle addon "${sanitizeUserPaths(addonId)}" for gameKey "${sanitizeUserPaths(key)}":`,
+                formatErr(err)
+              );
+              showToast('Failed to update add-on state');
+            }
+            break;
+          }
           case 'toggle-live-tl': {
             if (!key || !api?.toggleAutoTranslate) return;
             const nextAutoTranslate = await api.toggleAutoTranslate(key);

@@ -1,8 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AddonManifest, InstalledAddonRecord } from '@yumeshelf/addons';
+import type { ElectronAPI, GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
+import { LibraryStateProvider } from '../context/LibraryStateContext';
+import { createUiRuntimeState } from '../state/ui-runtime-state';
 import type { GameEntry } from '../types/game';
 import { GameCard } from './GameCard';
 
@@ -129,7 +133,7 @@ describe('GameCard', () => {
       expect(item).toHaveAttribute('type', 'button');
     });
     const submenus = menu.querySelectorAll('.dropdown-item.has-submenu');
-    expect(submenus).toHaveLength(2);
+    expect(submenus).toHaveLength(3);
     submenus.forEach((submenu) => {
       expect(submenu).toHaveAttribute('role', 'menuitem');
       expect(submenu).toHaveAttribute('aria-haspopup', 'menu');
@@ -394,5 +398,162 @@ describe('GameCard', () => {
     expect(fireEvent(renameInput, inputCtxEvent)).toBe(true);
     expect(inputCtxEvent.defaultPrevented).toBe(false);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('lazily fetches listAddonsForGame only when menu opens, renders Manage Add-ons & Pinned Add-ons (filtering unpinned/incompatible, locking when running, compact empty state, and sanitized warn on rejection)', async () => {
+    const previousApi = window.electronAPI;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const makeRecord = (id: string, name: string, pinned: boolean): InstalledAddonRecord => ({
+      id,
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned,
+      autoUpdate: true,
+      manifest: {
+        manifestVersion: 1,
+        id,
+        name,
+        version: '1.0.0',
+        author: 'Dev',
+        description: 'Desc',
+        engineCompatibility: ['Unity'],
+        category: 'utility',
+        strategy: 'launch-args',
+      } as AddonManifest,
+    });
+
+    const entries: GameAddonCompatibilityIpcEntry[] = [
+      { record: makeRecord('pinned-ok', 'Pinned Compatible', true), compatibility: 'exact' },
+      { record: makeRecord('unpinned-ok', 'Unpinned Compatible', false), compatibility: 'exact' },
+      { record: makeRecord('pinned-incompat', 'Pinned Incompatible', true), compatibility: 'incompatible' },
+    ];
+
+    let resolveFetch!: (val: GameAddonCompatibilityIpcEntry[]) => void;
+    const listAddonsForGame = vi.fn(
+      () =>
+        new Promise<GameAddonCompatibilityIpcEntry[]>((res) => {
+          resolveFetch = res;
+        })
+    );
+    const addonApiMock = {
+      listAddonsForGame,
+    } satisfies Pick<ElectronAPI, 'listAddonsForGame'>;
+
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: addonApiMock,
+    });
+
+    const store = createUiRuntimeState();
+    const onMenuAction = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <LibraryStateProvider store={store}>
+          <GameCard
+            game={{
+              ...BASE_GAME,
+              isRunning: false,
+              addons: [{ addonId: 'pinned-ok', enabled: false }],
+            }}
+            onMenuAction={onMenuAction}
+          />
+        </LibraryStateProvider>
+      );
+
+      // Must NOT fetch on initial mount
+      expect(listAddonsForGame).not.toHaveBeenCalled();
+
+      // Opening menu triggers lazy fetch and distinguishes loading state from empty state
+      const menuBtn = screen.getByRole('button', { name: 'Game options' });
+      fireEvent.click(menuBtn);
+      expect(listAddonsForGame).toHaveBeenCalledTimes(1);
+      expect(listAddonsForGame).toHaveBeenCalledWith('main::rpg/alpha');
+      expect(screen.getByTestId('pinned-addons-loading')).toBeInTheDocument();
+      expect(screen.queryByTestId('pinned-addons-empty')).toBeNull();
+
+      // Resolve fetch -> only pinned & compatible add-on is rendered
+      await act(async () => {
+        resolveFetch(entries);
+        await Promise.resolve();
+      });
+
+      const pinnedItem = screen.getByTestId('pinned-addon-item-pinned-ok');
+      expect(pinnedItem).toHaveAttribute('role', 'menuitemcheckbox');
+      expect(pinnedItem).toHaveAttribute('aria-checked', 'false');
+      expect(pinnedItem).not.toBeDisabled();
+      expect(screen.queryByTestId('pinned-addon-item-unpinned-ok')).toBeNull();
+      expect(screen.queryByTestId('pinned-addon-item-pinned-incompat')).toBeNull();
+
+      // Manage Add-ons dispatches 'manage-addons'
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Manage Add-ons' }));
+      expect(onMenuAction).toHaveBeenCalledWith(
+        'manage-addons',
+        expect.objectContaining({ gameKey: 'main::rpg/alpha' }),
+        undefined
+      );
+
+      // Re-open and toggle pinned add-on -> dispatches 'toggle-addon'
+      listAddonsForGame.mockResolvedValueOnce(entries);
+      fireEvent.click(menuBtn);
+      const pinnedItem2 = await screen.findByTestId('pinned-addon-item-pinned-ok');
+      fireEvent.click(pinnedItem2);
+      expect(onMenuAction).toHaveBeenCalledWith(
+        'toggle-addon',
+        expect.objectContaining({ gameKey: 'main::rpg/alpha' }),
+        { addonId: 'pinned-ok', enabled: true }
+      );
+
+      // Running game locks pinned add-on checkboxes
+      listAddonsForGame.mockResolvedValueOnce(entries);
+      rerender(
+        <LibraryStateProvider store={store}>
+          <GameCard
+            game={{
+              ...BASE_GAME,
+              isRunning: true,
+              addons: [{ addonId: 'pinned-ok', enabled: true }],
+            }}
+            onMenuAction={onMenuAction}
+          />
+        </LibraryStateProvider>
+      );
+      fireEvent.click(menuBtn);
+      const lockedPinned = await screen.findByTestId('pinned-addon-item-pinned-ok');
+      expect(lockedPinned).toBeDisabled();
+      expect(lockedPinned).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      // Compact empty state when no pinned compatible add-ons exist
+      listAddonsForGame.mockResolvedValueOnce([]);
+      fireEvent.click(menuBtn);
+      expect(await screen.findByTestId('pinned-addons-empty')).toHaveTextContent('No pinned add-ons');
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      // Rejection emits sanitized console.warn with <USER_DIR> and falls back to empty state
+      listAddonsForGame.mockRejectedValueOnce(
+        new Error('Failed reading C:\\Users\\alice\\addons\\installed.json')
+      );
+      fireEvent.click(menuBtn);
+      expect(await screen.findByTestId('pinned-addons-empty')).toBeInTheDocument();
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[GameCard] Failed to load pinned addons:',
+        expect.objectContaining({
+          gameKey: 'main::rpg/alpha',
+          error: expect.stringContaining('<USER_DIR>'),
+        })
+      );
+      const warnMeta = warnSpy.mock.calls[0]?.[1] as { error?: string };
+      expect(warnMeta.error).not.toContain('alice');
+    } finally {
+      warnSpy.mockRestore();
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: previousApi,
+      });
+    }
   });
 });

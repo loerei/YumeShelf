@@ -85,12 +85,14 @@ describe('HeaderView (Controlled & Pure Presentational)', () => {
 
   it('triggers action callbacks and suppresses Refresh Library activation while isRefreshing is true', () => {
     const onRefreshLibrary = vi.fn();
+    const onOpenAddonsManager = vi.fn();
     const onOpenSettings = vi.fn();
 
     const { rerender } = render(
       <HeaderView
         isRefreshing={false}
         onRefreshLibrary={onRefreshLibrary}
+        onOpenAddonsManager={onOpenAddonsManager}
         onOpenSettings={onOpenSettings}
       />
     );
@@ -102,6 +104,9 @@ describe('HeaderView (Controlled & Pure Presentational)', () => {
 
     fireEvent.click(refreshBtn);
     expect(onRefreshLibrary).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add-ons Manager' }));
+    expect(onOpenAddonsManager).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);

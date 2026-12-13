@@ -33,6 +33,13 @@ export type AddSaveFieldFn = (
   readOnly?: boolean
 ) => void;
 
+export type SynthesizeMetadataCatalogFn = (
+  tabId: string,
+  metadataCollection: unknown,
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean'
+) => void;
+
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   if (!val || typeof val !== 'object') return false;
   if (
@@ -593,7 +600,13 @@ export function extractSaveSchema(
     }
 
     case 'rpg-maker-rgss': {
-      extractRpgMakerRgssSchema(rawData, addField, options?.shouldCancel);
+      extractRpgMakerRgssSchema(
+        rawData,
+        addField,
+        options?.shouldCancel,
+        options?.metadata,
+        synthesizeMetadataCatalogEntries
+      );
       break;
     }
 

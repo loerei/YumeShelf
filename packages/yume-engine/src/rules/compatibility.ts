@@ -8,7 +8,14 @@ export interface EngineCompatibilityRule {
 
 export type EngineCompatibilityRules = '*' | readonly (F95EngineTag | EngineCompatibilityRule)[];
 export type EngineCompatibilityResult = 'exact' | 'partial-unverified' | 'incompatible';
-export type EngineCompatibilityInput = GameEngineProfile | F95EngineTag | 'Unknown' | null | undefined;
+export type EngineCompatibilityProfile = Pick<GameEngineProfile, 'tag'> &
+  Partial<Pick<GameEngineProfile, 'family' | 'variant' | 'arch'>>;
+export type EngineCompatibilityInput =
+  | EngineCompatibilityProfile
+  | F95EngineTag
+  | 'Unknown'
+  | null
+  | undefined;
 
 function isUnidentifiedInput(
   profileOrTag: EngineCompatibilityInput

@@ -48,7 +48,11 @@ import {
 } from './binary/index.js';
 import { AppBundleInspector, resolveBundleRoot, classifyAppBundle } from './bundle/index.js';
 import { defaultRuleRegistry } from './rules/engine-rule-registry.js';
-import { formatEngineName } from './rules/engine-formatter.js';
+import {
+  formatEngineName,
+  mapStoredEngineToCompatibilityInput,
+} from './rules/engine-formatter.js';
+import type { EngineCompatibilityInput } from './rules/compatibility.js';
 import { resolveSaveDirectory, type ResolveSaveOptions } from './save-resolvers/index.js';
 import { NodeFileSystemProvider } from './fs/node-fs-provider.js';
 import { calculateDirectorySize } from './fs/directory-size.js';
@@ -277,6 +281,12 @@ export class YumeEngine {
 
   static formatEngineName(profile?: GameEngineProfile | null): string | undefined {
     return formatEngineName(profile);
+  }
+
+  static mapStoredEngineToCompatibilityInput(
+    engine: string | null | undefined
+  ): EngineCompatibilityInput {
+    return mapStoredEngineToCompatibilityInput(engine);
   }
 
   static async inspectMachOFile(

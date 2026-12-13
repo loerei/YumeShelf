@@ -1,0 +1,1514 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import * as crypto from 'node:crypto';
+import * as path from 'node:path';
+import {
+  AddonError,
+  AddonInstaller,
+  AddonLifecycleEngine,
+  AddonRegistryClient,
+  CompanionSupervisor,
+  DEFAULT_FETCH_TIMEOUT_MS,
+  InstalledAddonStore,
+  LocalArchiveImporter,
+  NodeAddonFileSystem,
+  SSRFValidator,
+  ZipExtractor,
+  compareSemver,
+  isAddonError,
+  isStrictlyContained,
+  parseAddonManifest,
+  resolveRegistryUrlFromEnv,
+  safeFetch,
+  type AddonLogger,
+  type AddonManifest,
+  type EnabledAddonInput,
+  type GameAddonConfig,
+  type IAddonFileSystem,
+  type InstalledAddonRecord,
+  type RegistryCacheEnvelope,
+} from '@yumeshelf/addons';
+import {
+  evaluateEngineCompatibility,
+  mapStoredEngineToCompatibilityInput,
+  type EngineCompatibilityResult,
+} from '@yumeshelf/engine';
+import { buildLogicalGameId } from '../library-state/continuity';
+import type { StoredGameRecord } from '../library-state/migrations';
+import { isSafeRecordKey } from '../library-state/scanner';
+import type {
+  PlaytimeSessionManager,
+  SessionBeforeLaunchResult,
+  SessionLaunchHookContext,
+} from '../playtime-session-manager';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import {
+  SentRequestsStore,
+  type CreateSentRequestInput,
+  type CreateSentRequestResult,
+  type SentRequestRecord,
+} from './sent-requests-store';
+
+export const MAX_RECOVERY_CONCURRENCY = 16;
+export const MAX_AUTO_UPDATE_CONCURRENCY = 3;
+export const MAX_ADDON_DOC_BYTES = 1_048_576;
+
+const SENSITIVE_LOG_KEYS = new Set([
+  'apikey',
+  'key',
+  'secret',
+  'token',
+  'password',
+  'usedpassword',
+  'es3password',
+  'authorization',
+  'cookie',
+  'credential',
+]);
+
+export type AddonDocType = 'readme' | 'changelog';
+
+export interface SyncCatalogResult {
+  readonly addons: readonly AddonManifest[];
+  readonly lastSyncedAt: string;
+  readonly offline: boolean;
+}
+
+export interface ListCatalogResult extends SyncCatalogResult {
+  readonly compatibility?: Readonly<Record<string, EngineCompatibilityResult>>;
+}
+
+export interface GameAddonCompatibilityEntry {
+  readonly record: InstalledAddonRecord;
+  readonly compatibility: EngineCompatibilityResult;
+}
+
+export type AddonInstallProgressEvent =
+  | {
+      readonly addonId: string;
+      readonly version: string;
+      readonly status: 'downloading';
+      readonly downloadedBytes: number;
+      readonly totalBytes: number | null;
+      readonly percent: number | null;
+    }
+  | {
+      readonly addonId: string;
+      readonly version: string;
+      readonly status: 'installing' | 'completed';
+    }
+  | {
+      readonly addonId: string;
+      readonly version: string;
+      readonly status: 'error';
+      readonly message: string;
+    };
+
+export interface AddonHostServiceOptions {
+  readonly addonsDir: string;
+  readonly appVersion: string;
+  readonly libraryState: Pick<
+    ReturnType<typeof import('../library-state/index').createLibraryState>,
+    'loadDB' | 'getGameRecord' | 'pruneAddonFromAllGames' | 'setGameAddonConfig' | 'removeGameAddonConfig'
+  >;
+  readonly playtimeSessionManager: Pick<PlaytimeSessionManager, 'registerSessionLifecycleHook' | 'isGameActive'>;
+  readonly sentRequestsStore?: SentRequestsStore;
+  readonly logger?: AddonLogger;
+  readonly fs?: IAddonFileSystem;
+  readonly fetchFn?: typeof fetch;
+  readonly ssrfValidator?: SSRFValidator;
+  readonly nowFn?: () => number;
+  readonly registryClient?: AddonRegistryClient;
+  readonly installedStore?: InstalledAddonStore;
+  readonly installer?: AddonInstaller;
+  readonly localArchiveImporter?: LocalArchiveImporter;
+  readonly lifecycleEngine?: AddonLifecycleEngine;
+  readonly companionSupervisor?: CompanionSupervisor;
+  readonly docFetchTimeoutMs?: number;
+  readonly targetPlatform?: NodeJS.Platform;
+  readonly targetArch?: 'x64' | 'arm64' | 'x86';
+}
+
+function getErrCode(err: unknown): string | undefined {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code)
+    : undefined;
+}
+
+function createAbortError(message = 'AddonHostService operation aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function isSensitiveLogKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (SENSITIVE_LOG_KEYS.has(lower)) {
+    return true;
+  }
+  const compact = lower.replace(/[_-]/g, '');
+  return SENSITIVE_LOG_KEYS.has(compact);
+}
+
+export function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (typeof value === 'string') {
+    return sanitizeUserPaths(value);
+  }
+  if (value instanceof Error) {
+    if (seen.has(value)) {
+      return '[Circular]';
+    }
+    seen.add(value);
+    return {
+      name: value.name,
+      message: sanitizeUserPaths(value.message),
+      stack: value.stack ? sanitizeUserPaths(value.stack) : undefined,
+      causeChain: extractSanitizedCauseChain(value),
+    };
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return '[Circular]';
+    }
+    seen.add(value);
+    return value.map((item) => sanitizeLoggerContext(item, seen));
+  }
+  if (value !== null && typeof value === 'object') {
+    if (seen.has(value)) {
+      return '[Circular]';
+    }
+    seen.add(value);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSensitiveLogKey(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeLoggerContext(v, seen);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+export function createSanitizedAddonLogger(sink?: AddonLogger): Required<AddonLogger> {
+  const target = (sink ?? console) as unknown as Record<string, unknown>;
+
+  const emit = (
+    level: 'debug' | 'info' | 'warn' | 'error',
+    message: string,
+    meta?: Readonly<Record<string, unknown>>
+  ): void => {
+    const fn = target[level];
+    if (typeof fn !== 'function') {
+      return;
+    }
+    const safeMsg = sanitizeUserPaths(message);
+    if (meta !== undefined) {
+      (fn as (msg: string, ctx: unknown) => void).call(target, safeMsg, sanitizeLoggerContext(meta));
+    } else {
+      (fn as (msg: string) => void).call(target, safeMsg);
+    }
+  };
+
+  return {
+    debug: (message, meta) => emit('debug', message, meta),
+    info: (message, meta) => emit('info', message, meta),
+    warn: (message, meta) => emit('warn', message, meta),
+    error: (message, meta) => emit('error', message, meta),
+  };
+}
+
+export function normalizeGameDirPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+    return path.win32.resolve(trimmed);
+  }
+  if (trimmed.startsWith('/')) {
+    return path.posix.resolve(trimmed);
+  }
+  return path.resolve(trimmed);
+}
+
+function assertValidAddonId(addonId: unknown): asserts addonId is string {
+  if (
+    typeof addonId !== 'string' ||
+    addonId.trim().length === 0 ||
+    !isSafeRecordKey(addonId) ||
+    !isSafeRecordKey(addonId.trim())
+  ) {
+    throw new Error(`Invalid addonId: ${sanitizeUserPaths(addonId)}`);
+  }
+}
+
+function assertValidGameKey(gameKey: unknown): asserts gameKey is string {
+  if (
+    typeof gameKey !== 'string' ||
+    gameKey.trim().length === 0 ||
+    !isSafeRecordKey(gameKey) ||
+    !isSafeRecordKey(gameKey.trim())
+  ) {
+    throw new Error(`Invalid gameKey: ${sanitizeUserPaths(gameKey)}`);
+  }
+}
+
+export class AddonHostService {
+  private readonly addonsDir: string;
+  private readonly appVersion: string;
+  private readonly libraryState: AddonHostServiceOptions['libraryState'];
+  private readonly playtimeSessionManager: AddonHostServiceOptions['playtimeSessionManager'];
+  private readonly fs: IAddonFileSystem;
+  private readonly fetchFn: typeof fetch;
+  private readonly ssrfValidator: SSRFValidator;
+  private readonly nowFn: () => number;
+  private readonly logger: Required<AddonLogger>;
+  private readonly registryCachePath: string;
+  private readonly docFetchTimeoutMs: number;
+  private readonly targetPlatform: NodeJS.Platform;
+  private readonly targetArch: 'x64' | 'arm64' | 'x86';
+
+  public readonly sentRequestsStore: SentRequestsStore;
+  private readonly registryClient: AddonRegistryClient;
+  private readonly installedStore: InstalledAddonStore;
+  private readonly installer: AddonInstaller;
+  private readonly localArchiveImporter: LocalArchiveImporter;
+  private readonly lifecycleEngine: AddonLifecycleEngine;
+  private readonly companionSupervisor: CompanionSupervisor;
+
+  private readonly addonQueues = new Map<string, Promise<unknown>>();
+  private readonly activeSessionGameDirs = new Map<string, string>();
+  private readonly installProgressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
+  private readonly downloadContext = new AsyncLocalStorage<{ addonId: string; version: string }>();
+
+  private readonly disposeAbortController = new AbortController();
+  private isDisposed = false;
+  private disposePromise: Promise<void> | null = null;
+  private unsubscribeSessionHook: (() => void) | null = null;
+  private inFlightSyncPromise: Promise<SyncCatalogResult> | null = null;
+  private lastKnownCatalog: readonly AddonManifest[] | null = null;
+
+  constructor(options: AddonHostServiceOptions) {
+    this.addonsDir = options.addonsDir;
+    this.appVersion = options.appVersion;
+    this.libraryState = options.libraryState;
+    this.playtimeSessionManager = options.playtimeSessionManager;
+    this.fs = options.fs ?? new NodeAddonFileSystem();
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.ssrfValidator = options.ssrfValidator ?? new SSRFValidator();
+    this.nowFn = options.nowFn ?? (() => Date.now());
+    this.logger = createSanitizedAddonLogger(options.logger);
+    this.docFetchTimeoutMs = options.docFetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    this.targetPlatform = options.targetPlatform ?? process.platform;
+    this.targetArch =
+      options.targetArch ??
+      (process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : 'x64');
+
+    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    this.registryCachePath = `${normAddonsDir}/registry-cache.json`;
+    const installedStorePath = `${normAddonsDir}/installed.json`;
+
+    this.sentRequestsStore =
+      options.sentRequestsStore ??
+      new SentRequestsStore({
+        filePath: path.join(this.addonsDir, 'sent-requests.json'),
+        nowFn: this.nowFn,
+      });
+
+    this.registryClient =
+      options.registryClient ??
+      new AddonRegistryClient(this.fs, {
+        registryUrl: resolveRegistryUrlFromEnv(process.env),
+        fetchFn: this.fetchFn,
+        ssrfValidator: this.ssrfValidator,
+        nowFn: this.nowFn,
+        logger: this.logger,
+      });
+
+    this.installedStore =
+      options.installedStore ??
+      new InstalledAddonStore(installedStorePath, this.fs, {
+        nowFn: this.nowFn,
+        logger: this.logger,
+      });
+
+    const zipExtractor = new ZipExtractor(this.fs);
+    const progressAwareFetchFn = this.createProgressAwareFetch();
+
+    this.installer =
+      options.installer ??
+      new AddonInstaller(this.addonsDir, this.fs, zipExtractor, this.installedStore, {
+        fetchFn: progressAwareFetchFn,
+        ssrfValidator: this.ssrfValidator,
+        nowFn: this.nowFn,
+        logger: this.logger,
+      });
+
+    this.localArchiveImporter =
+      options.localArchiveImporter ??
+      new LocalArchiveImporter(this.addonsDir, this.fs, zipExtractor, this.installedStore, {
+        nowFn: this.nowFn,
+        logger: this.logger,
+      });
+
+    this.lifecycleEngine =
+      options.lifecycleEngine ??
+      new AddonLifecycleEngine(this.fs, {
+        logger: this.logger,
+        targetPlatform: this.targetPlatform,
+      });
+
+    this.companionSupervisor =
+      options.companionSupervisor ??
+      new CompanionSupervisor({
+        fs: this.fs,
+        logger: this.logger,
+      });
+
+    if (typeof this.playtimeSessionManager.registerSessionLifecycleHook === 'function') {
+      this.unsubscribeSessionHook = this.playtimeSessionManager.registerSessionLifecycleHook({
+        onBeforeLaunch: (ctx) => this.handleBeforeLaunch(ctx),
+        onSessionTerminated: (ctx) => this.handleSessionTerminated(ctx),
+      });
+    }
+  }
+
+  private resolveTargetOs(): 'win32' | 'linux' | 'darwin' {
+    return this.targetPlatform === 'win32' || this.targetPlatform === 'darwin'
+      ? this.targetPlatform
+      : 'linux';
+  }
+
+  private assertNotDisposed(): void {
+    if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+      throw createAbortError('AddonHostService is disposed');
+    }
+  }
+
+  public onInstallProgress(listener: (event: AddonInstallProgressEvent) => void): () => void {
+    this.installProgressListeners.add(listener);
+    return () => {
+      this.installProgressListeners.delete(listener);
+    };
+  }
+
+  private emitInstallProgress(
+    event: AddonInstallProgressEvent,
+    localCallback?: (event: AddonInstallProgressEvent) => void
+  ): void {
+    if (localCallback) {
+      try {
+        localCallback(event);
+      } catch {
+        // Never allow listener errors to disrupt install flow
+      }
+    }
+    for (const listener of [...this.installProgressListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate progress listener failures
+      }
+    }
+  }
+
+  private createProgressAwareFetch(): typeof fetch {
+    return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const response = await this.fetchFn(input, init);
+      const ctx = this.downloadContext.getStore();
+      if (!ctx || !response.ok || !response.body) {
+        return response;
+      }
+
+      const contentLengthHeader = response.headers.get('content-length');
+      const parsedTotal = contentLengthHeader !== null ? Number(contentLengthHeader) : NaN;
+      const totalBytes = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : null;
+      const reader = response.body.getReader();
+      let downloadedBytes = 0;
+
+      const wrappedBody = new ReadableStream<Uint8Array>({
+        pull: async (controller) => {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            return;
+          }
+          if (value) {
+            downloadedBytes += value.byteLength;
+            const percent =
+              totalBytes !== null
+                ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 1000) / 10)
+                : null;
+            this.emitInstallProgress({
+              addonId: ctx.addonId,
+              version: ctx.version,
+              status: 'downloading',
+              downloadedBytes,
+              totalBytes,
+              percent,
+            });
+            controller.enqueue(value);
+          }
+        },
+        cancel: async (reason) => {
+          await reader.cancel(reason);
+        },
+      });
+
+      return new Response(wrappedBody, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
+    };
+  }
+
+  private enqueueForAddon<T>(addonId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.addonQueues.get(addonId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(() => fn());
+    const nextTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.addonQueues.set(addonId, nextTail);
+    void nextTail.finally(() => {
+      if (this.addonQueues.get(addonId) === nextTail) {
+        this.addonQueues.delete(addonId);
+      }
+    });
+    return run;
+  }
+
+  private selectVariantIndex(record: InstalledAddonRecord): number | undefined {
+    const manifest = record.manifest;
+    if (!manifest?.variants || manifest.variants.length === 0) {
+      return undefined;
+    }
+    if (record.selectedVariant) {
+      const idx = manifest.variants.findIndex((v) => v.id === record.selectedVariant);
+      if (idx !== -1) {
+        return idx;
+      }
+    }
+    const targetOs = this.resolveTargetOs();
+    const targetArch = this.targetArch;
+    const matchIdx = manifest.variants.findIndex((v) => {
+      const osOk = !v.os || v.os.includes(targetOs);
+      const archOk = !v.arch || v.arch.includes(targetArch);
+      return osOk && archOk;
+    });
+    return matchIdx !== -1 ? matchIdx : 0;
+  }
+
+  private async handleBeforeLaunch(
+    context: SessionLaunchHookContext
+  ): Promise<SessionBeforeLaunchResult | void> {
+    const gameRecord = (await this.libraryState.getGameRecord(context.gameKey)) as StoredGameRecord | null;
+    const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
+    const enabledConfigs = rawAddons.filter(
+      (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
+    );
+    if (enabledConfigs.length === 0) {
+      return undefined;
+    }
+
+    const installedEnvelope = await this.installedStore.load();
+    const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
+    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+
+    const enabledInputs: EnabledAddonInput[] = [];
+    for (const cfg of enabledConfigs) {
+      const record = installedById.get(cfg.addonId);
+      if (!record || !record.manifest) {
+        continue;
+      }
+      const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+      const variantIndex = this.selectVariantIndex(record);
+      enabledInputs.push({
+        manifest: record.manifest,
+        installDir,
+        ...(variantIndex !== undefined ? { variantIndex } : {}),
+      });
+    }
+
+    if (enabledInputs.length === 0) {
+      return undefined;
+    }
+
+    const rawFolder =
+      typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
+        ? gameRecord.folderPath.trim()
+        : path.dirname(context.exePath);
+    const gameDir = normalizeGameDirPath(rawFolder);
+
+    let prepared = false;
+    try {
+      const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
+      prepared = true;
+
+      for (const comp of plan.companions) {
+        await this.companionSupervisor.launch(context.gameKey, {
+          addonId: comp.addonId,
+          addonDir: comp.addonDir,
+          entryPoint: comp.entryPoint,
+          args: comp.args,
+          cwd: comp.addonDir,
+          env: { ...context.launchParams.env, ...plan.launchEnv },
+        });
+      }
+
+      this.activeSessionGameDirs.set(context.gameKey, gameDir);
+      return {
+        launchArgs: plan.launchArgs,
+        launchEnv: plan.launchEnv,
+      };
+    } catch (launchErr) {
+      try {
+        await this.companionSupervisor.stop(context.gameKey);
+      } catch (stopErr) {
+        this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Companion stop failed during launch rollback', {
+          gameKey: sanitizeUserPaths(context.gameKey),
+          gameDir: sanitizeUserPaths(gameDir),
+          errorChain: extractSanitizedCauseChain(stopErr),
+        });
+      }
+
+      if (prepared) {
+        try {
+          await this.lifecycleEngine.cleanupSession(gameDir);
+        } catch (cleanupErr) {
+          this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Session cleanup failed during launch rollback', {
+            gameKey: sanitizeUserPaths(context.gameKey),
+            gameDir: sanitizeUserPaths(gameDir),
+            errorChain: extractSanitizedCauseChain(cleanupErr),
+          });
+        }
+      }
+
+      throw launchErr;
+    }
+  }
+
+  private async handleSessionTerminated(context: {
+    readonly gameKey: string;
+    readonly sessionId?: string;
+  }): Promise<void> {
+    let gameDir = this.activeSessionGameDirs.get(context.gameKey);
+    this.activeSessionGameDirs.delete(context.gameKey);
+
+    if (!gameDir) {
+      try {
+        const gameRecord = await this.libraryState.getGameRecord(context.gameKey);
+        if (typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0) {
+          gameDir = normalizeGameDirPath(gameRecord.folderPath.trim());
+        }
+      } catch (lookupErr) {
+        this.logger.warn('[ADDONS][SESSION_TERMINATED] Failed resolving game directory', {
+          gameKey: sanitizeUserPaths(context.gameKey),
+          errorChain: extractSanitizedCauseChain(lookupErr),
+        });
+      }
+    }
+
+    let teardownError: unknown;
+
+    try {
+      await this.companionSupervisor.stop(context.gameKey);
+    } catch (stopErr) {
+      teardownError ??= stopErr;
+      this.logger.warn('[ADDONS][SESSION_TERMINATED] Companion stop failed', {
+        gameKey: sanitizeUserPaths(context.gameKey),
+        ...(gameDir ? { gameDir: sanitizeUserPaths(gameDir) } : {}),
+        errorChain: extractSanitizedCauseChain(stopErr),
+      });
+    }
+
+    if (gameDir) {
+      try {
+        await this.lifecycleEngine.cleanupSession(gameDir);
+      } catch (cleanupErr) {
+        teardownError ??= cleanupErr;
+        this.logger.warn('[ADDONS][SESSION_TERMINATED] Session cleanup failed', {
+          gameKey: sanitizeUserPaths(context.gameKey),
+          gameDir: sanitizeUserPaths(gameDir),
+          errorChain: extractSanitizedCauseChain(cleanupErr),
+        });
+      }
+    }
+
+    if (teardownError !== undefined) {
+      throw teardownError;
+    }
+  }
+
+  public async recoverOnStartup(): Promise<void> {
+    try {
+      const db = await this.libraryState.loadDB();
+      const allRecords: unknown[] = [
+        ...Object.values(db?.games ?? {}),
+        ...Object.values(db?.archivedGames ?? {}),
+      ];
+
+      const uniqueDirs = new Set<string>();
+      for (const rec of allRecords) {
+        const folderPath =
+          rec !== null && typeof rec === 'object'
+            ? (rec as { folderPath?: unknown }).folderPath
+            : undefined;
+        if (typeof folderPath === 'string' && folderPath.trim().length > 0) {
+          uniqueDirs.add(normalizeGameDirPath(folderPath.trim()));
+        }
+      }
+
+      const dirs = [...uniqueDirs];
+      for (let i = 0; i < dirs.length; i += MAX_RECOVERY_CONCURRENCY) {
+        if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+          break;
+        }
+        const batch = dirs.slice(i, i + MAX_RECOVERY_CONCURRENCY);
+        const results = await Promise.allSettled(
+          batch.map((dir) => this.lifecycleEngine.recoverCrashedSessions([dir]))
+        );
+        for (let j = 0; j < results.length; j++) {
+          const result = results[j];
+          if (result.status === 'rejected') {
+            this.logger.warn('[ADDONS][RECOVERY] Crash recovery failed for game directory', {
+              folderPath: sanitizeUserPaths(batch[j]),
+              errorChain: extractSanitizedCauseChain(result.reason),
+            });
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.warn('[ADDONS][RECOVERY] Startup crash recovery failed', {
+        errorChain: extractSanitizedCauseChain(err),
+      });
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    this.isDisposed = true;
+    this.disposeAbortController.abort(createAbortError('AddonHostService disposed'));
+
+    if (this.disposePromise) {
+      return this.disposePromise;
+    }
+
+    this.disposePromise = (async () => {
+      const unsubscribe = this.unsubscribeSessionHook;
+      this.unsubscribeSessionHook = null;
+      if (unsubscribe) {
+        try {
+          unsubscribe();
+        } catch {
+          // Ignore unsubscribe errors during shutdown
+        }
+      }
+
+      try {
+        await this.companionSupervisor.dispose();
+      } catch (err) {
+        console.error('[ADDONS][DISPOSE] Companion supervisor teardown failed:', {
+          errorChain: extractSanitizedCauseChain(err),
+        });
+      }
+    })();
+
+    return this.disposePromise;
+  }
+
+  private async isAddonUsedByActiveGame(addonId: string): Promise<boolean> {
+    const db = await this.libraryState.loadDB();
+    const games = db?.games;
+    if (!games || typeof games !== 'object') {
+      return false;
+    }
+
+    for (const [gameKey, rawRecord] of Object.entries(games)) {
+      if (!isSafeRecordKey(gameKey) || !rawRecord || typeof rawRecord !== 'object') {
+        continue;
+      }
+      const record = rawRecord as StoredGameRecord;
+      if (!Array.isArray(record.addons)) {
+        continue;
+      }
+      const usesAddon = record.addons.some(
+        (entry) => entry && entry.addonId === addonId && entry.enabled === true
+      );
+      if (!usesAddon) {
+        continue;
+      }
+      const logicalId = buildLogicalGameId({ ...record, gameKey });
+      if (
+        this.playtimeSessionManager.isGameActive(gameKey) ||
+        (Boolean(logicalId) && this.playtimeSessionManager.isGameActive(logicalId))
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private async resolveManifestForInstall(target: string | AddonManifest): Promise<AddonManifest> {
+    if (typeof target === 'object' && target !== null) {
+      return parseAddonManifest(target);
+    }
+    assertValidAddonId(target);
+
+    if (this.lastKnownCatalog) {
+      const found = this.lastKnownCatalog.find((entry) => entry.id === target);
+      if (found) {
+        return found;
+      }
+    }
+
+    const cached = await this.registryClient.loadCache(this.registryCachePath);
+    if (cached) {
+      this.lastKnownCatalog = cached.addons;
+      const found = cached.addons.find((entry) => entry.id === target);
+      if (found) {
+        return found;
+      }
+    }
+
+    const fetched = await this.registryClient.fetchRegistry(this.registryCachePath, {
+      signal: this.disposeAbortController.signal,
+    });
+    this.lastKnownCatalog = fetched.addons;
+    const found = fetched.addons.find((entry) => entry.id === target);
+    if (!found) {
+      throw new Error(`Add-on "${target}" was not found in the registry catalog`);
+    }
+    return found;
+  }
+
+  public async install(
+    target: string | AddonManifest,
+    options?: { readonly onProgress?: (event: AddonInstallProgressEvent) => void }
+  ): Promise<InstalledAddonRecord> {
+    this.assertNotDisposed();
+    const manifest = await this.resolveManifestForInstall(target);
+    assertValidAddonId(manifest.id);
+
+    return this.enqueueForAddon(manifest.id, async () => {
+      this.assertNotDisposed();
+
+      const existing = (await this.installedStore.load()).addons.find(
+        (entry) => entry.id === manifest.id
+      );
+      if (existing && (await this.isAddonUsedByActiveGame(manifest.id))) {
+        throw new Error(
+          `Cannot update add-on "${manifest.id}" while an active game session is using it`
+        );
+      }
+
+      this.emitInstallProgress(
+        {
+          addonId: manifest.id,
+          version: manifest.version,
+          status: 'downloading',
+          downloadedBytes: 0,
+          totalBytes: null,
+          percent: 0,
+        },
+        options?.onProgress
+      );
+
+      try {
+        const updatedRecord = await this.downloadContext.run(
+          { addonId: manifest.id, version: manifest.version },
+          () =>
+            this.installer.install(manifest, {
+              currentAppVersion: this.appVersion,
+              targetOs: this.resolveTargetOs(),
+              targetArch: this.targetArch,
+              signal: this.disposeAbortController.signal,
+            })
+        );
+
+        let finalRecord = updatedRecord;
+        if (existing) {
+          finalRecord = {
+            ...updatedRecord,
+            pinned: existing.pinned,
+            autoUpdate: existing.autoUpdate,
+            installedAt: existing.installedAt,
+          };
+          await this.installedStore.upsert(finalRecord);
+        }
+
+        this.emitInstallProgress(
+          {
+            addonId: manifest.id,
+            version: manifest.version,
+            status: 'completed',
+          },
+          options?.onProgress
+        );
+
+        return finalRecord;
+      } catch (err) {
+        const safeMessage = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
+        this.emitInstallProgress(
+          {
+            addonId: manifest.id,
+            version: manifest.version,
+            status: 'error',
+            message: safeMessage,
+          },
+          options?.onProgress
+        );
+        throw err;
+      }
+    });
+  }
+
+  public async importLocalArchive(archivePath: string): Promise<InstalledAddonRecord> {
+    this.assertNotDisposed();
+    if (typeof archivePath !== 'string' || archivePath.trim().length === 0) {
+      throw new Error('Invalid archivePath');
+    }
+
+    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const stagingDir = `${normAddonsDir}/.import_probe_${crypto.randomUUID()}`;
+    const extractor = new ZipExtractor(this.fs);
+
+    let manifest: AddonManifest;
+    try {
+      await extractor.extract(archivePath, stagingDir, {
+        signal: this.disposeAbortController.signal,
+      });
+
+      const manifestPath = `${stagingDir}/manifest.json`;
+      let manifestStat;
+      try {
+        manifestStat = await this.fs.stat(manifestPath);
+      } catch (statErr) {
+        if (getErrCode(statErr) === 'ENOENT') {
+          throw new AddonError(
+            'MANIFEST_INVALID',
+            'Archive does not contain a root manifest.json',
+            { operation: 'importLocalArchive.statManifest' },
+            { cause: statErr }
+          );
+        }
+        throw statErr;
+      }
+
+      if (!manifestStat.isFile() || manifestStat.size > MAX_ADDON_DOC_BYTES) {
+        throw new AddonError(
+          'ARCHIVE_LIMIT_EXCEEDED',
+          `Archive manifest.json must be a regular file <= ${MAX_ADDON_DOC_BYTES} bytes`,
+          { operation: 'importLocalArchive.statManifest', size: manifestStat.size }
+        );
+      }
+
+      const rawContent = await this.fs.readFile(manifestPath, 'utf8');
+      const text = typeof rawContent === 'string' ? rawContent : rawContent.toString('utf8');
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(text);
+      } catch (parseErr) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          'Archive manifest.json is not valid JSON',
+          { operation: 'importLocalArchive.parseManifest' },
+          { cause: parseErr }
+        );
+      }
+
+      manifest = parseAddonManifest(parsedJson);
+    } finally {
+      await this.fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    assertValidAddonId(manifest.id);
+
+    return this.enqueueForAddon(manifest.id, async () => {
+      this.assertNotDisposed();
+
+      if (await this.isAddonUsedByActiveGame(manifest.id)) {
+        throw new Error(
+          `Cannot import add-on "${manifest.id}" while an active game session is using it`
+        );
+      }
+
+      const existing = (await this.installedStore.load()).addons.find(
+        (entry) => entry.id === manifest.id
+      );
+
+      const updatedRecord = await this.localArchiveImporter.importArchive(archivePath, manifest, {
+        currentAppVersion: this.appVersion,
+        signal: this.disposeAbortController.signal,
+      });
+
+      if (existing) {
+        const preserved: InstalledAddonRecord = {
+          ...updatedRecord,
+          pinned: existing.pinned,
+          autoUpdate: existing.autoUpdate,
+          installedAt: existing.installedAt,
+        };
+        await this.installedStore.upsert(preserved);
+        return preserved;
+      }
+
+      return updatedRecord;
+    });
+  }
+
+  public async uninstall(addonId: string): Promise<void> {
+    assertValidAddonId(addonId);
+
+    return this.enqueueForAddon(addonId, async () => {
+      if (await this.isAddonUsedByActiveGame(addonId)) {
+        throw new Error(
+          `Cannot uninstall add-on "${addonId}" while an active game session is using it`
+        );
+      }
+      await this.installer.uninstall(addonId);
+      await this.libraryState.pruneAddonFromAllGames(addonId);
+    });
+  }
+
+  public async setPinned(addonId: string, pinned: boolean): Promise<InstalledAddonRecord[]> {
+    assertValidAddonId(addonId);
+    if (typeof pinned !== 'boolean') {
+      throw new Error('Invalid pinned flag: expected boolean');
+    }
+
+    return this.enqueueForAddon(addonId, async () => {
+      const envelope = await this.installedStore.setPinned(addonId, pinned);
+      return [...envelope.addons];
+    });
+  }
+
+  public async setAutoUpdate(
+    addonId: string,
+    autoUpdate: boolean
+  ): Promise<InstalledAddonRecord[]> {
+    assertValidAddonId(addonId);
+    if (typeof autoUpdate !== 'boolean') {
+      throw new Error('Invalid autoUpdate flag: expected boolean');
+    }
+
+    return this.enqueueForAddon(addonId, async () => {
+      const envelope = await this.installedStore.setAutoUpdate(addonId, autoUpdate);
+      return [...envelope.addons];
+    });
+  }
+
+  public async setGameAddonConfig(
+    gameKey: string,
+    config: GameAddonConfig
+  ): Promise<GameAddonConfig[]> {
+    assertValidGameKey(gameKey);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new Error('Invalid GameAddonConfig payload');
+    }
+    assertValidAddonId(config.addonId);
+
+    if (this.playtimeSessionManager.isGameActive(gameKey)) {
+      throw new Error(`Cannot modify add-on configuration while game "${gameKey}" is active`);
+    }
+
+    return this.enqueueForAddon(config.addonId, async () => {
+      if (this.playtimeSessionManager.isGameActive(gameKey)) {
+        throw new Error(`Cannot modify add-on configuration while game "${gameKey}" is active`);
+      }
+      return this.libraryState.setGameAddonConfig(gameKey, config);
+    });
+  }
+
+  public async removeGameAddonConfig(
+    gameKey: string,
+    addonId: string
+  ): Promise<GameAddonConfig[]> {
+    assertValidGameKey(gameKey);
+    assertValidAddonId(addonId);
+
+    if (this.playtimeSessionManager.isGameActive(gameKey)) {
+      throw new Error(`Cannot remove add-on configuration while game "${gameKey}" is active`);
+    }
+
+    return this.enqueueForAddon(addonId, async () => {
+      if (this.playtimeSessionManager.isGameActive(gameKey)) {
+        throw new Error(`Cannot remove add-on configuration while game "${gameKey}" is active`);
+      }
+      return this.libraryState.removeGameAddonConfig(gameKey, addonId);
+    });
+  }
+
+  public async listInstalled(): Promise<InstalledAddonRecord[]> {
+    const envelope = await this.installedStore.load();
+    return [...envelope.addons];
+  }
+
+  public async listForGame(gameKey: string): Promise<GameAddonCompatibilityEntry[]> {
+    assertValidGameKey(gameKey);
+    const [installedEnvelope, gameRecord] = await Promise.all([
+      this.installedStore.load(),
+      this.libraryState.getGameRecord(gameKey),
+    ]);
+
+    const rawEngine = typeof gameRecord?.engine === 'string' ? gameRecord.engine : null;
+    const engineInput = mapStoredEngineToCompatibilityInput(rawEngine);
+
+    return installedEnvelope.addons.map((record) => ({
+      record,
+      compatibility: record.manifest
+        ? evaluateEngineCompatibility(engineInput, record.manifest.engineCompatibility)
+        : 'incompatible',
+    }));
+  }
+
+  private async runGuardedAutoUpdateForAddon(
+    addonId: string,
+    manifest: AddonManifest
+  ): Promise<InstalledAddonRecord | null> {
+    this.assertNotDisposed();
+
+    return this.enqueueForAddon(addonId, async () => {
+      this.assertNotDisposed();
+
+      const existing = (await this.installedStore.load()).addons.find(
+        (entry) => entry.id === addonId
+      );
+      if (!existing || existing.autoUpdate === false) {
+        return null;
+      }
+      if (compareSemver(manifest.version, existing.version) <= 0) {
+        return existing;
+      }
+      if (
+        manifest.minAppVersion &&
+        compareSemver(this.appVersion, manifest.minAppVersion) < 0
+      ) {
+        return existing;
+      }
+      if (await this.isAddonUsedByActiveGame(addonId)) {
+        return existing;
+      }
+
+      const updatedRecord = await this.installer.install(manifest, {
+        currentAppVersion: this.appVersion,
+        targetOs: this.resolveTargetOs(),
+        targetArch: this.targetArch,
+        signal: this.disposeAbortController.signal,
+      });
+
+      const preserved: InstalledAddonRecord = {
+        ...updatedRecord,
+        pinned: existing.pinned,
+        autoUpdate: existing.autoUpdate,
+        installedAt: existing.installedAt,
+      };
+      await this.installedStore.upsert(preserved);
+      return preserved;
+    });
+  }
+
+  private async syncRegistryAndAutoUpdate(): Promise<SyncCatalogResult> {
+    this.assertNotDisposed();
+    const signal = this.disposeAbortController.signal;
+
+    let envelope: RegistryCacheEnvelope;
+    let offline = false;
+
+    try {
+      envelope = await this.registryClient.fetchRegistry(undefined, { signal });
+      await this.fs.mkdir(this.addonsDir, { recursive: true });
+      await this.fs.writeFileAtomic(this.registryCachePath, JSON.stringify(envelope, null, 2));
+    } catch (err) {
+      if (isAddonError(err) && err.code === 'SSRF_BLOCKED') {
+        throw err;
+      }
+      if (this.isDisposed || signal.aborted) {
+        throw err;
+      }
+      const cached = await this.registryClient.loadCache(this.registryCachePath);
+      if (!cached) {
+        throw err;
+      }
+      this.logger.warn('[ADDONS][REGISTRY] Falling back to cached add-on registry', {
+        operation: 'registry.offlineFallback',
+        errorChain: extractSanitizedCauseChain(err),
+      });
+      envelope = cached;
+      offline = true;
+    }
+
+    if (!offline && !this.isDisposed && !signal.aborted) {
+      const installed = (await this.installedStore.load()).addons;
+      const catalogById = new Map(envelope.addons.map((item) => [item.id, item]));
+      const candidates: Array<{ readonly addonId: string; readonly manifest: AddonManifest }> = [];
+
+      for (const inst of installed) {
+        if (!inst.autoUpdate) {
+          continue;
+        }
+        const remote = catalogById.get(inst.id);
+        if (!remote) {
+          continue;
+        }
+        if (compareSemver(remote.version, inst.version) <= 0) {
+          continue;
+        }
+        if (remote.minAppVersion && compareSemver(this.appVersion, remote.minAppVersion) < 0) {
+          continue;
+        }
+        if (await this.isAddonUsedByActiveGame(inst.id)) {
+          continue;
+        }
+        candidates.push({ addonId: inst.id, manifest: remote });
+      }
+
+      for (let i = 0; i < candidates.length; i += MAX_AUTO_UPDATE_CONCURRENCY) {
+        if (this.isDisposed || signal.aborted) {
+          break;
+        }
+        const batch = candidates.slice(i, i + MAX_AUTO_UPDATE_CONCURRENCY);
+        await Promise.allSettled(
+          batch.map(async ({ addonId, manifest }) => {
+            try {
+              await this.runGuardedAutoUpdateForAddon(addonId, manifest);
+            } catch (err) {
+              console.warn('[ADDONS][AUTO_UPDATE] Guarded auto-update failed:', {
+                addonId: sanitizeUserPaths(addonId),
+                targetVersion: manifest.version,
+                errorChain: extractSanitizedCauseChain(err),
+              });
+            }
+          })
+        );
+      }
+    }
+
+    return {
+      addons: envelope.addons,
+      lastSyncedAt: envelope.lastSyncedAt,
+      offline,
+    };
+  }
+
+  public async listCatalog(gameKey?: string): Promise<ListCatalogResult> {
+    this.assertNotDisposed();
+    if (gameKey !== undefined) {
+      assertValidGameKey(gameKey);
+    }
+
+    if (!this.inFlightSyncPromise) {
+      const promise = this.syncRegistryAndAutoUpdate();
+      this.inFlightSyncPromise = promise;
+      promise
+        .finally(() => {
+          if (this.inFlightSyncPromise === promise) {
+            this.inFlightSyncPromise = null;
+          }
+        })
+        .catch(() => {});
+    }
+
+    const syncResult = await this.inFlightSyncPromise;
+    this.lastKnownCatalog = syncResult.addons;
+
+    if (gameKey === undefined) {
+      return syncResult;
+    }
+
+    const gameRecord = await this.libraryState.getGameRecord(gameKey);
+    const rawEngine = typeof gameRecord?.engine === 'string' ? gameRecord.engine : null;
+    const engineInput = mapStoredEngineToCompatibilityInput(rawEngine);
+
+    const compatibility: Record<string, EngineCompatibilityResult> = {};
+    for (const manifest of syncResult.addons) {
+      compatibility[manifest.id] = evaluateEngineCompatibility(
+        engineInput,
+        manifest.engineCompatibility
+      );
+    }
+
+    return {
+      ...syncResult,
+      compatibility,
+    };
+  }
+
+  private readChunkWithAbort(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    signal: AbortSignal
+  ): Promise<ReadableStreamReadResult<Uint8Array>> {
+    if (signal.aborted) {
+      return Promise.reject(signal.reason ?? createAbortError());
+    }
+    return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason ?? createAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      reader.read().then(
+        (result) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      );
+    });
+  }
+
+  public async getDoc(addonId: string, docType: AddonDocType): Promise<string | null> {
+    assertValidAddonId(addonId);
+    if (docType !== 'readme' && docType !== 'changelog') {
+      throw new Error(`Invalid docType: ${String(docType)}`);
+    }
+
+    const installedEnvelope = await this.installedStore.load();
+    const installedRecord = installedEnvelope.addons.find((entry) => entry.id === addonId);
+
+    let manifest: AddonManifest | undefined = installedRecord?.manifest;
+    if (!manifest) {
+      if (this.lastKnownCatalog) {
+        manifest = this.lastKnownCatalog.find((entry) => entry.id === addonId);
+      }
+      if (!manifest) {
+        const cached = await this.registryClient.loadCache(this.registryCachePath);
+        if (cached) {
+          this.lastKnownCatalog = cached.addons;
+          manifest = cached.addons.find((entry) => entry.id === addonId);
+        }
+      }
+    }
+
+    if (!installedRecord && !manifest) {
+      return null;
+    }
+
+    const fileName = docType === 'readme' ? 'README.md' : 'CHANGELOG.md';
+    if (installedRecord) {
+      const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+      const installDir = installedRecord.installDir ?? `${normAddonsDir}/${installedRecord.id}`;
+
+      let installDirReal: string | null = null;
+      try {
+        installDirReal = await this.fs.realpath(installDir);
+      } catch (err) {
+        if (getErrCode(err) !== 'ENOENT') {
+          throw err;
+        }
+      }
+
+      if (installDirReal !== null) {
+        const normInstallDirReal = installDirReal.replace(/\\/g, '/').replace(/\/+$/, '');
+        const candidate = `${normInstallDirReal}/${fileName}`;
+
+        let candidateReal: string | null = null;
+        let docStat: Awaited<ReturnType<IAddonFileSystem['stat']>> | null = null;
+        let isSymlink = false;
+
+        try {
+          candidateReal = await this.fs.realpath(candidate);
+          const candidateLstat = await this.fs.lstat(candidate);
+          isSymlink = candidateLstat.isSymbolicLink();
+          if (!isSymlink && isStrictlyContained(normInstallDirReal, candidateReal)) {
+            docStat = await this.fs.stat(candidateReal);
+          }
+        } catch (err) {
+          if (getErrCode(err) !== 'ENOENT') {
+            throw err;
+          }
+          candidateReal = null;
+          docStat = null;
+        }
+
+        if (candidateReal !== null) {
+          if (isSymlink || !isStrictlyContained(normInstallDirReal, candidateReal)) {
+            throw new AddonError(
+              'PATH_CONTAINMENT_VIOLATION',
+              `Local ${fileName} violates add-on directory containment`,
+              { operation: 'addons.getDoc.local', addonId }
+            );
+          }
+
+          if (docStat !== null) {
+            if (!docStat.isFile()) {
+              throw new AddonError(
+                'PATH_CONTAINMENT_VIOLATION',
+                `Local ${fileName} is not a regular file`,
+                { operation: 'addons.getDoc.local', addonId }
+              );
+            }
+            if (docStat.size > MAX_ADDON_DOC_BYTES) {
+              throw new AddonError(
+                'ARCHIVE_LIMIT_EXCEEDED',
+                `Local ${fileName} size (${docStat.size}) exceeds ${MAX_ADDON_DOC_BYTES} bytes`,
+                { operation: 'addons.getDoc.local', addonId, maxBytes: MAX_ADDON_DOC_BYTES }
+              );
+            }
+            const content = await this.fs.readFile(candidateReal, 'utf8');
+            return typeof content === 'string' ? content : content.toString('utf8');
+          }
+        }
+      }
+    }
+
+    const remoteUrl = docType === 'readme' ? manifest?.readmeUrl : manifest?.changelogUrl;
+    if (!remoteUrl) {
+      return null;
+    }
+
+    const controller = new AbortController();
+    const disposeSignal = this.disposeAbortController.signal;
+    const onDisposeAbort = () => {
+      controller.abort(disposeSignal.reason ?? createAbortError('AddonHostService disposed'));
+    };
+    if (this.isDisposed || disposeSignal.aborted) {
+      onDisposeAbort();
+    } else {
+      disposeSignal.addEventListener('abort', onDisposeAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+      controller.abort(
+        new DOMException(
+          `Remote ${docType} fetch timed out after ${this.docFetchTimeoutMs}ms`,
+          'TimeoutError'
+        )
+      );
+    }, this.docFetchTimeoutMs);
+    timer.unref?.();
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let onStreamAbort: (() => void) | undefined;
+    let streamCompleted = false;
+
+    try {
+      controller.signal.throwIfAborted();
+
+      const response = await safeFetch(remoteUrl, {
+        fetchFn: this.fetchFn,
+        ssrfValidator: this.ssrfValidator,
+        timeoutMs: this.docFetchTimeoutMs,
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        console.warn('[ADDONS][GET_DOC] Remote doc fetch failed with non-2xx status:', {
+          addonId: sanitizeUserPaths(addonId),
+          docType,
+          status: response.status,
+        });
+        throw new AddonError(
+          'REGISTRY_FETCH_FAILED',
+          `Remote ${docType} fetch failed with HTTP ${response.status}`,
+          { operation: 'addons.getDoc.remote', status: response.status }
+        );
+      }
+
+      const contentLengthHeader = response.headers.get('content-length');
+      if (contentLengthHeader !== null && contentLengthHeader.trim().length > 0) {
+        const contentLength = Number(contentLengthHeader);
+        if (Number.isFinite(contentLength) && contentLength > MAX_DOC_BYTES_CONST) {
+          await response.body?.cancel().catch(() => {});
+          console.warn('[ADDONS][GET_DOC] Remote doc Content-Length exceeds limit:', {
+            addonId: sanitizeUserPaths(addonId),
+            docType,
+            maxBytes: MAX_ADDON_DOC_BYTES,
+            contentLength,
+          });
+          throw new AddonError(
+            'ARCHIVE_LIMIT_EXCEEDED',
+            `Remote ${docType} Content-Length (${contentLength}) exceeds ${MAX_ADDON_DOC_BYTES} bytes`,
+            { operation: 'addons.getDoc.remote', maxBytes: MAX_ADDON_DOC_BYTES }
+          );
+        }
+      }
+
+      if (!response.body) {
+        return '';
+      }
+
+      reader = response.body.getReader();
+      const activeReader = reader;
+      onStreamAbort = () => {
+        void activeReader.cancel(controller.signal.reason).catch(() => {});
+      };
+      if (controller.signal.aborted) {
+        onStreamAbort();
+      } else {
+        controller.signal.addEventListener('abort', onStreamAbort, { once: true });
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      while (true) {
+        controller.signal.throwIfAborted();
+        const { done, value } = await this.readChunkWithAbort(activeReader, controller.signal);
+        if (done) {
+          streamCompleted = true;
+          break;
+        }
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_ADDON_DOC_BYTES) {
+            console.warn('[ADDONS][GET_DOC] Remote doc stream exceeded maximum byte cap:', {
+              addonId: sanitizeUserPaths(addonId),
+              docType,
+              maxBytes: MAX_ADDON_DOC_BYTES,
+            });
+            throw new AddonError(
+              'ARCHIVE_LIMIT_EXCEEDED',
+              `Remote ${docType} response exceeded ${MAX_ADDON_DOC_BYTES} bytes`,
+              { operation: 'addons.getDoc.remote', maxBytes: MAX_ADDON_DOC_BYTES }
+            );
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+      }
+
+      controller.signal.throwIfAborted();
+      return Buffer.concat(chunks, totalBytes).toString('utf8');
+    } finally {
+      clearTimeout(timer);
+      disposeSignal.removeEventListener('abort', onDisposeAbort);
+      if (onStreamAbort) {
+        controller.signal.removeEventListener('abort', onStreamAbort);
+      }
+      if (reader) {
+        if (!streamCompleted) {
+          await reader.cancel().catch(() => {});
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore if lock was already released
+        }
+      }
+    }
+  }
+
+  public async listSentRequests(): Promise<SentRequestRecord[]> {
+    return this.sentRequestsStore.list();
+  }
+
+  public async createSentRequest(input: CreateSentRequestInput): Promise<CreateSentRequestResult> {
+    return this.sentRequestsStore.create(input);
+  }
+
+  public async updateSentRequestIssueUrl(
+    id: string,
+    issueUrl: string | null
+  ): Promise<SentRequestRecord> {
+    return this.sentRequestsStore.updateIssueUrl(id, issueUrl);
+  }
+
+  public async deleteSentRequest(id: string): Promise<boolean> {
+    return this.sentRequestsStore.delete(id);
+  }
+}
+
+const MAX_DOC_BYTES_CONST = MAX_ADDON_DOC_BYTES;

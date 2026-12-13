@@ -1,5 +1,6 @@
 import { App, IpcMain, Shell } from 'electron';
 import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
+import type { AddonHostService } from '../addons/addon-host-service';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
 
 export interface RegisterIpcOptions {
@@ -19,6 +20,7 @@ export interface RegisterIpcOptions {
     saveEditorTranslationOrchestrator?: SaveEditorTranslationOrchestrator;
     bergamotModelManager?: BergamotModelManager;
     bergamotWorkerHost?: BergamotWorkerHost;
+    addonHostService?: AddonHostService;
     translationService: any;
     startupServices: any;
     defaultGamesDir: string;

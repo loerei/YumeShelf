@@ -523,5 +523,129 @@ describe('RpgMakerRgssSaveCodec & Schema Projection', () => {
       assert.equal((((reMutGen as RubyObject)['@list'] as RubyInteger[])[1]).value, 77);
       assert.equal((reMutGen as RubyObject)['@sjis'], 'UpdatedName');
     });
+
+    it('synthesizes named unowned RGSS catalog entries in standard mode without polluting generic saves', async () => {
+      const stdRaw = createSyntheticRgssSave();
+      const stdDecoded = await RpgMakerRgssSaveCodec.decode(stdRaw, { fileName: 'Save01.rvdata2' });
+      const metadata: SaveMetadataDto = {
+        variables: [null, 'Hero HP', '', '   ', null, '   ', 'Secret Counter'],
+        switches: [null, 'Intro Done', '', 'Boss Defeated', '', 'Hidden Flag'],
+        items: { '0': 'Zero Ignored', '1': 'Potion', '5': 'Rare Elixir', '6': '   ', ['__proto__']: 'Bad' },
+        weapons: { '1': 'Bronze Sword', '2': 'Excalibur' },
+        armors: { '2': 'Iron Shield', '4': '' },
+      };
+
+      const stdDto = extractSaveSchema('rpg-maker-rgss', stdDecoded, { metadata });
+      const stdMap = new Map(stdDto.fields.map((f) => [f.id, f]));
+
+      // Owned entries preserve save values and metadata labels without duplication
+      assert.equal(stdMap.get('items:1')?.value, 5);
+      assert.equal(stdMap.get('items:1')?.label, 'Potion');
+      assert.equal(stdDto.fields.filter((f) => f.id === 'items:1').length, 1);
+      assert.equal(stdMap.get('switches:3')?.value, true);
+      assert.equal(stdMap.get('switches:3')?.label, 'Boss Defeated');
+
+      // Unowned / unset named entries are synthesized across all 5 categories
+      assert.equal(stdMap.get('items:5')?.value, 0);
+      assert.equal(stdMap.get('items:5')?.label, 'Rare Elixir');
+      assert.equal(stdMap.get('weapons:1')?.value, 0);
+      assert.equal(stdMap.get('weapons:1')?.label, 'Bronze Sword');
+      assert.equal(stdMap.get('weapons:2')?.value, 0);
+      assert.equal(stdMap.get('weapons:2')?.label, 'Excalibur');
+      assert.equal(stdMap.get('armors:2')?.value, 0);
+      assert.equal(stdMap.get('armors:2')?.label, 'Iron Shield');
+      assert.equal(stdMap.get('variables:6')?.value, 0);
+      assert.equal(stdMap.get('variables:6')?.label, 'Secret Counter');
+      assert.equal(stdMap.get('switches:5')?.value, false);
+      assert.equal(stdMap.get('switches:5')?.label, 'Hidden Flag');
+
+      // Blank, zero, and dangerous metadata entries are skipped
+      assert.equal(stdMap.has('items:0'), false);
+      assert.equal(stdMap.has('items:6'), false);
+      assert.equal(stdMap.has('items:__proto__'), false);
+      assert.equal(stdMap.has('armors:4'), false);
+      assert.equal(stdMap.has('variables:5'), false);
+      assert.equal(stdMap.has('switches:4'), false);
+
+      // Generic-mode RGSS saves are never polluted with catalog entries
+      const genericRoot = new RubyObject(Symbol.for('CustomConfig'));
+      genericRoot['@volume'] = new RubyInteger(80);
+      const genericRaw = dumpAllRubyMarshal([genericRoot]);
+      const genericDecoded = await RpgMakerRgssSaveCodec.decode(genericRaw, { fileName: 'Config.rvdata2' });
+      const genericDto = extractSaveSchema('rpg-maker-rgss', genericDecoded, { metadata });
+      const genericMap = new Map(genericDto.fields.map((f) => [f.id, f]));
+      assert.equal(genericMap.get('variables:volume')?.value, 80);
+      assert.equal(genericMap.has('items:5'), false);
+      assert.equal(genericMap.has('weapons:2'), false);
+      assert.equal(genericMap.has('armors:2'), false);
+      assert.equal(genericMap.has('variables:6'), false);
+      assert.equal(genericMap.has('switches:5'), false);
+    });
+
+    it('truncates RGSS inventory quantities and deletes keys from RubyHash when updated to <= 0', async () => {
+      const baseStd = createSyntheticRgssSave();
+      const baseStreams = loadAllRubyMarshal(baseStd, { hash: 'wrap', numeric: 'wrap' });
+      const baseParty = baseStreams[4] as RubyObject;
+      (baseParty['@weapons'] as RubyHash).set(new RubyInteger(2), new RubyInteger(1));
+      (baseParty['@armors'] as RubyHash).set(new RubyInteger(3), new RubyInteger(2));
+      const seededRaw = dumpAllRubyMarshal(baseStreams);
+
+      const updatedRaw = await applySaveUpdates(
+        'rpg-maker-rgss',
+        seededRaw,
+        {
+          'items:1': 0, // existing owned item -> delete from RubyHash
+          'items:5': 3.9, // unowned item -> insert integer key 5 with truncated qty 3
+          'items:7': 0.9, // unowned item truncated to 0 -> do not insert
+          'weapons:2': -4, // negative qty -> delete from RubyHash
+          'armors:3': 0, // zero qty -> delete from RubyHash
+          'armors:4': 2.5, // unowned armor -> insert integer key 4 with truncated qty 2
+        },
+        { fileName: 'Save01.rvdata2' }
+      );
+
+      const reStreams = loadAllRubyMarshal(updatedRaw, { hash: 'wrap', numeric: 'wrap' });
+      const reParty = reStreams[4] as RubyObject;
+      const getHashEntry = (hash: RubyHash, id: number): { key: unknown; val: unknown } | undefined => {
+        for (const [k, v] of hash.entries()) {
+          if ((k instanceof RubyInteger ? Number(k.value) : k) === id) {
+            return { key: k, val: v };
+          }
+        }
+        return undefined;
+      };
+
+      const reItems = reParty['@items'] as RubyHash;
+      assert.equal(getHashEntry(reItems, 1), undefined);
+      assert.equal(getHashEntry(reItems, 7), undefined);
+      const item5 = getHashEntry(reItems, 5);
+      assert.ok(item5);
+      assert.ok(item5.key instanceof RubyInteger);
+      assert.equal(item5.key.value, 5);
+      assert.ok(item5.val instanceof RubyInteger);
+      assert.equal(item5.val.value, 3);
+
+      const reWeapons = reParty['@weapons'] as RubyHash;
+      assert.equal(getHashEntry(reWeapons, 2), undefined);
+
+      const reArmors = reParty['@armors'] as RubyHash;
+      assert.equal(getHashEntry(reArmors, 3), undefined);
+      const armor4 = getHashEntry(reArmors, 4);
+      assert.ok(armor4);
+      assert.ok(armor4.key instanceof RubyInteger);
+      assert.equal(armor4.key.value, 4);
+      assert.ok(armor4.val instanceof RubyInteger);
+      assert.equal(armor4.val.value, 2);
+
+      // Re-decoding via codec confirms deleted entries are absent from DTO
+      const reDecoded = await RpgMakerRgssSaveCodec.decode(updatedRaw, { fileName: 'Save01.rvdata2' });
+      const rePartyDto = reDecoded.party as Record<string, Record<string, unknown>>;
+      assert.equal(Object.hasOwn(rePartyDto.items, '1'), false);
+      assert.equal(Object.hasOwn(rePartyDto.items, '7'), false);
+      assert.equal(rePartyDto.items['5'], 3);
+      assert.equal(Object.hasOwn(rePartyDto.weapons, '2'), false);
+      assert.equal(Object.hasOwn(rePartyDto.armors, '3'), false);
+      assert.equal(rePartyDto.armors['4'], 2);
+    });
   });
 });

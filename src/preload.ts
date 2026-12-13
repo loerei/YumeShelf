@@ -3,6 +3,7 @@ import type { GameAddonConfig, LibraryConfig } from './shared/types/game';
 import type {
     AddonDocType,
     AddonInstallProgressEvent,
+    AddonTaskEvent,
     AppUpdateStatusPayload,
     BergamotDownloadProgressEvent,
     BootStatusPayload,
@@ -10,6 +11,7 @@ import type {
     ElectronAPI,
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
+    RunAddonTaskIpcInput,
     TranslationStatusPayload,
 } from './shared/types/ipc';
 
@@ -208,7 +210,21 @@ const api: ElectronAPI = {
     setAddonCredential: (addonId: string, key: string, value: string) =>
         ipcRenderer.invoke('addons:credentials-set', { addonId, key, value }),
     deleteAddonCredential: (addonId: string, key: string) =>
-        ipcRenderer.invoke('addons:credentials-delete', { addonId, key })
+        ipcRenderer.invoke('addons:credentials-delete', { addonId, key }),
+    runAddonTask: (params: RunAddonTaskIpcInput) =>
+        ipcRenderer.invoke('addons:task-run', params),
+    cancelAddonTask: (taskId: string) =>
+        ipcRenderer.invoke('addons:task-cancel', { taskId }),
+    listAddonTasks: () =>
+        ipcRenderer.invoke('addons:task-list'),
+    onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: AddonTaskEvent) =>
+            callback(payload);
+        ipcRenderer.on('addons:task-event', handler);
+        return () => {
+            ipcRenderer.removeListener('addons:task-event', handler);
+        };
+    },
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

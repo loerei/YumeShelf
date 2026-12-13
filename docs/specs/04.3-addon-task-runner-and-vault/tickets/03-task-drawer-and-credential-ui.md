@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Task Runner IPC Channels & Preload Bridge**:
+- [x] 1. **Task Runner IPC Channels & Preload Bridge**:
   - **Files:** **[MODIFY]** [addons.controller.ts](file:///d:/Projects/YumeShelf/src/main/ipc/controllers/addons.controller.ts), **[MODIFY]** [addons.controller.test.ts](file:///d:/Projects/YumeShelf/src/main/ipc/controllers/addons.controller.test.ts), **[MODIFY]** [preload.ts](file:///d:/Projects/YumeShelf/src/preload.ts), **[MODIFY]** [ipc.d.ts](file:///d:/Projects/YumeShelf/src/shared/types/ipc.d.ts)
   - Register validated IPC handlers in `AddonsIpcController` with `assertAllowedSenderFrame`:
     - `addons:task-run`: validates `{ gameKey, addonId, actionId, inputs? }` (strict plain object, safe keys, bounded scalar inputs) and delegates to `addonHostService.enqueueAddonTask(...)` (which enforces `action.inputSchema` allowlist validation via `validateTaskActionInputs`).
@@ -147,7 +147,7 @@ planned
   - Add all new task drawer and conflict-guard i18n keys with full 5-locale parity (`en`, `ja`, `zh`, `vi`, `en.sample.json`).
 
 ## Acceptance Criteria
-- [ ] `AddonsIpcController` validates `addons:task-run`, `addons:task-cancel`, and `addons:task-list` payloads, enforces `assertAllowedSenderFrame`, and broadcasts `addons:task-event` exclusively to non-destroyed `BrowserWindow` instances via the injected `browserWindow` seam.
+- [x] `AddonsIpcController` validates `addons:task-run`, `addons:task-cancel`, and `addons:task-list` payloads, enforces `assertAllowedSenderFrame`, and broadcasts `addons:task-event` exclusively to non-destroyed `BrowserWindow` instances via the injected `browserWindow` seam.
 - [ ] `FloatingTaskDrawer` hydrates existing tasks on mount via the shared `useSyncExternalStore` store, renders live progress and queue updates without blocking library interaction or re-rendering `AppShell` / `LibraryGrid` on progress ticks (`useBlockingAddonGameKeys` preserves `ReadonlySet<string>` reference identity across `running` progress events and unsubscribes cleanly when the last subscriber unmounts), and cancels both queued and active tasks via IPC.
 - [ ] *Given* keyboard focus is on an active task's Cancel button, *when* Cancel is clicked and `cancelTask` is pending, *then* the button sets `aria-disabled="true"` (without native `disabled`), retains `document.activeElement`, blocks duplicate clicks, and resets `aria-disabled="false"` in `finally` (surfacing a sanitized error notification if `cancelTask` rejects).
 - [ ] *Given* keyboard focus is on the Cancel button of queued task `k` (keyed by `task.taskId`), *when* task `k` is cancelled and removed, *then* focus transfers synchronously via `queueMicrotask` to queued task `k+1` (or `k-1`, or the drawer header toggle) with zero drop to `document.body`.

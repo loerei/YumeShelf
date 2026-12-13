@@ -8,7 +8,7 @@ import type {
   GameAddonCompatibilityIpcEntry,
 } from '../../../shared/types/ipc';
 import { LibraryStateProvider } from '../../context/LibraryStateContext';
-import { OverlayProvider } from '../../providers/OverlayProvider';
+import { OverlayProvider, useOverlay } from '../../providers/OverlayProvider';
 import { createUiRuntimeState } from '../../state/ui-runtime-state';
 import { AddonsManagerModal } from './AddonsManagerModal';
 
@@ -228,5 +228,171 @@ describe('AddonsGameTab (via AddonsManagerModal)', () => {
     } finally {
       document.removeEventListener('click', docClickSpy);
     }
+  });
+
+  it('renders task action trigger buttons (no enable checkbox) for strategy="task" add-ons, honors isGameRunning aria-disabled lock, opens AddonTaskInputModal for parameterized actions, and checks credentials / dispatches non-parameterized actions', async () => {
+    const store = createUiRuntimeState();
+    store.setAllGames([
+      {
+        gameKey: 'game-rpgm-1',
+        gameId: '200',
+        name: 'RPGM Game',
+        engine: 'RPGM',
+        isRunning: false,
+        addons: [],
+      },
+    ]);
+
+    const taskManifest: AddonManifest = {
+      manifestVersion: 1,
+      id: 'addon-task-tool',
+      name: 'RPGM Pre-Translator',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Batch translates RPGM files.',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'task',
+      variants: [
+        {
+          downloadUrl: 'https://example.com/tool.zip',
+          sha256: 'a'.repeat(64),
+          entryPoint: 'tool.exe',
+        },
+      ],
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+      actions: [
+        {
+          id: 'translate',
+          label: 'Pre-Translate',
+          argsTemplate: ['--lang', '{{input.lang}}'],
+          inputSchema: [{ key: 'lang', type: 'string', label: 'Language', required: true }],
+        },
+        {
+          id: 'revert',
+          label: 'Revert',
+          argsTemplate: ['--revert'],
+        },
+        {
+          id: 'inspect',
+          label: 'Inspect',
+          argsTemplate: ['--inspect'],
+          mutatesGameFiles: false,
+        },
+      ],
+    };
+
+    const taskRecord = makeInstalled({
+      id: 'addon-task-tool',
+      version: '1.0.0',
+      manifest: taskManifest,
+    });
+
+    const getAddonCredentialsStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ persistenceMode: 'os-keychain' as const, configured: { apiKey: false } })
+      .mockResolvedValue({ persistenceMode: 'os-keychain' as const, configured: { apiKey: true } });
+    const runAddonTask = vi.fn(async () => ({ taskId: 't-1' }));
+
+    const api = {
+      getAppVersion: vi.fn(async () => '2.10.0'),
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [taskManifest],
+        lastSyncedAt: '2026-06-01T00:00:00.000Z',
+        offline: false,
+      })),
+      listInstalledAddons: vi.fn(async () => [taskRecord]),
+      listAddonsForGame: vi.fn(async () => [{ record: taskRecord, compatibility: 'exact' as const }]),
+      installAddon: vi.fn(async () => taskRecord),
+      uninstallAddon: vi.fn(async () => ({ ok: true as const })),
+      setAddonPinned: vi.fn(async () => [taskRecord]),
+      setGameAddonConfig: vi.fn(async () => []),
+      onAddonInstallProgress: vi.fn(() => () => {}),
+      listSentAddonRequests: vi.fn(async () => []),
+      getAddonCredentialsStatus,
+      runAddonTask,
+    } as unknown as Partial<ElectronAPI>;
+
+    function OverlayProbe() {
+      const { getModalPayload } = useOverlay();
+      const payload = getModalPayload('addon-task-input');
+      return (
+        <div data-testid="task-modal-probe">
+          {payload ? `${payload.addonId}:${payload.action.id}` : 'none'}
+        </div>
+      );
+    }
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <OverlayProbe />
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            gameKey="game-rpgm-1"
+            initialTab="game"
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    const taskRow = await screen.findByTestId('game-addon-row-addon-task-tool');
+    // No launch-bound enable checkbox on strategy="task" row
+    expect(within(taskRow).queryByRole('checkbox')).toBeNull();
+
+    const translateBtn = screen.getByTestId('task-action-btn-addon-task-tool-translate');
+    const revertBtn = screen.getByTestId('task-action-btn-addon-task-tool-revert');
+    const inspectBtn = screen.getByTestId('task-action-btn-addon-task-tool-inspect');
+
+    // Parameterized action opens addon-task-input modal via OverlayProvider
+    fireEvent.click(translateBtn);
+    expect(screen.getByTestId('task-modal-probe')).toHaveTextContent('addon-task-tool:translate');
+
+    // Non-parameterized action with missing credentials surfaces inline prompt + Settings deep-link
+    await act(async () => {
+      fireEvent.click(revertBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(runAddonTask).not.toHaveBeenCalled();
+    expect(screen.getByTestId('addons-game-tab-missing-credentials')).toHaveTextContent('API Key');
+
+    // Second click (now credentials configured) dispatches runAddonTask directly
+    await act(async () => {
+      fireEvent.click(revertBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(runAddonTask).toHaveBeenCalledWith({
+      gameKey: 'game-rpgm-1',
+      addonId: 'addon-task-tool',
+      actionId: 'revert',
+    });
+
+    // Running game locks mutating actions via aria-disabled (focusable) while leaving read-only Inspect enabled
+    act(() => {
+      store.setGameRunning('game-rpgm-1', true);
+    });
+    expect(revertBtn).toHaveAttribute('aria-disabled', 'true');
+    expect((revertBtn as HTMLButtonElement).disabled).toBe(false);
+    expect(revertBtn).toHaveAttribute('title', 'Stop the game before changing add-ons.');
+    expect(inspectBtn).toHaveAttribute('aria-disabled', 'false');
+
+    runAddonTask.mockClear();
+    fireEvent.click(revertBtn);
+    expect(runAddonTask).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(inspectBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(runAddonTask).toHaveBeenCalledWith({
+      gameKey: 'game-rpgm-1',
+      addonId: 'addon-task-tool',
+      actionId: 'inspect',
+    });
   });
 });

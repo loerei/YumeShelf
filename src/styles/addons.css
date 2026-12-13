@@ -956,3 +956,90 @@
   background: var(--accent);
   flex-shrink: 0;
 }
+
+/* Add-on Credentials Section & Task Input Modal */
+.addons-settings-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.addons-credentials-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  min-width: 0;
+}
+
+.addons-credentials-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.addons-credentials-heading {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.addons-credentials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.addons-credential-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+.addons-credential-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.addons-credential-controls .addons-form-input {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-task-action-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.addons-task-input-modal-panel {
+  width: min(32rem, 92vw);
+  max-width: 32rem;
+}
+
+.addons-task-input-form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.addons-task-input-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  min-width: 0;
+}

@@ -1066,6 +1066,57 @@ describe('AddonsManagerModal', () => {
     });
     expect(document.activeElement).toBe(screen.getByTestId('sent-requests-empty'));
   });
+
+  it('deep-links directly to focusAddonId Settings tab with AddonCredentialsSection when focusAddonId and initialDetailSubTab="settings" are provided', async () => {
+    const store = createUiRuntimeState();
+    const taskManifest = makeManifest({
+      id: 'addon-cred-target',
+      name: 'Credentialed Tool',
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+    });
+    const installedRecord = makeInstalled({
+      id: 'addon-cred-target',
+      version: '1.2.0',
+      manifest: taskManifest,
+    });
+
+    const getAddonCredentialsStatus = vi.fn(async () => ({
+      persistenceMode: 'os-keychain' as const,
+      configured: { apiKey: false },
+    }));
+
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => [installedRecord]),
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [taskManifest],
+        lastSyncedAt: '2026-06-01T12:00:00.000Z',
+        offline: false,
+      })),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            focusAddonId="addon-cred-target"
+            initialDetailSubTab="settings"
+            electronAPI={{ ...api, getAddonCredentialsStatus }}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    const credSection = await screen.findByTestId('addon-credentials-section');
+    expect(credSection).toBeInTheDocument();
+    expect(screen.getByTestId('addons-sidebar-detail-tab')).toHaveClass('is-active');
+    expect(screen.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+    expect(getAddonCredentialsStatus).toHaveBeenCalledWith('addon-cred-target');
+    expect(await screen.findByTestId('addon-credential-status-apiKey')).toHaveTextContent(
+      'Not configured'
+    );
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {

@@ -470,6 +470,84 @@ export function useLibraryActions({
             }
             break;
           }
+          case 'run-addon-task': {
+            const addonId = payload?.addonId;
+            const taskAction = payload?.taskAction;
+            if (!key || !addonId || !taskAction) return;
+            const addonName = payload?.addonName || addonId;
+            const gameName = game.name || game.title || game.folderName || key;
+            const credentialsSchema = payload?.credentialsSchema;
+
+            if (taskAction.inputSchema && taskAction.inputSchema.length > 0) {
+              openModal('addon-task-input', {
+                gameKey: key,
+                gameName,
+                addonId,
+                addonName,
+                action: taskAction,
+                credentialsSchema,
+              });
+              break;
+            }
+
+            const requiredCreds = (credentialsSchema ?? []).filter((f) => f.required);
+            if (requiredCreds.length > 0 && api?.getAddonCredentialsStatus) {
+              try {
+                const status = await api.getAddonCredentialsStatus(addonId);
+                const configured = status?.configured ?? {};
+                const hasMissing = requiredCreds.some((f) => !configured[f.key]);
+                if (hasMissing) {
+                  openModal('addon-task-input', {
+                    gameKey: key,
+                    gameName,
+                    addonId,
+                    addonName,
+                    action: taskAction,
+                    credentialsSchema,
+                  });
+                  break;
+                }
+              } catch {
+                // Fall through to runAddonTask so backend performs authoritative check
+              }
+            }
+
+            if (!api?.runAddonTask) return;
+            try {
+              await api.runAddonTask({
+                gameKey: key,
+                addonId,
+                actionId: taskAction.id,
+              });
+              showToast(`Started ${taskAction.label} for ${gameName}.`);
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code ?? '')
+                  : '';
+              const msg = err instanceof Error ? err.message : String(err ?? '');
+              if (code === 'CREDENTIAL_MISSING' || msg.includes('CREDENTIAL_MISSING')) {
+                openModal('addon-task-input', {
+                  gameKey: key,
+                  gameName,
+                  addonId,
+                  addonName,
+                  action: taskAction,
+                  credentialsSchema,
+                });
+              } else if (
+                code === 'TASK_GAME_ACTIVE_CONFLICT' ||
+                msg.includes('TASK_GAME_ACTIVE_CONFLICT')
+              ) {
+                showToast('Cannot run this task while the game is running.');
+              } else if (code === 'TASK_QUEUE_FULL' || msg.includes('TASK_QUEUE_FULL')) {
+                showToast('Task queue is full. Wait for existing tasks to finish.');
+              } else {
+                showToast(`Failed to start task: ${sanitizeUserPaths(msg) || 'Unknown error'}`);
+              }
+            }
+            break;
+          }
           case 'toggle-live-tl': {
             if (!key || !api?.toggleAutoTranslate) return;
             const nextAutoTranslate = await api.toggleAutoTranslate(key);

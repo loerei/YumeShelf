@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import type { GameAddonConfig } from '@yumeshelf/addons';
+import type {
+  AddonActionSpec,
+  AddonCredentialField,
+  GameAddonConfig,
+} from '@yumeshelf/addons';
 import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import type { LocaleStrings } from '../i18n/locale-strings';
 
@@ -11,6 +15,12 @@ export interface GameCardAddonsSubmenuProps {
   readonly strings: LocaleStrings;
   readonly onManageAddons: () => void;
   readonly onToggleAddon: (addonId: string, nextEnabled: boolean) => void;
+  readonly onTriggerTaskAction?: (
+    addonId: string,
+    addonName: string,
+    action: AddonActionSpec,
+    credentialsSchema?: readonly AddonCredentialField[]
+  ) => void;
 }
 
 export function GameCardAddonsSubmenu({
@@ -21,6 +31,7 @@ export function GameCardAddonsSubmenu({
   strings,
   onManageAddons,
   onToggleAddon,
+  onTriggerTaskAction,
 }: GameCardAddonsSubmenuProps): React.ReactElement {
   const [isPinnedOpen, setIsPinnedOpen] = useState(false);
 
@@ -130,12 +141,51 @@ export function GameCardAddonsSubmenu({
               <span>{strings.action_pinned_addons_empty || 'No pinned add-ons'}</span>
             </button>
           ) : (
-            compatiblePinned.map((entry) => {
+            compatiblePinned.flatMap((entry) => {
               const addonId = entry.record.id;
               const name = entry.record.manifest?.name || addonId;
+
+              if (entry.record.manifest?.strategy === 'task') {
+                const credsSchema = entry.record.manifest.credentialsSchema;
+                return entry.record.manifest.actions.map((action) => {
+                  const isMutating = action.mutatesGameFiles !== false;
+                  const isLocked = isGameRunning && isMutating;
+
+                  return (
+                    <button
+                      key={`${addonId}:${action.id}`}
+                      type="button"
+                      role="menuitem"
+                      aria-disabled={isLocked || undefined}
+                      disabled={isLocked}
+                      title={isLocked ? strings.addons_game_running_lock : action.description}
+                      className={`dropdown-item action-pinned-addon-item action-pinned-task-item${isLocked ? ' disabled' : ''}`}
+                      data-testid={`pinned-addon-task-${addonId}-${action.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        if (isLocked) return;
+                        onTriggerTaskAction?.(addonId, name, action, credsSchema);
+                      }}
+                    >
+                      <svg
+                        className="dropdown-item-icon"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        aria-hidden="true"
+                      >
+                        <polygon points="5 3 19 12 5 21 5 3" />
+                      </svg>
+                      <span>{`${name}: ${action.label}`}</span>
+                    </button>
+                  );
+                });
+              }
+
               const isEnabled = enabledById.get(addonId) ?? false;
 
-              return (
+              return [
                 <button
                   key={addonId}
                   type="button"
@@ -170,8 +220,8 @@ export function GameCardAddonsSubmenu({
                     )}
                   </svg>
                   <span>{name}</span>
-                </button>
-              );
+                </button>,
+              ];
             })
           )}
         </div>

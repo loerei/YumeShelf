@@ -482,4 +482,89 @@ describe('useLibraryActions', () => {
     });
     expect(showToast).toHaveBeenCalledWith(conflictMessage);
   });
+
+  it('handles run-addon-task: opens addon-task-input for parameterized actions or missing credentials, and dispatches runAddonTask directly when non-parameterized and ready', async () => {
+    const runAddonTask = vi.fn().mockResolvedValue({ taskId: 'task-99' });
+    const getAddonCredentialsStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ persistenceMode: 'os-keychain', configured: { apiKey: false } })
+      .mockResolvedValue({ persistenceMode: 'os-keychain', configured: { apiKey: true } });
+    const showToast = vi.fn();
+    const openModal = vi.fn();
+    const electronAPI = createMockElectronAPI({
+      runAddonTask,
+      getAddonCredentialsStatus,
+    });
+    const game = makeGame({ gameKey: 'game-rpg-1', name: 'Hero Quest' });
+
+    const { result } = setupHook({
+      electronAPI,
+      showToast,
+      openModal: openModal as unknown as OverlayContextValue['openModal'],
+    });
+
+    // 1. Parameterized action opens addon-task-input modal
+    const paramAction = {
+      id: 'translate',
+      label: 'Pre-Translate',
+      argsTemplate: ['--lang', '{{input.lang}}'],
+      inputSchema: [{ key: 'lang', type: 'string' as const, label: 'Lang', required: true }],
+    };
+    await act(async () => {
+      await result.current.handleMenuAction('run-addon-task', game, {
+        addonId: 'addon-tl',
+        addonName: 'Translator',
+        taskAction: paramAction,
+        credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+      });
+    });
+    expect(openModal).toHaveBeenCalledWith('addon-task-input', {
+      gameKey: 'game-rpg-1',
+      gameName: 'Hero Quest',
+      addonId: 'addon-tl',
+      addonName: 'Translator',
+      action: paramAction,
+      credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+    });
+    expect(runAddonTask).not.toHaveBeenCalled();
+
+    // 2. Non-parameterized action with missing required credential opens addon-task-input prompt
+    openModal.mockClear();
+    const simpleAction = {
+      id: 'revert',
+      label: 'Revert',
+      argsTemplate: ['--revert'],
+    };
+    await act(async () => {
+      await result.current.handleMenuAction('run-addon-task', game, {
+        addonId: 'addon-tl',
+        addonName: 'Translator',
+        taskAction: simpleAction,
+        credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+      });
+    });
+    expect(openModal).toHaveBeenCalledWith('addon-task-input', expect.objectContaining({
+      addonId: 'addon-tl',
+      action: simpleAction,
+    }));
+    expect(runAddonTask).not.toHaveBeenCalled();
+
+    // 3. Non-parameterized action with configured credentials dispatches runAddonTask directly
+    openModal.mockClear();
+    await act(async () => {
+      await result.current.handleMenuAction('run-addon-task', game, {
+        addonId: 'addon-tl',
+        addonName: 'Translator',
+        taskAction: simpleAction,
+        credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+      });
+    });
+    expect(openModal).not.toHaveBeenCalled();
+    expect(runAddonTask).toHaveBeenCalledWith({
+      gameKey: 'game-rpg-1',
+      addonId: 'addon-tl',
+      actionId: 'revert',
+    });
+    expect(showToast).toHaveBeenCalledWith('Started Revert for Hero Quest.');
+  });
 });

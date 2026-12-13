@@ -8,6 +8,7 @@ import { LibraryGrid } from './components/LibraryGrid';
 import { MascotWidget } from './components/MascotWidget';
 import { AboutModal } from './components/modals/AboutModal';
 import { AddonsManagerModal } from './components/modals/AddonsManagerModal';
+import { AddonTaskInputModal } from './components/modals/AddonTaskInputModal';
 import { DuplicateStackModal } from './components/modals/DuplicateStackModal';
 import { LanguagePackModal } from './components/modals/LanguagePackModal';
 import { Modal } from './components/modals/Modal';
@@ -268,12 +269,36 @@ export function AppShell({
         fallbackFocusRef={gridContainerRef}
         showToast={showToast}
       />
+      {isModalOpen('addon-task-input') && getModalPayload('addon-task-input') && (
+        <AddonTaskInputModal
+          isOpen
+          gameKey={getModalPayload('addon-task-input')!.gameKey}
+          gameName={getModalPayload('addon-task-input')!.gameName}
+          addonId={getModalPayload('addon-task-input')!.addonId}
+          addonName={getModalPayload('addon-task-input')!.addonName}
+          action={getModalPayload('addon-task-input')!.action}
+          credentialsSchema={getModalPayload('addon-task-input')!.credentialsSchema}
+          fallbackFocusRef={gridContainerRef}
+          electronAPI={api}
+          showToast={showToast}
+          onClose={() => closeModal('addon-task-input')}
+          onOpenCredentialSettings={(focusAddonId) => {
+            closeModal('addon-task-input');
+            openModal('addons-manager', {
+              focusAddonId,
+              initialDetailSubTab: 'settings',
+            });
+          }}
+        />
+      )}
       {isModalOpen('addons-manager') && (
         <AddonsManagerModal
           isOpen
           onClose={() => closeModal('addons-manager')}
           gameKey={getModalPayload('addons-manager')?.gameKey}
           initialTab={getModalPayload('addons-manager')?.initialTab}
+          focusAddonId={getModalPayload('addons-manager')?.focusAddonId}
+          initialDetailSubTab={getModalPayload('addons-manager')?.initialDetailSubTab}
           fallbackFocusRef={gridContainerRef}
           electronAPI={api}
           showToast={showToast}

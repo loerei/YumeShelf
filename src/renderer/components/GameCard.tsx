@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
@@ -18,6 +19,7 @@ export type GameCardMenuAction =
   | 'reset-save-folder'
   | 'manage-addons'
   | 'toggle-addon'
+  | 'run-addon-task'
   | 'toggle-live-tl'
   | 'tl-sync'
   | 'toggle-bg'
@@ -27,7 +29,10 @@ export interface GameCardMenuPayload {
   readonly newName?: string;
   readonly targetLang?: string;
   readonly addonId?: string;
+  readonly addonName?: string;
   readonly enabled?: boolean;
+  readonly taskAction?: AddonActionSpec;
+  readonly credentialsSchema?: readonly AddonCredentialField[];
 }
 
 export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -579,6 +584,14 @@ export const GameCard = React.memo(
                   onManageAddons={() => handleMenuSelect('manage-addons')}
                   onToggleAddon={(addonId, enabled) =>
                     handleMenuSelect('toggle-addon', { addonId, enabled })
+                  }
+                  onTriggerTaskAction={(addonId, addonName, taskAction, credentialsSchema) =>
+                    handleMenuSelect('run-addon-task', {
+                      addonId,
+                      addonName,
+                      taskAction,
+                      credentialsSchema,
+                    })
                   }
                 />
 

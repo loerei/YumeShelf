@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { sanitizeUserPaths } from '../shared/path-sanitizer';
 import type { ElectronAPI } from '../shared/types/ipc';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { FloatingTaskDrawer } from './components/FloatingTaskDrawer';
 import { Header } from './components/Header';
 import { LibraryGrid } from './components/LibraryGrid';
 import { MascotWidget } from './components/MascotWidget';
@@ -254,6 +255,11 @@ export function AppShell({
         onMenuAction={handleMenuAction}
       />
       <MascotWidget />
+      <FloatingTaskDrawer
+        electronAPI={api}
+        fallbackFocusRef={gridContainerRef}
+        showToast={showToast}
+      />
       {isModalOpen('addons-manager') && (
         <AddonsManagerModal
           isOpen

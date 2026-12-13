@@ -91,6 +91,20 @@ export {
 } from './companion-supervisor.js';
 
 export {
+  DEFAULT_MAX_LINE_BUFFER_BYTES,
+  LineBufferedProgressParser,
+  MAX_TASK_STEP_CHARS,
+  interpolateTaskArgs,
+  truncateTaskStep,
+  validateTaskActionInputs,
+  type LineBufferedProgressParserOptions,
+  type TaskActionInputValue,
+  type TaskInterpolationBuiltIns,
+  type TaskInterpolationContext,
+  type TaskProgressUpdate,
+} from './task-parser.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonActionInputField,

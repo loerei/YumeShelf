@@ -25,6 +25,10 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'LocalArchiveImporter',
       'AddonLifecycleEngine',
       'CompanionSupervisor',
+      'TaskRunnerService',
+      'interpolateTaskArgs',
+      'validateTaskActionInputs',
+      'LineBufferedProgressParser',
     ] as const;
 
     for (const key of requiredExports) {

@@ -105,6 +105,23 @@ export {
 } from './task-parser.js';
 
 export {
+  DEFAULT_MAX_QUEUE_LENGTH,
+  DEFAULT_MAX_RECENT_HISTORY,
+  MAX_STDERR_TAIL_BYTES,
+  MAX_TASK_ERROR_CHARS,
+  TASK_PROGRESS_THROTTLE_MS,
+  TaskRunnerService,
+  createDefaultKillTreeFn,
+  type DefaultKillTreeOptions,
+  type ProcessKillFn,
+  type TaskEnqueueRequest,
+  type TaskResolvedEnv,
+  type TaskRunnerServiceOptions,
+  type TaskSpawnFn,
+  type TaskSpawnOptions,
+} from './task-runner.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonActionInputField,

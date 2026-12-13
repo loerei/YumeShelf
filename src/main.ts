@@ -20,6 +20,7 @@ import { createPlaytimeSessionManager } from './main/playtime-session-manager';
 import * as saveFolderResolver from './main/save-folder-resolver/index';
 import { createStartupServices } from './main/startup';
 import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandler } from './main/window/app-lifecycle';
+import { AddonCredentialVault } from './main/addons/addon-credential-vault';
 import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
@@ -209,11 +210,16 @@ const iconPipeline = createIconPipeline({
 });
 
 const addonsDir = path.join(app.getPath('userData'), 'addons');
+const addonCredentialVault = new AddonCredentialVault({
+    safeStorage,
+    credentialsFilePath: path.join(app.getPath('userData'), 'credentials.enc')
+});
 const addonHostService = new AddonHostService({
     addonsDir,
     appVersion: app.getVersion(),
     libraryState,
-    playtimeSessionManager
+    playtimeSessionManager,
+    credentialVault: addonCredentialVault
 });
 
 logBootDiagnostics(app);

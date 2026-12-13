@@ -20,9 +20,11 @@ export {
 
 export {
   compareSemver,
+  isBlockedCredentialEnvVar,
   isValidSemver,
   parseAddonManifest,
   parseSemver,
+  resolveCredentialEnvVarName,
   type ParsedSemver,
 } from './manifest-parser.js';
 
@@ -91,14 +93,55 @@ export {
 } from './companion-supervisor.js';
 
 export {
+  DEFAULT_MAX_LINE_BUFFER_BYTES,
+  LineBufferedProgressParser,
+  MAX_TASK_STEP_CHARS,
+  createSecretRedactor,
+  interpolateTaskArgs,
+  redactSecretValues,
+  truncateTaskStep,
+  validateTaskActionInputs,
+  type LineBufferedProgressParserOptions,
+  type TaskActionInputValue,
+  type TaskInterpolationBuiltIns,
+  type TaskInterpolationContext,
+  type TaskProgressUpdate,
+} from './task-parser.js';
+
+export {
+  DEFAULT_MAX_QUEUE_LENGTH,
+  DEFAULT_MAX_RECENT_HISTORY,
+  MAX_STDERR_TAIL_BYTES,
+  MAX_TASK_ERROR_CHARS,
+  TASK_PROGRESS_THROTTLE_MS,
+  TaskRunnerService,
+  createDefaultKillTreeFn,
+  type DefaultKillTreeOptions,
+  type ProcessKillFn,
+  type TaskEnqueueRequest,
+  type TaskResolvedEnv,
+  type TaskRunnerServiceOptions,
+  type TaskSpawnFn,
+  type TaskSpawnOptions,
+} from './task-runner.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
+  type AddonActionInputField,
+  type AddonActionProgressFormat,
+  type AddonActionSpec,
   type AddonCategory,
   type AddonConfigField,
+  type AddonCredentialField,
   type AddonLogger,
   type AddonManifest,
   type AddonManifestBase,
   type AddonStrategy,
+  type AddonTaskBase,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
   type AddonVariantAsset,
   type CompanionVariantAsset,
   type CompositeVariantAsset,
@@ -108,4 +151,6 @@ export {
   type GameAddonConfig,
   type InstalledAddonRecord,
   type ShimVariantAsset,
+  type TaskAddonManifest,
+  type TaskVariantAsset,
 } from './types.js';

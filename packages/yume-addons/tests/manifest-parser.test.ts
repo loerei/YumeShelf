@@ -6,6 +6,7 @@ import {
   ShimFileCollisionError,
   compareSemver,
   isAddonError,
+  isBlockedCredentialEnvVar,
   isValidSemver,
   parseAddonManifest,
   type AddonManifest,
@@ -229,5 +230,334 @@ describe('parseAddonManifest', () => {
       ],
     };
     assert.equal(invalidShim.strategy, 'shim');
+  });
+
+  it('parses valid strategy: "task" manifest with actions, inputSchema, and progress formats', () => {
+    const manifest = parseAddonManifest(
+      makeBaseManifest({
+        id: 'rpgm-pre-translator',
+        strategy: 'task',
+        shimFiles: undefined,
+        entryPoint: 'bin/pre-translator.exe',
+        actions: [
+          {
+            id: 'pre-translate',
+            label: 'Pre-Translate',
+            description: 'Translate game scripts ahead of time',
+            argsTemplate: ['translate', '--dir', '{{gameDir}}', '--lang', '{{targetLang}}'],
+            inputSchema: [
+              {
+                key: 'targetLang',
+                type: 'select',
+                label: 'Target Language',
+                options: ['en', 'ja', 'zh'],
+                default: 'en',
+                required: true,
+              },
+              {
+                key: 'concurrency',
+                type: 'number',
+                label: 'Concurrency',
+                default: 4,
+              },
+            ],
+            progressFormat: 'json-stream',
+            mutatesGameFiles: true,
+            cancellable: true,
+          },
+          {
+            id: 'scan-only',
+            label: 'Scan Strings',
+            argsTemplate: ['scan', '{{gameDir}}'],
+            progressFormat: 'regex',
+            progressRegex: 'Progress:\\s*(\\d+)%(?:\\s*-\\s*(.+))?',
+            mutatesGameFiles: false,
+            cancellable: false,
+          },
+        ],
+      })
+    );
+
+    assert.equal(manifest.strategy, 'task');
+    if (manifest.strategy === 'task') {
+      assert.equal(manifest.variants.length, 1);
+      assert.equal(manifest.variants[0].entryPoint, 'bin/pre-translator.exe');
+      assert.equal(manifest.actions.length, 2);
+      assert.equal(manifest.actions[0].id, 'pre-translate');
+      assert.equal(manifest.actions[0].inputSchema?.[0].type, 'select');
+      assert.equal(manifest.actions[1].progressFormat, 'regex');
+      assert.equal(manifest.actions[1].mutatesGameFiles, false);
+      assert.equal(manifest.actions[1].cancellable, false);
+    }
+  });
+
+  it('rejects .bat and .cmd entryPoints on strategy: "task" manifests', () => {
+    for (const badEntry of ['run.bat', 'scripts/run.CMD', 'tool.Bat']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              strategy: 'task',
+              shimFiles: undefined,
+              entryPoint: badEntry,
+              actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+  });
+
+  it('rejects invalid task actions, duplicate ids, oversized argsTemplate, and bad inputSchema', () => {
+    const makeTask = (overrides: Record<string, unknown>) =>
+      makeBaseManifest({
+        strategy: 'task',
+        shimFiles: undefined,
+        entryPoint: 'bin/tool',
+        actions: [{ id: 'run', label: 'Run', argsTemplate: ['--ok'] }],
+        ...overrides,
+      });
+
+    // Empty actions
+    assert.throws(
+      () => parseAddonManifest(makeTask({ actions: [] })),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Duplicate action id
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTask({
+            actions: [
+              { id: 'dup', label: 'One', argsTemplate: [] },
+              { id: 'dup', label: 'Two', argsTemplate: [] },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Invalid action slug
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTask({
+            actions: [{ id: 'Bad_Slug!', label: 'Bad', argsTemplate: [] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // argsTemplate > 64 entries
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTask({
+            actions: [{ id: 'big', label: 'Big', argsTemplate: Array.from({ length: 65 }, () => 'x') }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // argsTemplate item > 1024 chars
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTask({
+            actions: [{ id: 'long', label: 'Long', argsTemplate: ['a'.repeat(1025)] }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // select input without options
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTask({
+            actions: [
+              {
+                id: 'run',
+                label: 'Run',
+                argsTemplate: [],
+                inputSchema: [{ key: 'mode', type: 'select', label: 'Mode', options: [] }],
+              },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
+
+  it('rejects invalid progressFormat, oversized progressRegex, and catastrophic ReDoS patterns', () => {
+    const makeRegexTask = (progressRegex: string | undefined, progressFormat: string = 'regex') =>
+      makeBaseManifest({
+        strategy: 'task',
+        shimFiles: undefined,
+        entryPoint: 'bin/tool',
+        actions: [
+          {
+            id: 'run',
+            label: 'Run',
+            argsTemplate: [],
+            progressFormat,
+            ...(progressRegex !== undefined ? { progressRegex } : {}),
+          },
+        ],
+      });
+
+    // Invalid progressFormat
+    assert.throws(
+      () => parseAddonManifest(makeRegexTask(undefined, 'xml')),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Missing progressRegex when progressFormat === 'regex'
+    assert.throws(
+      () => parseAddonManifest(makeRegexTask(undefined, 'regex')),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Oversized progressRegex (>= 256 chars)
+    assert.throws(
+      () => parseAddonManifest(makeRegexTask('a'.repeat(256), 'regex')),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Invalid regex syntax
+    assert.throws(
+      () => parseAddonManifest(makeRegexTask('([0-9]+', 'regex')),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    // Nested quantifier / ReDoS patterns
+    for (const evil of ['(a+)+', '(a*)*', '([0-9]+){2,}', '(a|aa)+', '(\\d+)\\1']) {
+      assert.throws(
+        () => parseAddonManifest(makeRegexTask(evil, 'regex')),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected ReDoS pattern "${evil}" to be rejected`
+      );
+    }
+  });
+
+  it('enforces compile-time narrowing for TaskAddonManifest and new task error codes', () => {
+    // @ts-expect-error TaskAddonManifest requires actions
+    const missingActions: AddonManifest = {
+      manifestVersion: 1,
+      id: 'bad-task',
+      name: 'Bad Task',
+      version: '1.0.0',
+      author: 'Test',
+      description: 'Test',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'task',
+      variants: [
+        {
+          downloadUrl: 'https://example.com/tool.zip',
+          sha256: VALID_SHA,
+          entryPoint: 'bin/tool',
+        },
+      ],
+    };
+    assert.equal(missingActions.strategy, 'task');
+
+    const err = new AddonError('TASK_GAME_ACTIVE_CONFLICT', 'Game is running');
+    assert.equal(err.code, 'TASK_GAME_ACTIVE_CONFLICT');
+  });
+
+  it('validates credentialsSchema and rejects blocked env vars, mixed-case Path, > 16 fields, and duplicate effective env vars', () => {
+    // Direct helper assertions
+    for (const blocked of [
+      'DYLD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'LD_AUDIT',
+      'LD_PRELOAD',
+      'PATHEXT',
+      'NODE_EXTRA_CA_CERTS',
+      'Path',
+      'ComSpec',
+      'ELECTRON_RUN_AS_NODE',
+      'OPENSSL_CONF',
+    ]) {
+      assert.equal(
+        isBlockedCredentialEnvVar(blocked),
+        true,
+        `Expected "${blocked}" to be blocked`
+      );
+    }
+    assert.equal(isBlockedCredentialEnvVar('OPENAI_API_KEY'), false);
+    assert.equal(isBlockedCredentialEnvVar('YUMESHELF_CREDENTIAL_API_KEY'), false);
+
+    // Valid credentialsSchema on companion manifest
+    const valid = parseAddonManifest(
+      makeBaseManifest({
+        strategy: 'companion',
+        shimFiles: undefined,
+        entryPoint: 'bin/companion.exe',
+        credentialsSchema: [
+          {
+            key: 'api_key',
+            label: 'API Key',
+            description: 'Provider API key',
+            envVar: 'OPENAI_API_KEY',
+            required: true,
+          },
+          {
+            key: 'org-id',
+            label: 'Organization ID',
+          },
+        ],
+      })
+    );
+    assert.equal(valid.credentialsSchema?.length, 2);
+
+    // Blocked env vars in manifest
+    for (const badEnv of ['DYLD_LIBRARY_PATH', 'LD_AUDIT', 'PATHEXT', 'NODE_EXTRA_CA_CERTS', 'PATH']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              credentialsSchema: [{ key: 'k1', label: 'K1', envVar: badEnv }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected manifest envVar "${badEnv}" to be rejected`
+      );
+    }
+
+    // Duplicate effective env var: api_key and api-key both map to YUMESHELF_CREDENTIAL_API_KEY
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: [
+              { key: 'api_key', label: 'Key 1' },
+              { key: 'api-key', label: 'Key 2' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Explicit envVar colliding with default effective envVar
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: [
+              { key: 'token', label: 'Token' },
+              { key: 'other', label: 'Other', envVar: 'YUMESHELF_CREDENTIAL_TOKEN' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // More than 16 credential fields
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            credentialsSchema: Array.from({ length: 17 }, (_, i) => ({
+              key: `k_${i}`,
+              label: `Key ${i}`,
+            })),
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
   });
 });

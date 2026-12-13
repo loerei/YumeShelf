@@ -4,15 +4,24 @@ import {
   shell as electronShell,
   type IpcMainInvokeEvent,
 } from 'electron';
-import type { GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
+import {
+  isAddonError,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
+  type GameAddonConfig,
+  type InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type {
   AddonCatalogIpcResult,
+  AddonCredentialsStatusIpcResult,
   AddonDocType,
   AddonImportArchiveIpcResult,
   CreateSentRequestIpcResult,
   GameAddonCompatibilityIpcEntry,
 } from '../../../shared/types/ipc';
+import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import {
   validateHttpOrHttpsUrl,
   type CreateSentRequestInput,
@@ -41,7 +50,61 @@ function isValidSafeNonEmptyKey(raw: unknown): raw is string {
   );
 }
 
+const MAX_TASK_INPUT_ENTRIES = 64;
+const MAX_TASK_INPUT_STRING_CHARS = 4096;
+
+function sanitizeTaskEventForBroadcast(event: AddonTaskEvent): AddonTaskEvent {
+  const { task } = event;
+  if (task.status === 'running') {
+    const safeStep = typeof task.step === 'string' ? sanitizeUserPaths(task.step) : task.step;
+    const safeGameName =
+      typeof task.gameName === 'string' ? sanitizeUserPaths(task.gameName) : task.gameName;
+    if (safeStep === task.step && safeGameName === task.gameName) {
+      return event;
+    }
+    return {
+      ...event,
+      task: {
+        ...task,
+        ...(safeGameName !== undefined ? { gameName: safeGameName } : {}),
+        step: safeStep,
+      },
+    };
+  }
+  if (task.status === 'failed') {
+    const safeErrorMessage = sanitizeUserPaths(task.errorMessage);
+    const safeGameName =
+      typeof task.gameName === 'string' ? sanitizeUserPaths(task.gameName) : task.gameName;
+    if (safeErrorMessage === task.errorMessage && safeGameName === task.gameName) {
+      return event;
+    }
+    return {
+      ...event,
+      task: {
+        ...task,
+        ...(safeGameName !== undefined ? { gameName: safeGameName } : {}),
+        errorMessage: safeErrorMessage,
+      },
+    };
+  }
+  if (typeof task.gameName === 'string') {
+    const safeGameName = sanitizeUserPaths(task.gameName);
+    if (safeGameName !== task.gameName) {
+      return {
+        ...event,
+        task: {
+          ...task,
+          gameName: safeGameName,
+        },
+      };
+    }
+  }
+  return event;
+}
+
 export class AddonsIpcController {
+  private unsubscribeTaskEvents: (() => void) | null = null;
+
   constructor(private readonly options: RegisterIpcOptions) {}
 
   public registerHandlers(): void {
@@ -440,6 +503,160 @@ export class AddonsIpcController {
         }
       }
     );
+
+    ipcMain.handle(
+      'addons:credentials-status',
+      async (event, rawArg: unknown): Promise<AddonCredentialsStatusIpcResult> => {
+        const channel = 'addons:credentials-status';
+        this.assertAllowedSenderFrame(event, channel);
+        const rawAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          const service = this.requireAddonHostService();
+          return await service.getAddonCredentialsStatus(validAddonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:credentials-set',
+      async (event, arg1: unknown, arg2?: unknown, arg3?: unknown): Promise<void> => {
+        const channel = 'addons:credentials-set';
+        this.assertAllowedSenderFrame(event, channel);
+        let rawAddonId: unknown;
+        let rawKey: unknown;
+        let rawValue: unknown;
+        if (arg2 !== undefined || arg3 !== undefined) {
+          rawAddonId = arg1;
+          rawKey = arg2;
+          rawValue = arg3;
+        } else if (isStrictPlainObject(arg1)) {
+          rawAddonId = arg1.addonId;
+          rawKey = arg1.key;
+          rawValue = arg1.value;
+        }
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          if (!isValidSafeNonEmptyKey(rawKey)) {
+            throw new Error('invalid-credential-key');
+          }
+          if (
+            typeof rawValue !== 'string' ||
+            rawValue.length > MAX_CREDENTIAL_VALUE_CHARS ||
+            rawValue.includes('\0')
+          ) {
+            throw new Error('invalid-credential-value');
+          }
+          const service = this.requireAddonHostService();
+          await service.setAddonCredential(validAddonId, rawKey, rawValue);
+        } catch (err: unknown) {
+          // Never log rawValue in error metadata
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:credentials-delete',
+      async (event, arg1: unknown, arg2?: unknown): Promise<void> => {
+        const channel = 'addons:credentials-delete';
+        this.assertAllowedSenderFrame(event, channel);
+        let rawAddonId: unknown;
+        let rawKey: unknown;
+        if (arg2 !== undefined) {
+          rawAddonId = arg1;
+          rawKey = arg2;
+        } else if (isStrictPlainObject(arg1)) {
+          rawAddonId = arg1.addonId;
+          rawKey = arg1.key;
+        }
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          if (!isValidSafeNonEmptyKey(rawKey)) {
+            throw new Error('invalid-credential-key');
+          }
+          const service = this.requireAddonHostService();
+          await service.deleteAddonCredential(validAddonId, rawKey);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:task-run',
+      async (event, rawPayload: unknown): Promise<AddonTaskRecord> => {
+        const channel = 'addons:task-run';
+        this.assertAllowedSenderFrame(event, channel);
+        const rawGameKey = isStrictPlainObject(rawPayload) ? rawPayload.gameKey : undefined;
+        const rawAddonId = isStrictPlainObject(rawPayload) ? rawPayload.addonId : undefined;
+        try {
+          const validated = this.validateRunTaskPayload(rawPayload);
+          const service = this.requireAddonHostService();
+          return await service.enqueueAddonTask(validated);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { gameKey: rawGameKey, addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:task-cancel',
+      async (event, rawArg: unknown): Promise<boolean> => {
+        const channel = 'addons:task-cancel';
+        this.assertAllowedSenderFrame(event, channel);
+        let rawTaskId: unknown;
+        if (isStrictPlainObject(rawArg)) {
+          rawTaskId = rawArg.taskId;
+        } else {
+          rawTaskId = rawArg;
+        }
+        try {
+          if (isStrictPlainObject(rawArg)) {
+            if (Object.getOwnPropertySymbols(rawArg).length > 0) {
+              throw new Error('invalid-task-cancel-payload');
+            }
+            for (const key of Object.getOwnPropertyNames(rawArg)) {
+              if (key !== 'taskId') {
+                throw new Error(`disallowed-task-cancel-key:${key}`);
+              }
+            }
+          }
+          if (!isValidSafeNonEmptyKey(rawTaskId)) {
+            throw new Error('invalid-task-id');
+          }
+          const service = this.requireAddonHostService();
+          return await service.cancelAddonTask(rawTaskId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { taskId: rawTaskId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:task-list',
+      async (event): Promise<AddonTaskListSnapshot> => {
+        const channel = 'addons:task-list';
+        this.assertAllowedSenderFrame(event, channel);
+        try {
+          const service = this.requireAddonHostService();
+          return service.listAddonTasks();
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, undefined, err);
+        }
+      }
+    );
+
+    if (
+      !this.unsubscribeTaskEvents &&
+      typeof this.options.addonHostService?.onTaskEvent === 'function'
+    ) {
+      this.unsubscribeTaskEvents = this.options.addonHostService.onTaskEvent((taskEvent) => {
+        this.broadcastTaskEvent(taskEvent);
+      });
+    }
   }
 
   private requireAddonHostService(): AddonHostService {
@@ -609,9 +826,98 @@ export class AddonsIpcController {
     };
   }
 
+  private broadcastTaskEvent(taskEvent: AddonTaskEvent): void {
+    const browserWindowImpl = this.options.browserWindow ?? electronBrowserWindow;
+    if (!browserWindowImpl || typeof browserWindowImpl.getAllWindows !== 'function') {
+      return;
+    }
+    const sanitizedEvent = sanitizeTaskEventForBroadcast(taskEvent);
+    const windows = browserWindowImpl.getAllWindows();
+    for (const win of windows) {
+      if (
+        !win ||
+        (typeof win.isDestroyed === 'function' && win.isDestroyed()) ||
+        !win.webContents ||
+        (typeof win.webContents.isDestroyed === 'function' && win.webContents.isDestroyed())
+      ) {
+        continue;
+      }
+      try {
+        win.webContents.send('addons:task-event', sanitizedEvent);
+      } catch {
+        // Ignore race when window closes mid-broadcast
+      }
+    }
+  }
+
+  private validateRunTaskPayload(raw: unknown): {
+    readonly gameKey: string;
+    readonly addonId: string;
+    readonly actionId: string;
+    readonly inputs?: Readonly<Record<string, string | number | boolean>>;
+  } {
+    if (!isStrictPlainObject(raw) || Object.getOwnPropertySymbols(raw).length > 0) {
+      throw new Error('invalid-task-run-payload');
+    }
+    const allowedTopKeys = new Set(['gameKey', 'addonId', 'actionId', 'inputs']);
+    for (const key of Object.getOwnPropertyNames(raw)) {
+      if (!isValidSafeNonEmptyKey(key) || !allowedTopKeys.has(key)) {
+        throw new Error(`disallowed-task-run-key:${key}`);
+      }
+    }
+
+    const gameKey = this.assertValidGameKey(raw.gameKey);
+    const addonId = this.assertValidAddonId(raw.addonId);
+    if (!isValidSafeNonEmptyKey(raw.actionId)) {
+      throw new Error('invalid-action-id');
+    }
+
+    if (raw.inputs === undefined) {
+      return { gameKey, addonId, actionId: raw.actionId };
+    }
+
+    if (!isStrictPlainObject(raw.inputs) || Object.getOwnPropertySymbols(raw.inputs).length > 0) {
+      throw new Error('invalid-task-inputs');
+    }
+
+    const inputKeys = Object.getOwnPropertyNames(raw.inputs);
+    if (inputKeys.length > MAX_TASK_INPUT_ENTRIES) {
+      throw new Error('too-many-task-inputs');
+    }
+
+    const cleanInputs: Record<string, string | number | boolean> = {};
+    for (const key of inputKeys) {
+      if (!isValidSafeNonEmptyKey(key)) {
+        throw new Error(`disallowed-task-input-key:${key}`);
+      }
+      const val = raw.inputs[key];
+      if (typeof val === 'string') {
+        if (val.length > MAX_TASK_INPUT_STRING_CHARS || val.includes('\0')) {
+          throw new Error(`invalid-task-input-value:${key}`);
+        }
+        cleanInputs[key] = val;
+      } else if (typeof val === 'boolean') {
+        cleanInputs[key] = val;
+      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        cleanInputs[key] = val;
+      } else {
+        throw new Error(`invalid-task-input-value:${key}`);
+      }
+    }
+
+    return {
+      gameKey,
+      addonId,
+      actionId: raw.actionId,
+      inputs: cleanInputs,
+    };
+  }
+
   private logAndRethrow(
     channel: string,
-    meta: { readonly gameKey?: unknown; readonly addonId?: unknown } | undefined,
+    meta:
+      | { readonly gameKey?: unknown; readonly addonId?: unknown; readonly taskId?: unknown }
+      | undefined,
     err: unknown
   ): never {
     const safeMsg = sanitizeUserPaths(err instanceof Error ? err.message : String(err));
@@ -620,6 +926,9 @@ export class AddonsIpcController {
         typeof meta?.gameKey === 'string' ? sanitizeUserPaths(meta.gameKey) : meta?.gameKey,
       addonId:
         typeof meta?.addonId === 'string' ? sanitizeUserPaths(meta.addonId) : meta?.addonId,
+      taskId:
+        typeof meta?.taskId === 'string' ? sanitizeUserPaths(meta.taskId) : meta?.taskId,
+      errorCode: isAddonError(err) ? err.code : undefined,
       error: safeMsg,
       stack: err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined,
     });

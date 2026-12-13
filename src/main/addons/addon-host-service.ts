@@ -12,15 +12,22 @@ import {
   LocalArchiveImporter,
   NodeAddonFileSystem,
   SSRFValidator,
+  TaskRunnerService,
   ZipExtractor,
   compareSemver,
+  interpolateTaskArgs,
   isAddonError,
   isStrictlyContained,
   parseAddonManifest,
   resolveRegistryUrlFromEnv,
   safeFetch,
+  validateTaskActionInputs,
+  type AddonCredentialField,
   type AddonLogger,
   type AddonManifest,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
   type EnabledAddonInput,
   type GameAddonConfig,
   type IAddonFileSystem,
@@ -41,6 +48,10 @@ import type {
   SessionLaunchHookContext,
 } from '../playtime-session-manager';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import {
+  AddonCredentialVault,
+  type AddonCredentialStatus,
+} from './addon-credential-vault';
 import {
   SentRequestsStore,
   type CreateSentRequestInput,
@@ -103,6 +114,13 @@ export type AddonInstallProgressEvent =
       readonly message: string;
     };
 
+export interface EnqueueAddonTaskParams {
+  readonly gameKey: string;
+  readonly addonId: string;
+  readonly actionId: string;
+  readonly inputs?: Readonly<Record<string, unknown>>;
+}
+
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
   readonly appVersion: string;
@@ -123,6 +141,8 @@ export interface AddonHostServiceOptions {
   readonly localArchiveImporter?: LocalArchiveImporter;
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
+  readonly taskRunner?: TaskRunnerService;
+  readonly credentialVault?: AddonCredentialVault;
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
@@ -273,9 +293,12 @@ export class AddonHostService {
   private readonly localArchiveImporter: LocalArchiveImporter;
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly companionSupervisor: CompanionSupervisor;
+  private readonly taskRunner: TaskRunnerService;
+  private readonly credentialVault: AddonCredentialVault;
 
   private readonly addonQueues = new Map<string, Promise<unknown>>();
   private readonly activeSessionGameDirs = new Map<string, string>();
+  private readonly launchingGameKeys = new Set<string>();
   private readonly installProgressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
   private readonly downloadContext = new AsyncLocalStorage<{ addonId: string; version: string }>();
 
@@ -361,6 +384,32 @@ export class AddonHostService {
       new CompanionSupervisor({
         fs: this.fs,
         logger: this.logger,
+      });
+
+    this.taskRunner =
+      options.taskRunner ??
+      new TaskRunnerService({
+        fs: this.fs,
+        targetPlatform: this.targetPlatform,
+        nowFn: this.nowFn,
+        logger: this.logger,
+        redactOutput: (line) => sanitizeUserPaths(line),
+      });
+
+    this.credentialVault =
+      options.credentialVault ??
+      new AddonCredentialVault({
+        safeStorage: {
+          isEncryptionAvailable: () => false,
+          encryptString: () => {
+            throw new Error('SafeStorage encryption is unavailable');
+          },
+          decryptString: () => {
+            throw new Error('SafeStorage decryption is unavailable');
+          },
+        },
+        credentialsFilePath: `${normAddonsDir}/credentials.enc`,
+        nowProvider: this.nowFn,
       });
 
     if (typeof this.playtimeSessionManager.registerSessionLifecycleHook === 'function') {
@@ -501,89 +550,122 @@ export class AddonHostService {
   private async handleBeforeLaunch(
     context: SessionLaunchHookContext
   ): Promise<SessionBeforeLaunchResult | void> {
-    const gameRecord = (await this.libraryState.getGameRecord(context.gameKey)) as StoredGameRecord | null;
-    const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
-    const enabledConfigs = rawAddons.filter(
-      (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
-    );
-    if (enabledConfigs.length === 0) {
-      return undefined;
+    if (this.taskRunner.hasBlockingTaskForGame(context.gameKey)) {
+      throw new AddonError(
+        'GAME_LAUNCH_TASK_CONFLICT',
+        `Cannot launch game "${context.gameKey}" while a file-mutating add-on task is active or queued`,
+        { gameKey: context.gameKey }
+      );
     }
 
-    const installedEnvelope = await this.installedStore.load();
-    const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
-    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
-
-    const enabledInputs: EnabledAddonInput[] = [];
-    for (const cfg of enabledConfigs) {
-      const record = installedById.get(cfg.addonId);
-      if (!record || !record.manifest) {
-        continue;
-      }
-      const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
-      const variantIndex = this.selectVariantIndex(record);
-      enabledInputs.push({
-        manifest: record.manifest,
-        installDir,
-        ...(variantIndex !== undefined ? { variantIndex } : {}),
-      });
-    }
-
-    if (enabledInputs.length === 0) {
-      return undefined;
-    }
-
-    const rawFolder =
-      typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
-        ? gameRecord.folderPath.trim()
-        : path.dirname(context.exePath);
-    const gameDir = normalizeGameDirPath(rawFolder);
-
-    let prepared = false;
+    this.launchingGameKeys.add(context.gameKey);
     try {
-      const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
-      prepared = true;
+      const gameRecord = (await this.libraryState.getGameRecord(context.gameKey)) as StoredGameRecord | null;
+      const rawAddons = Array.isArray(gameRecord?.addons) ? gameRecord.addons : [];
+      const enabledConfigs = rawAddons.filter(
+        (entry) => entry && entry.enabled === true && typeof entry.addonId === 'string'
+      );
+      if (enabledConfigs.length === 0) {
+        return undefined;
+      }
 
-      for (const comp of plan.companions) {
-        await this.companionSupervisor.launch(context.gameKey, {
-          addonId: comp.addonId,
-          addonDir: comp.addonDir,
-          entryPoint: comp.entryPoint,
-          args: comp.args,
-          cwd: comp.addonDir,
-          env: { ...context.launchParams.env, ...plan.launchEnv },
+      const installedEnvelope = await this.installedStore.load();
+      const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
+      const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+
+      const enabledInputs: EnabledAddonInput[] = [];
+      for (const cfg of enabledConfigs) {
+        const record = installedById.get(cfg.addonId);
+        if (!record || !record.manifest) {
+          continue;
+        }
+        const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+        const variantIndex = this.selectVariantIndex(record);
+        enabledInputs.push({
+          manifest: record.manifest,
+          installDir,
+          ...(variantIndex !== undefined ? { variantIndex } : {}),
         });
       }
 
-      this.activeSessionGameDirs.set(context.gameKey, gameDir);
-      return {
-        launchArgs: plan.launchArgs,
-        launchEnv: plan.launchEnv,
-      };
-    } catch (launchErr) {
+      if (enabledInputs.length === 0) {
+        return undefined;
+      }
+
+      const rawFolder =
+        typeof gameRecord?.folderPath === 'string' && gameRecord.folderPath.trim().length > 0
+          ? gameRecord.folderPath.trim()
+          : path.dirname(context.exePath);
+      const gameDir = normalizeGameDirPath(rawFolder);
+
+      let prepared = false;
       try {
-        await this.companionSupervisor.stop(context.gameKey);
-      } catch (stopErr) {
-        this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Companion stop failed during launch rollback', {
-          gameKey: sanitizeUserPaths(context.gameKey),
-          gameDir: sanitizeUserPaths(gameDir),
-          errorChain: extractSanitizedCauseChain(stopErr),
-        });
-      }
+        const plan = await this.lifecycleEngine.prepareLaunch(gameDir, enabledInputs);
+        prepared = true;
 
-      if (prepared) {
-        try {
-          await this.lifecycleEngine.cleanupSession(gameDir);
-        } catch (cleanupErr) {
-          this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Session cleanup failed during launch rollback', {
-            gameKey: sanitizeUserPaths(context.gameKey),
-            gameDir: sanitizeUserPaths(gameDir),
-            errorChain: extractSanitizedCauseChain(cleanupErr),
+        for (const comp of plan.companions) {
+          const compRecord = installedById.get(comp.addonId);
+          const compCredSchema = compRecord?.manifest?.credentialsSchema;
+          let companionCredEnv: Record<string, string> = {};
+          if (compCredSchema && compCredSchema.length > 0) {
+            const resolved = await this.credentialVault.resolveEnvForAddon(
+              comp.addonId,
+              compCredSchema
+            );
+            if (resolved.missingRequired.length > 0) {
+              this.logger.warn(
+                '[ADDONS][COMPANION] Launching companion with missing required credentials',
+                {
+                  addonId: sanitizeUserPaths(comp.addonId),
+                  missingKeys: resolved.missingRequired,
+                }
+              );
+            }
+            companionCredEnv = resolved.env;
+          }
+
+          await this.companionSupervisor.launch(context.gameKey, {
+            addonId: comp.addonId,
+            addonDir: comp.addonDir,
+            entryPoint: comp.entryPoint,
+            args: comp.args,
+            cwd: comp.addonDir,
+            env: { ...context.launchParams.env, ...plan.launchEnv, ...companionCredEnv },
           });
         }
-      }
 
-      throw launchErr;
+        this.activeSessionGameDirs.set(context.gameKey, gameDir);
+        return {
+          launchArgs: plan.launchArgs,
+          launchEnv: plan.launchEnv,
+        };
+      } catch (launchErr) {
+        try {
+          await this.companionSupervisor.stop(context.gameKey);
+        } catch (stopErr) {
+          this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Companion stop failed during launch rollback', {
+            gameKey: sanitizeUserPaths(context.gameKey),
+            gameDir: sanitizeUserPaths(gameDir),
+            errorChain: extractSanitizedCauseChain(stopErr),
+          });
+        }
+
+        if (prepared) {
+          try {
+            await this.lifecycleEngine.cleanupSession(gameDir);
+          } catch (cleanupErr) {
+            this.logger.warn('[ADDONS][LAUNCH_ROLLBACK] Session cleanup failed during launch rollback', {
+              gameKey: sanitizeUserPaths(context.gameKey),
+              gameDir: sanitizeUserPaths(gameDir),
+              errorChain: extractSanitizedCauseChain(cleanupErr),
+            });
+          }
+        }
+
+        throw launchErr;
+      }
+    } finally {
+      this.launchingGameKeys.delete(context.gameKey);
     }
   }
 
@@ -704,6 +786,14 @@ export class AddonHostService {
       }
 
       try {
+        await this.taskRunner.dispose();
+      } catch (err) {
+        console.error('[ADDONS][DISPOSE] Task runner teardown failed:', {
+          errorChain: extractSanitizedCauseChain(err),
+        });
+      }
+
+      try {
         await this.companionSupervisor.dispose();
       } catch (err) {
         console.error('[ADDONS][DISPOSE] Companion supervisor teardown failed:', {
@@ -799,6 +889,10 @@ export class AddonHostService {
         throw new Error(
           `Cannot update add-on "${manifest.id}" while an active game session is using it`
         );
+      }
+
+      if (existing && this.taskRunner.hasTaskForAddon(manifest.id)) {
+        await this.taskRunner.cancelByAddon(manifest.id);
       }
 
       this.emitInstallProgress(
@@ -933,6 +1027,10 @@ export class AddonHostService {
         );
       }
 
+      if (this.taskRunner.hasTaskForAddon(manifest.id)) {
+        await this.taskRunner.cancelByAddon(manifest.id);
+      }
+
       const existing = (await this.installedStore.load()).addons.find(
         (entry) => entry.id === manifest.id
       );
@@ -966,8 +1064,20 @@ export class AddonHostService {
           `Cannot uninstall add-on "${addonId}" while an active game session is using it`
         );
       }
+      await this.taskRunner.cancelByAddon(addonId);
       await this.installer.uninstall(addonId);
       await this.libraryState.pruneAddonFromAllGames(addonId);
+      try {
+        await this.credentialVault.clearAddonCredentials(addonId);
+      } catch (credErr) {
+        if (credErr instanceof Error && credErr.message === 'FUTURE_SCHEMA_VERSION') {
+          this.logger.warn('[ADDONS][UNINSTALL] Skipping credential clear in future-schema mode', {
+            addonId: sanitizeUserPaths(addonId),
+          });
+        } else {
+          throw credErr;
+        }
+      }
     });
   }
 
@@ -1089,6 +1199,9 @@ export class AddonHostService {
       if (await this.isAddonUsedByActiveGame(addonId)) {
         return existing;
       }
+      if (this.taskRunner.hasTaskForAddon(addonId)) {
+        return existing;
+      }
 
       const updatedRecord = await this.installer.install(manifest, {
         currentAppVersion: this.appVersion,
@@ -1158,6 +1271,9 @@ export class AddonHostService {
           continue;
         }
         if (await this.isAddonUsedByActiveGame(inst.id)) {
+          continue;
+        }
+        if (this.taskRunner.hasTaskForAddon(inst.id)) {
           continue;
         }
         candidates.push({ addonId: inst.id, manifest: remote });
@@ -1508,6 +1624,238 @@ export class AddonHostService {
 
   public async deleteSentRequest(id: string): Promise<boolean> {
     return this.sentRequestsStore.delete(id);
+  }
+
+  public async enqueueAddonTask(params: EnqueueAddonTaskParams): Promise<AddonTaskRecord> {
+    this.assertNotDisposed();
+    assertValidGameKey(params.gameKey);
+    assertValidAddonId(params.addonId);
+    if (typeof params.actionId !== 'string' || params.actionId.trim().length === 0) {
+      throw new AddonError('TASK_ACTION_NOT_FOUND', 'Invalid or empty task actionId');
+    }
+
+    const [installedEnvelope, rawGameRecord] = await Promise.all([
+      this.installedStore.load(),
+      this.libraryState.getGameRecord(params.gameKey),
+    ]);
+    this.assertNotDisposed();
+
+    const record = installedEnvelope.addons.find((entry) => entry.id === params.addonId);
+    if (!record || !record.manifest || record.manifest.strategy !== 'task') {
+      throw new AddonError(
+        'TASK_ACTION_NOT_FOUND',
+        `Task add-on "${params.addonId}" is not installed`,
+        { addonId: params.addonId }
+      );
+    }
+
+    const action = record.manifest.actions.find((entry) => entry.id === params.actionId);
+    if (!action) {
+      throw new AddonError(
+        'TASK_ACTION_NOT_FOUND',
+        `Action "${params.actionId}" not found on add-on "${params.addonId}"`,
+        { addonId: params.addonId, actionId: params.actionId }
+      );
+    }
+
+    const validatedInputs = validateTaskActionInputs(action.inputSchema, params.inputs);
+
+    const variantIndex = this.selectVariantIndex(record) ?? 0;
+    const variant = record.manifest.variants[variantIndex];
+    if (!variant || !variant.entryPoint) {
+      throw new AddonError(
+        'VARIANT_NOT_FOUND',
+        `No runnable variant found for add-on "${params.addonId}"`,
+        { addonId: params.addonId }
+      );
+    }
+
+    const gameRecord = rawGameRecord as StoredGameRecord | null;
+    if (
+      !gameRecord ||
+      typeof gameRecord.folderPath !== 'string' ||
+      gameRecord.folderPath.trim().length === 0
+    ) {
+      throw new AddonError(
+        'TASK_INVALID_INPUT',
+        `Game "${params.gameKey}" does not have a valid folderPath`,
+        { gameKey: params.gameKey }
+      );
+    }
+
+    const gameDir = normalizeGameDirPath(gameRecord.folderPath);
+    const rawExe =
+      typeof (gameRecord as { exePath?: unknown }).exePath === 'string'
+        ? ((gameRecord as { exePath?: string }).exePath ?? '').trim()
+        : '';
+    const gameExe = rawExe.length > 0 ? normalizeGameDirPath(rawExe) : '';
+    const rawGameName =
+      typeof (gameRecord as { title?: unknown }).title === 'string'
+        ? ((gameRecord as { title?: string }).title ?? '').trim()
+        : typeof (gameRecord as { name?: unknown }).name === 'string'
+          ? ((gameRecord as { name?: string }).name ?? '').trim()
+          : '';
+    const gameName = rawGameName.length > 0 ? rawGameName : undefined;
+
+    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    const addonDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+
+    const gameAddonCfg = Array.isArray(gameRecord.addons)
+      ? gameRecord.addons.find((entry) => entry && entry.addonId === params.addonId)
+      : undefined;
+
+    const args = interpolateTaskArgs(action.argsTemplate, {
+      builtIns: {
+        gameDir,
+        gameExe,
+        gameKey: params.gameKey,
+        addonDir,
+      },
+      actionInputs: validatedInputs,
+      addonSettings: gameAddonCfg?.settings,
+      inputSchema: action.inputSchema,
+    });
+
+    const credSchema = record.manifest.credentialsSchema;
+    if (credSchema && credSchema.length > 0) {
+      const credStatus = await this.credentialVault.getStatus(params.addonId, credSchema);
+      this.assertNotDisposed();
+      const missingRequired = credSchema
+        .filter((field) => field.required === true && !credStatus.configured[field.key])
+        .map((field) => field.key);
+      if (missingRequired.length > 0) {
+        throw new AddonError(
+          'CREDENTIAL_MISSING',
+          `Missing required credentials for "${record.manifest.name}": ${missingRequired.join(', ')}`,
+          { addonId: params.addonId, missingKeys: missingRequired }
+        );
+      }
+    }
+
+    // Synchronous re-check immediately before synchronous taskRunner.enqueue() with zero awaits between them
+    const mutatesGameFiles = action.mutatesGameFiles !== false;
+    if (
+      mutatesGameFiles &&
+      (this.playtimeSessionManager.isGameActive(params.gameKey) ||
+        this.launchingGameKeys.has(params.gameKey))
+    ) {
+      throw new AddonError(
+        'TASK_GAME_ACTIVE_CONFLICT',
+        `Cannot run file-mutating task "${action.label}" while game "${params.gameKey}" is active or launching`,
+        { gameKey: params.gameKey, addonId: params.addonId, actionId: params.actionId }
+      );
+    }
+
+    return this.taskRunner.enqueue({
+      gameKey: params.gameKey,
+      ...(gameName !== undefined ? { gameName } : {}),
+      addonId: record.id,
+      addonName: record.manifest.name,
+      actionId: action.id,
+      actionLabel: action.label,
+      addonDir,
+      entryPoint: variant.entryPoint,
+      args,
+      cwd: addonDir,
+      ...(action.progressFormat !== undefined ? { progressFormat: action.progressFormat } : {}),
+      ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
+      mutatesGameFiles,
+      cancellable: action.cancellable !== false,
+      ...(credSchema && credSchema.length > 0
+        ? {
+            resolveEnv: async () => {
+              const currentInstalled = (await this.installedStore.load()).addons.find(
+                (entry) => entry.id === params.addonId
+              );
+              if (!currentInstalled || !currentInstalled.manifest) {
+                throw new AddonError(
+                  'TASK_EXEC_BLOCKED',
+                  `Add-on "${params.addonId}" is no longer installed`,
+                  { addonId: params.addonId }
+                );
+              }
+              const currentSchema = currentInstalled.manifest.credentialsSchema ?? credSchema;
+              const resolved = await this.credentialVault.resolveEnvForAddon(
+                params.addonId,
+                currentSchema
+              );
+              if (resolved.missingRequired.length > 0) {
+                throw new AddonError(
+                  'CREDENTIAL_MISSING',
+                  `Missing required credentials for "${currentInstalled.manifest.name}": ${resolved.missingRequired.join(', ')}`,
+                  { addonId: params.addonId, missingKeys: resolved.missingRequired }
+                );
+              }
+              return { env: resolved.env, secretValues: resolved.secretValues };
+            },
+          }
+        : {}),
+    });
+  }
+
+  private async requireInstalledCredentialsSchema(
+    addonId: string
+  ): Promise<readonly AddonCredentialField[]> {
+    const installed = (await this.installedStore.load()).addons.find(
+      (entry) => entry.id === addonId
+    );
+    if (
+      !installed ||
+      !installed.manifest ||
+      !Array.isArray(installed.manifest.credentialsSchema) ||
+      installed.manifest.credentialsSchema.length === 0
+    ) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Add-on "${addonId}" is not installed or does not declare credentialsSchema`,
+        { addonId }
+      );
+    }
+    return installed.manifest.credentialsSchema;
+  }
+
+  public async getAddonCredentialsStatus(addonId: string): Promise<AddonCredentialStatus> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    return this.credentialVault.getStatus(addonId, schema);
+  }
+
+  public async setAddonCredential(addonId: string, key: string, value: string): Promise<void> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    if (!schema.some((field) => field.key === key)) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Undeclared credential key "${key}" for add-on "${addonId}"`,
+        { addonId, key }
+      );
+    }
+    await this.credentialVault.setCredential(addonId, key, value);
+  }
+
+  public async deleteAddonCredential(addonId: string, key: string): Promise<void> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    if (!schema.some((field) => field.key === key)) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Undeclared credential key "${key}" for add-on "${addonId}"`,
+        { addonId, key }
+      );
+    }
+    await this.credentialVault.deleteCredential(addonId, key);
+  }
+
+  public async cancelAddonTask(taskId: string): Promise<boolean> {
+    return this.taskRunner.cancel(taskId);
+  }
+
+  public listAddonTasks(): AddonTaskListSnapshot {
+    return this.taskRunner.listTasks();
+  }
+
+  public onTaskEvent(listener: (event: AddonTaskEvent) => void): () => void {
+    return this.taskRunner.onTaskEvent(listener);
   }
 }
 

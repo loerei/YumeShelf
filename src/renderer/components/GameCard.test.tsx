@@ -556,4 +556,186 @@ describe('GameCard', () => {
       });
     }
   });
+
+  it('shows task-in-progress indicator and blocks launch with localized conflict notification when isTaskBlocking is true', () => {
+    const onLaunch = vi.fn();
+    const onTaskLaunchBlocked = vi.fn();
+
+    render(
+      <GameCard
+        game={BASE_GAME}
+        isTaskBlocking
+        onLaunch={onLaunch}
+        onTaskLaunchBlocked={onTaskLaunchBlocked}
+      />
+    );
+
+    const card = screen.getByRole('article');
+    expect(card).toHaveClass('task-blocking');
+    expect(card).toHaveAttribute('data-task-blocking', 'true');
+
+    const indicator = screen.getByTestId('game-card-task-indicator');
+    expect(indicator).toHaveTextContent('Task running');
+    expect(indicator).toHaveAttribute(
+      'title',
+      'Cannot launch while an add-on task is modifying this game.'
+    );
+
+    fireEvent.click(card);
+    fireEvent.keyDown(card, { key: 'Enter' });
+
+    expect(onLaunch).not.toHaveBeenCalled();
+    expect(onTaskLaunchBlocked).toHaveBeenCalledTimes(2);
+    expect(onTaskLaunchBlocked).toHaveBeenCalledWith(
+      'Cannot launch while an add-on task is modifying this game.',
+      BASE_GAME
+    );
+  });
+
+  it('renders pinned strategy="task" actions as menuitem triggers inside Pinned Add-ons >>, locks mutating actions while running, and preserves launch-bound checkboxes', async () => {
+    const store = createUiRuntimeState();
+    const taskEntries: GameAddonCompatibilityIpcEntry[] = [
+      {
+        compatibility: 'exact',
+        record: {
+          id: 'pinned-launch',
+          version: '1.0.0',
+          installedAt: '2026-01-01T00:00:00.000Z',
+          pinned: true,
+          autoUpdate: true,
+          manifest: {
+            manifestVersion: 1,
+            id: 'pinned-launch',
+            name: 'Launch Shim',
+            version: '1.0.0',
+            author: 'A',
+            description: 'Launch-bound',
+            engineCompatibility: ['RPGM'],
+            category: 'translation',
+            strategy: 'launch-args',
+          },
+        },
+      },
+      {
+        compatibility: 'exact',
+        record: {
+          id: 'pinned-task',
+          version: '1.0.0',
+          installedAt: '2026-01-01T00:00:00.000Z',
+          pinned: true,
+          autoUpdate: true,
+          manifest: {
+            manifestVersion: 1,
+            id: 'pinned-task',
+            name: 'Pre-Translator',
+            version: '1.0.0',
+            author: 'YumeShelf',
+            description: 'Batch tool',
+            engineCompatibility: ['RPGM'],
+            category: 'translation',
+            strategy: 'task',
+            variants: [
+              {
+                downloadUrl: 'https://example.com/tool.zip',
+                sha256: 'a'.repeat(64),
+                entryPoint: 'tool.exe',
+              },
+            ],
+            credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+            actions: [
+              {
+                id: 'translate',
+                label: 'Pre-Translate',
+                argsTemplate: ['--run'],
+              },
+              {
+                id: 'inspect',
+                label: 'Inspect',
+                argsTemplate: ['--inspect'],
+                mutatesGameFiles: false,
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const listAddonsForGame = vi.fn().mockResolvedValue(taskEntries);
+    const previousApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { listAddonsForGame },
+    });
+
+    const onMenuAction = vi.fn();
+
+    try {
+      const { rerender } = render(
+        <LibraryStateProvider store={store}>
+          <GameCard
+            game={{
+              ...BASE_GAME,
+              isRunning: false,
+              addons: [{ addonId: 'pinned-launch', enabled: true }],
+            }}
+            onMenuAction={onMenuAction}
+          />
+        </LibraryStateProvider>
+      );
+
+      const menuBtn = screen.getByRole('button', { name: 'Game options' });
+      fireEvent.click(menuBtn);
+
+      const launchCheckbox = await screen.findByTestId('pinned-addon-item-pinned-launch');
+      expect(launchCheckbox).toHaveAttribute('role', 'menuitemcheckbox');
+      expect(launchCheckbox).toHaveAttribute('aria-checked', 'true');
+
+      const mutatingTaskItem = screen.getByTestId('pinned-addon-task-pinned-task-translate');
+      const readonlyTaskItem = screen.getByTestId('pinned-addon-task-pinned-task-inspect');
+      expect(mutatingTaskItem).toHaveAttribute('role', 'menuitem');
+      expect(readonlyTaskItem).toHaveAttribute('role', 'menuitem');
+      expect(mutatingTaskItem).not.toBeDisabled();
+      expect(readonlyTaskItem).not.toBeDisabled();
+
+      fireEvent.click(mutatingTaskItem);
+      expect(onMenuAction).toHaveBeenCalledWith(
+        'run-addon-task',
+        expect.objectContaining({ gameKey: 'main::rpg/alpha' }),
+        expect.objectContaining({
+          addonId: 'pinned-task',
+          addonName: 'Pre-Translator',
+          taskAction: expect.objectContaining({ id: 'translate', label: 'Pre-Translate' }),
+          credentialsSchema: [{ key: 'apiKey', label: 'API Key', required: true }],
+        })
+      );
+
+      // While game is running: mutating task action is disabled, read-only task action stays enabled
+      rerender(
+        <LibraryStateProvider store={store}>
+          <GameCard
+            game={{
+              ...BASE_GAME,
+              isRunning: true,
+              addons: [{ addonId: 'pinned-launch', enabled: true }],
+            }}
+            onMenuAction={onMenuAction}
+          />
+        </LibraryStateProvider>
+      );
+
+      fireEvent.click(menuBtn);
+      const lockedMutating = await screen.findByTestId('pinned-addon-task-pinned-task-translate');
+      const unlockedReadonly = screen.getByTestId('pinned-addon-task-pinned-task-inspect');
+      expect(lockedMutating).toBeDisabled();
+      expect(lockedMutating).toHaveAttribute('aria-disabled', 'true');
+      expect(unlockedReadonly).not.toBeDisabled();
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: previousApi,
+      });
+    }
+  });
 });

@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
+import {
+  AddonError,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
+  type GameAddonConfig,
+  type InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import type { AddonInstallProgressEvent } from '../../../shared/types/ipc';
 import type { AddonHostService } from '../../addons/addon-host-service';
 import type { SentRequestRecord } from '../../addons/sent-requests-store';
@@ -27,6 +34,24 @@ function createSampleSentRequest(id = 'req-1'): SentRequestRecord {
   };
 }
 
+function createSampleTaskRecord(overrides: Partial<AddonTaskRecord> = {}): AddonTaskRecord {
+  return {
+    taskId: 'task-1',
+    seq: 1,
+    gameKey: 'game-1',
+    gameName: 'Sample Game',
+    addonId: 'sample-addon',
+    addonName: 'Sample Addon',
+    actionId: 'translate',
+    actionLabel: 'Pre-Translate',
+    mutatesGameFiles: true,
+    cancellable: true,
+    createdAt: 1000,
+    status: 'queued',
+    ...overrides,
+  } as AddonTaskRecord;
+}
+
 function createHarness(overrides: {
   addonHostService?: Partial<AddonHostService>;
   dialog?: any;
@@ -37,6 +62,7 @@ function createHarness(overrides: {
 } = {}) {
   const handlers = new Map<string, (...args: any[]) => any>();
   const progressListeners = new Set<(event: AddonInstallProgressEvent) => void>();
+  const taskEventListeners = new Set<(event: AddonTaskEvent) => void>();
 
   const ipcMain: any = {
     handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
@@ -81,6 +107,33 @@ function createHarness(overrides: {
       ...(issueUrl ? { issueUrl } : {}),
     })),
     deleteSentRequest: vi.fn(async () => true),
+    getAddonCredentialsStatus: vi.fn(async () => ({
+      persistenceMode: 'os-keychain' as const,
+      configured: { api_key: true },
+    })),
+    setAddonCredential: vi.fn(async () => undefined),
+    deleteAddonCredential: vi.fn(async () => undefined),
+    enqueueAddonTask: vi.fn(async (params: any) =>
+      createSampleTaskRecord({
+        gameKey: params.gameKey,
+        addonId: params.addonId,
+        actionId: params.actionId,
+      })
+    ),
+    cancelAddonTask: vi.fn(async () => true),
+    listAddonTasks: vi.fn(
+      (): AddonTaskListSnapshot => ({
+        active: null,
+        queued: [createSampleTaskRecord() as AddonTaskRecord & { readonly status: 'queued' }],
+        recent: [],
+      })
+    ),
+    onTaskEvent: vi.fn((listener: (event: AddonTaskEvent) => void) => {
+      taskEventListeners.add(listener);
+      return () => {
+        taskEventListeners.delete(listener);
+      };
+    }),
   };
 
   const addonHostService = {
@@ -95,6 +148,7 @@ function createHarness(overrides: {
   const parentWin = { id: 1 };
   const browserWindow = overrides.browserWindow ?? {
     fromWebContents: vi.fn(() => parentWin),
+    getAllWindows: vi.fn(() => []),
   };
 
   const shell = overrides.shell ?? {
@@ -129,8 +183,14 @@ function createHarness(overrides: {
     handlers,
     addonHostService: addonHostService as unknown as typeof defaultService,
     progressListeners,
+    taskEventListeners,
     emitProgress: (payload: AddonInstallProgressEvent) => {
       for (const listener of [...progressListeners]) {
+        listener(payload);
+      }
+    },
+    emitTaskEvent: (payload: AddonTaskEvent) => {
+      for (const listener of [...taskEventListeners]) {
         listener(payload);
       }
     },
@@ -213,6 +273,9 @@ describe('AddonsIpcController', () => {
       'sent-requests:create',
       'sent-requests:update-issue-url',
       'sent-requests:delete',
+      'addons:task-run',
+      'addons:task-cancel',
+      'addons:task-list',
     ]) {
       expect(registered.has(ch)).toBe(true);
     }
@@ -246,6 +309,9 @@ describe('AddonsIpcController', () => {
       ['sent-requests:create', { toolName: 'Tool', toolUrl: 'https://example.com' }],
       ['sent-requests:update-issue-url', { id: 'req-1', issueUrl: 'https://example.com/1' }],
       ['sent-requests:delete', 'req-1'],
+      ['addons:task-run', { gameKey: 'game-1', addonId: 'sample-addon', actionId: 'translate' }],
+      ['addons:task-cancel', { taskId: 'task-1' }],
+      ['addons:task-list'],
     ];
 
     for (const [channel, ...args] of invocations) {
@@ -573,5 +639,306 @@ describe('AddonsIpcController', () => {
     });
     expect(updated.issueUrl).toBe('https://github.com/yumeshelf/addon-registry/issues/99');
     expect(await handlers.get('sent-requests:delete')!(event, 'req-1')).toEqual({ deleted: true });
+  });
+
+  it('validates addons:credentials-* IPC handlers, rejects > 8192 chars and NUL bytes, and never logs secret values', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness();
+    const { event } = createMockEvent();
+
+    // Valid status, set, delete
+    const status = await handlers.get('addons:credentials-status')!(event, 'sample-addon');
+    expect(status).toEqual({ persistenceMode: 'os-keychain', configured: { api_key: true } });
+
+    await handlers.get('addons:credentials-set')!(event, {
+      addonId: 'sample-addon',
+      key: 'api_key',
+      value: 'sk-valid-secret',
+    });
+    expect(addonHostService.setAddonCredential).toHaveBeenCalledWith(
+      'sample-addon',
+      'api_key',
+      'sk-valid-secret'
+    );
+
+    await handlers.get('addons:credentials-delete')!(event, {
+      addonId: 'sample-addon',
+      key: 'api_key',
+    });
+    expect(addonHostService.deleteAddonCredential).toHaveBeenCalledWith('sample-addon', 'api_key');
+
+    // Reject oversized value (> 8192 chars)
+    const oversizedSecret = 'S'.repeat(8193);
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: 'api_key',
+        value: oversizedSecret,
+      })
+    ).rejects.toThrow('invalid-credential-value');
+
+    // Reject NUL byte in value
+    const nulSecret = 'sk-secret-with-\0-nul';
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: 'api_key',
+        value: nulSecret,
+      })
+    ).rejects.toThrow('invalid-credential-value');
+
+    // Reject prototype pollution key
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: '__proto__',
+        value: 'sk-proto-secret',
+      })
+    ).rejects.toThrow('invalid-credential-key');
+
+    // Ensure no secret value ever appeared in console.error logs
+    const errorLogText = JSON.stringify(errSpy.mock.calls);
+    expect(errorLogText).not.toContain(oversizedSecret);
+    expect(errorLogText).not.toContain('sk-secret-with-');
+    expect(errorLogText).not.toContain('sk-proto-secret');
+  });
+
+  it('validates addons:task-run payloads, delegates valid tasks, and logs AddonError code on failure', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness();
+    const { event } = createMockEvent();
+
+    // Non-plain object payloads
+    for (const badPayload of [null, undefined, 'str', 123, ['game-1']]) {
+      await expect(handlers.get('addons:task-run')!(event, badPayload)).rejects.toThrow(
+        'invalid-task-run-payload'
+      );
+    }
+
+    // Disallowed extra key and prototype-pollution key
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        extra: true,
+      })
+    ).rejects.toThrow(/disallowed-task-run-key/);
+
+    await expect(
+      handlers.get('addons:task-run')!(
+        event,
+        JSON.parse('{"gameKey":"game-1","addonId":"sample-addon","actionId":"translate","__proto__":{"x":1}}')
+      )
+    ).rejects.toThrow(/disallowed-task-run-key/);
+
+    // Unsafe keys and invalid scalar inputs
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: '   ',
+      })
+    ).rejects.toThrow('invalid-action-id');
+
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        inputs: ['not-a-plain-object'],
+      })
+    ).rejects.toThrow('invalid-task-inputs');
+
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        inputs: { nested: { a: 1 } },
+      })
+    ).rejects.toThrow(/invalid-task-input-value/);
+
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        inputs: { badNum: Number.NaN },
+      })
+    ).rejects.toThrow(/invalid-task-input-value/);
+
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        inputs: { nulStr: 'abc\0def' },
+      })
+    ).rejects.toThrow(/invalid-task-input-value/);
+
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+        inputs: JSON.parse('{"__proto__":"evil"}'),
+      })
+    ).rejects.toThrow(/disallowed-task-input-key/);
+
+    expect(addonHostService.enqueueAddonTask).not.toHaveBeenCalled();
+
+    // Valid payload delegates cleanly
+    const result = await handlers.get('addons:task-run')!(event, {
+      gameKey: 'game-1',
+      addonId: 'sample-addon',
+      actionId: 'translate',
+      inputs: { targetLang: 'en', threads: 4, overwrite: true },
+    });
+    expect(result.taskId).toBe('task-1');
+    expect(addonHostService.enqueueAddonTask).toHaveBeenCalledWith({
+      gameKey: 'game-1',
+      addonId: 'sample-addon',
+      actionId: 'translate',
+      inputs: { targetLang: 'en', threads: 4, overwrite: true },
+    });
+
+    // AddonError failure logs structured errorCode
+    errSpy.mockClear();
+    addonHostService.enqueueAddonTask.mockRejectedValueOnce(
+      new AddonError('TASK_GAME_ACTIVE_CONFLICT', 'Game is currently running')
+    );
+    await expect(
+      handlers.get('addons:task-run')!(event, {
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        actionId: 'translate',
+      })
+    ).rejects.toThrow('Game is currently running');
+    expect(errSpy).toHaveBeenCalledWith(
+      '[IPC][addons:task-run] Handler failed:',
+      expect.objectContaining({
+        gameKey: 'game-1',
+        addonId: 'sample-addon',
+        errorCode: 'TASK_GAME_ACTIVE_CONFLICT',
+      })
+    );
+  });
+
+  it('delegates addons:task-cancel and addons:task-list and logs taskId + errorCode on cancel failure', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness();
+    const { event } = createMockEvent();
+
+    // Invalid taskId rejected
+    await expect(handlers.get('addons:task-cancel')!(event, { taskId: '  ' })).rejects.toThrow(
+      'invalid-task-id'
+    );
+    await expect(handlers.get('addons:task-cancel')!(event, { taskId: '__proto__' })).rejects.toThrow(
+      'invalid-task-id'
+    );
+    await expect(
+      handlers.get('addons:task-cancel')!(event, { taskId: 'task-1', extra: 1 })
+    ).rejects.toThrow(/disallowed-task-cancel-key/);
+    expect(addonHostService.cancelAddonTask).not.toHaveBeenCalled();
+
+    // Valid cancel
+    expect(await handlers.get('addons:task-cancel')!(event, { taskId: 'task-1' })).toBe(true);
+    expect(addonHostService.cancelAddonTask).toHaveBeenCalledWith('task-1');
+
+    // Cancel failure logs taskId and errorCode
+    errSpy.mockClear();
+    addonHostService.cancelAddonTask.mockRejectedValueOnce(
+      new AddonError('TASK_EXEC_BLOCKED', 'Task cannot be cancelled')
+    );
+    await expect(handlers.get('addons:task-cancel')!(event, { taskId: 'task-99' })).rejects.toThrow(
+      'Task cannot be cancelled'
+    );
+    expect(errSpy).toHaveBeenCalledWith(
+      '[IPC][addons:task-cancel] Handler failed:',
+      expect.objectContaining({
+        taskId: 'task-99',
+        errorCode: 'TASK_EXEC_BLOCKED',
+      })
+    );
+
+    // addons:task-list returns AddonTaskListSnapshot
+    const snapshot = await handlers.get('addons:task-list')!(event);
+    expect(addonHostService.listAddonTasks).toHaveBeenCalledTimes(1);
+    expect(snapshot).toEqual({
+      active: null,
+      queued: [expect.objectContaining({ taskId: 'task-1', status: 'queued' })],
+      recent: [],
+    });
+  });
+
+  it('subscribes once to onTaskEvent and broadcasts sanitized addons:task-event only to non-destroyed BrowserWindow instances', () => {
+    const liveSend1 = vi.fn();
+    const liveSend2 = vi.fn();
+    const destroyedWinSend = vi.fn();
+    const destroyedContentsSend = vi.fn();
+
+    const mockWindows = [
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, send: liveSend1 },
+      },
+      {
+        isDestroyed: () => true,
+        webContents: { isDestroyed: () => false, send: destroyedWinSend },
+      },
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => true, send: destroyedContentsSend },
+      },
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, send: liveSend2 },
+      },
+    ];
+
+    const browserWindow = {
+      fromWebContents: vi.fn(() => null),
+      getAllWindows: vi.fn(() => mockWindows),
+    };
+
+    const { controller, addonHostService, emitTaskEvent } = createHarness({ browserWindow });
+    // Calling registerHandlers again must not create a duplicate onTaskEvent subscription
+    controller.registerHandlers();
+    expect(addonHostService.onTaskEvent).toHaveBeenCalledTimes(1);
+
+    const runningEvent: AddonTaskEvent = {
+      seq: 5,
+      task: {
+        taskId: 'task-5',
+        seq: 5,
+        gameKey: 'game-1',
+        gameName: 'Game 1',
+        addonId: 'sample-addon',
+        addonName: 'Sample Addon',
+        actionId: 'translate',
+        actionLabel: 'Pre-Translate',
+        mutatesGameFiles: true,
+        cancellable: true,
+        createdAt: 1000,
+        status: 'running',
+        startedAt: 1100,
+        percent: 42,
+        step: 'Processing C:\\Users\\alice\\Games\\game1\\data.json',
+      },
+    };
+
+    emitTaskEvent(runningEvent);
+
+    expect(liveSend1).toHaveBeenCalledTimes(1);
+    expect(liveSend2).toHaveBeenCalledTimes(1);
+    expect(destroyedWinSend).not.toHaveBeenCalled();
+    expect(destroyedContentsSend).not.toHaveBeenCalled();
+
+    const [channel, payload] = liveSend1.mock.calls[0];
+    expect(channel).toBe('addons:task-event');
+    expect(payload.seq).toBe(5);
+    expect(payload.task.step).toContain('<USER_DIR>');
+    expect(payload.task.step).not.toContain('alice');
   });
 });

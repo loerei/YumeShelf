@@ -18,7 +18,7 @@ import {
   useAddonsManager,
   type UseAddonsManagerResult,
 } from '../../hooks/useAddonsManager';
-import { AddonDetailView } from './AddonDetailView';
+import { AddonDetailView, type AddonDetailSubTab } from './AddonDetailView';
 import { AddonRequestView } from './AddonRequestView';
 import { AddonsGameTab } from './AddonsGameTab';
 import { Modal } from './Modal';
@@ -36,6 +36,8 @@ export interface AddonsManagerModalProps {
   readonly onClose: () => void;
   readonly gameKey?: string;
   readonly initialTab?: 'marketplace' | 'game' | 'installed';
+  readonly focusAddonId?: string;
+  readonly initialDetailSubTab?: AddonDetailSubTab;
   readonly fallbackFocusRef?: React.RefObject<HTMLElement | null>;
   readonly electronAPI?: Partial<ElectronAPI>;
   readonly showToast?: (message: string, durationMs?: number) => void;
@@ -96,6 +98,8 @@ export function AddonsManagerModal({
   onClose,
   gameKey,
   initialTab,
+  focusAddonId,
+  initialDetailSubTab,
   fallbackFocusRef,
   electronAPI,
   showToast,
@@ -150,8 +154,13 @@ export function AddonsManagerModal({
     return 'marketplace';
   }, [initialTab, gameKey]);
 
-  const [activeTab, setActiveTab] = useState<AddonsManagerTab>(defaultTab);
-  const [selectedAddonId, setSelectedAddonId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<AddonsManagerTab>(
+    focusAddonId ? 'detail' : defaultTab
+  );
+  const [selectedAddonId, setSelectedAddonId] = useState<string | null>(focusAddonId ?? null);
+  const [detailInitialSubTab, setDetailInitialSubTab] = useState<AddonDetailSubTab | undefined>(
+    focusAddonId ? initialDetailSubTab : undefined
+  );
 
   const [searchInput, setSearchInput] = useState('');
   const [committedSearch, setCommittedSearch] = useState('');
@@ -191,8 +200,15 @@ export function AddonsManagerModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setActiveTab(defaultTab);
-    setSelectedAddonId(null);
+    if (focusAddonId) {
+      setSelectedAddonId(focusAddonId);
+      setActiveTab('detail');
+      setDetailInitialSubTab(initialDetailSubTab);
+    } else {
+      setActiveTab(defaultTab);
+      setSelectedAddonId(null);
+      setDetailInitialSubTab(undefined);
+    }
     setUseGamePreFilter(Boolean(gameKey));
     setSelectedEngine('');
     setSearchInput('');
@@ -200,7 +216,15 @@ export function AddonsManagerModal({
     setCommittedSearch('');
     clearEmptyGrace();
     clearSearchDebounce();
-  }, [isOpen, defaultTab, gameKey, clearEmptyGrace, clearSearchDebounce]);
+  }, [
+    isOpen,
+    defaultTab,
+    gameKey,
+    focusAddonId,
+    initialDetailSubTab,
+    clearEmptyGrace,
+    clearSearchDebounce,
+  ]);
 
   const catalogAddons: readonly AddonManifest[] = useMemo(
     () => (manager.catalogState.status === 'ready' ? manager.catalogState.data.addons : []),
@@ -301,6 +325,7 @@ export function AddonsManagerModal({
 
   const handleSelectAddon = useCallback((addonId: string) => {
     setSelectedAddonId(addonId);
+    setDetailInitialSubTab(undefined);
     setActiveTab('detail');
   }, []);
 
@@ -924,8 +949,15 @@ export function AddonsManagerModal({
                 catalogById={catalogById}
                 appVersion={manager.appVersion}
                 pendingById={manager.pendingById}
+                electronAPI={api}
+                showToast={showToast}
                 strings={strings}
                 onSelectAddon={handleSelectAddon}
+                onOpenAddonSettings={(targetAddonId) => {
+                  setSelectedAddonId(targetAddonId);
+                  setDetailInitialSubTab('settings');
+                  setActiveTab('detail');
+                }}
                 onToggleEnabled={(gk, addonId, nextEnabled) =>
                   manager.setGameAddonConfig(gk, { addonId, enabled: nextEnabled })
                 }
@@ -955,6 +987,7 @@ export function AddonsManagerModal({
                 addonId={selectedAddonId}
                 gameKey={gameKey}
                 isGameRunning={Boolean(resolvedGame?.isRunning)}
+                initialSubTab={detailInitialSubTab}
                 catalogManifest={catalogById.get(selectedAddonId)}
                 installedRecord={installedById.get(selectedAddonId)}
                 gameAddonConfig={resolvedGame?.addons?.find((a) => a.addonId === selectedAddonId)}

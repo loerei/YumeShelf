@@ -1,6 +1,13 @@
 import type { EngineCompatibilityResult } from '@yumeshelf/engine';
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
-import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
+import type {
+    AddonManifest,
+    AddonTaskEvent,
+    AddonTaskListSnapshot,
+    AddonTaskRecord,
+    GameAddonConfig,
+    InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
@@ -322,6 +329,13 @@ export interface ElectronAPI {
     createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult>;
     updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord>;
     deleteSentAddonRequest: (id: string) => Promise<{ deleted: boolean }>;
+    getAddonCredentialsStatus: (addonId: string) => Promise<AddonCredentialsStatusIpcResult>;
+    setAddonCredential: (addonId: string, key: string, value: string) => Promise<void>;
+    deleteAddonCredential: (addonId: string, key: string) => Promise<void>;
+    runAddonTask: (params: RunAddonTaskIpcInput) => Promise<AddonTaskRecord>;
+    cancelAddonTask: (taskId: string) => Promise<boolean>;
+    listAddonTasks: () => Promise<AddonTaskListSnapshot>;
+    onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => () => void;
     
     // Event Listeners (Callbacks)
     onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
@@ -383,6 +397,20 @@ export interface BergamotRuntimeStatus {
 }
 
 export type AddonDocType = 'readme' | 'changelog';
+
+export interface AddonCredentialsStatusIpcResult {
+    readonly persistenceMode: 'os-keychain' | 'session-memory';
+    readonly configured: Record<string, boolean>;
+}
+
+export interface RunAddonTaskIpcInput {
+    readonly gameKey: string;
+    readonly addonId: string;
+    readonly actionId: string;
+    readonly inputs?: Readonly<Record<string, string | number | boolean>>;
+}
+
+export type { AddonTaskEvent, AddonTaskListSnapshot, AddonTaskRecord };
 
 export interface AddonCatalogIpcResult {
     readonly addons: readonly AddonManifest[];

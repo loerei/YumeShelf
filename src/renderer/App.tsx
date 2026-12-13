@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { sanitizeUserPaths } from '../shared/path-sanitizer';
 import type { ElectronAPI } from '../shared/types/ipc';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { FloatingTaskDrawer } from './components/FloatingTaskDrawer';
 import { Header } from './components/Header';
 import { LibraryGrid } from './components/LibraryGrid';
 import { MascotWidget } from './components/MascotWidget';
 import { AboutModal } from './components/modals/AboutModal';
 import { AddonsManagerModal } from './components/modals/AddonsManagerModal';
+import { AddonTaskInputModal } from './components/modals/AddonTaskInputModal';
 import { DuplicateStackModal } from './components/modals/DuplicateStackModal';
 import { LanguagePackModal } from './components/modals/LanguagePackModal';
 import { Modal } from './components/modals/Modal';
@@ -14,6 +16,7 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { UpdatesReviewModal } from './components/modals/UpdatesReviewModal';
 import { LibraryStateProvider } from './context/LibraryStateContext';
 import { useLocaleStrings } from './i18n/locale-strings';
+import { useBlockingAddonGameKeys } from './hooks/useAddonTasks';
 import { useBootstrapLibrary } from './hooks/useBootstrapLibrary';
 import { useLibraryActions } from './hooks/useLibraryActions';
 import type { LibraryViewItem } from './library-stacks';
@@ -72,6 +75,7 @@ export function AppShell({
   );
 
   const bootstrapState = useBootstrapLibrary(store, api, storage, handleRefreshError);
+  const blockingGameKeys = useBlockingAddonGameKeys(api);
   const hasShownNoticeRef = useRef(false);
 
   useEffect(() => {
@@ -119,6 +123,11 @@ export function AppShell({
     storage,
     showToast,
     launchingGameTemplate: localeStrings.launching_game,
+    blockingGameKeys,
+    taskPlayConflictMessage:
+      typeof localeStrings.addons_task_play_conflict === 'string'
+        ? localeStrings.addons_task_play_conflict
+        : undefined,
     openModal,
     closeModal,
     isModalOpen,
@@ -247,6 +256,7 @@ export function AppShell({
         onFocusHandled={() => setTargetFocusGameKey(null)}
         onFavoriteError={handleFavoriteError}
         onShowToast={showToast}
+        blockingGameKeys={blockingGameKeys}
         onRefreshLibrary={bootstrapState.refresh}
         onOpenStack={handleOpenStack}
         onOpenSaveEditor={handleOpenSaveEditor}
@@ -254,12 +264,41 @@ export function AppShell({
         onMenuAction={handleMenuAction}
       />
       <MascotWidget />
+      <FloatingTaskDrawer
+        electronAPI={api}
+        fallbackFocusRef={gridContainerRef}
+        showToast={showToast}
+      />
+      {isModalOpen('addon-task-input') && getModalPayload('addon-task-input') && (
+        <AddonTaskInputModal
+          isOpen
+          gameKey={getModalPayload('addon-task-input')!.gameKey}
+          gameName={getModalPayload('addon-task-input')!.gameName}
+          addonId={getModalPayload('addon-task-input')!.addonId}
+          addonName={getModalPayload('addon-task-input')!.addonName}
+          action={getModalPayload('addon-task-input')!.action}
+          credentialsSchema={getModalPayload('addon-task-input')!.credentialsSchema}
+          fallbackFocusRef={gridContainerRef}
+          electronAPI={api}
+          showToast={showToast}
+          onClose={() => closeModal('addon-task-input')}
+          onOpenCredentialSettings={(focusAddonId) => {
+            closeModal('addon-task-input');
+            openModal('addons-manager', {
+              focusAddonId,
+              initialDetailSubTab: 'settings',
+            });
+          }}
+        />
+      )}
       {isModalOpen('addons-manager') && (
         <AddonsManagerModal
           isOpen
           onClose={() => closeModal('addons-manager')}
           gameKey={getModalPayload('addons-manager')?.gameKey}
           initialTab={getModalPayload('addons-manager')?.initialTab}
+          focusAddonId={getModalPayload('addons-manager')?.focusAddonId}
+          initialDetailSubTab={getModalPayload('addons-manager')?.initialDetailSubTab}
           fallbackFocusRef={gridContainerRef}
           electronAPI={api}
           showToast={showToast}
@@ -320,6 +359,8 @@ export function AppShell({
           onToggleFavorite={handleToggleFavorite}
           onLaunch={handleLaunch}
           onMenuAction={handleMenuAction}
+          blockingGameKeys={blockingGameKeys}
+          onShowToast={showToast}
         />
       )}
       <Modal

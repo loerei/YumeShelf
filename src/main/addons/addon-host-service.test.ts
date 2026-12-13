@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,8 +12,10 @@ import {
   BACKUP_FILE_SUFFIX,
   CompanionSupervisor,
   InMemoryAddonFileSystem,
+  InstalledAddonStore,
   SESSION_FILE_NAME,
   SSRFValidator,
+  TaskRunnerService,
   isAddonError,
   parseAddonManifest,
   type AddonManifest,
@@ -25,6 +28,7 @@ import {
   createSanitizedAddonLogger,
   type AddonHostServiceOptions,
 } from './addon-host-service';
+import { AddonCredentialVault } from './addon-credential-vault';
 import {
   SENT_REQUESTS_SCHEMA_VERSION,
   SentRequestsStore,
@@ -1597,5 +1601,688 @@ describe('AddonHostService', () => {
     expect(await store.list()).toEqual([]);
     const afterBadUrlFiles = await fsPromises.readdir(tmpRoot);
     expect(afterBadUrlFiles.filter((name) => name.includes('.corrupt.'))).toHaveLength(2);
+  });
+});
+
+function makeTaskManifest(
+  zipBuf: Buffer,
+  overrides: Record<string, unknown> = {}
+): AddonManifest {
+  const id = typeof overrides.id === 'string' ? overrides.id : 'rpgm-pre-translator';
+  const version = typeof overrides.version === 'string' ? overrides.version : '1.0.0';
+  return parseAddonManifest({
+    manifestVersion: 1,
+    id,
+    name: `Task ${id}`,
+    version,
+    author: 'YumeShelf',
+    description: 'Batch task add-on',
+    engineCompatibility: ['RPGM'],
+    category: 'translation',
+    strategy: 'task',
+    variants: [
+      {
+        id: 'default',
+        downloadUrl: `https://addons.example.com/${id}-${version}.zip`,
+        sha256: sha256Hex(zipBuf),
+        entryPoint: 'bin/tool.exe',
+      },
+    ],
+    actions: [
+      {
+        id: 'pre-translate',
+        label: 'Pre-Translate',
+        argsTemplate: ['translate', '--dir', '{{gameDir}}', '--lang', '{{targetLang}}'],
+        inputSchema: [
+          {
+            key: 'targetLang',
+            type: 'select',
+            label: 'Target Language',
+            options: ['en', 'ja', 'zh'],
+            required: true,
+          },
+        ],
+        progressFormat: 'json-stream',
+        mutatesGameFiles: true,
+        cancellable: true,
+      },
+      {
+        id: 'scan-only',
+        label: 'Scan Only',
+        argsTemplate: ['scan', '{{gameDir}}'],
+        mutatesGameFiles: false,
+      },
+    ],
+    ...overrides,
+  });
+}
+
+function createMockTaskChild(pid = 4321): ChildProcess & EventEmitter {
+  const emitter = new EventEmitter() as ChildProcess & EventEmitter;
+  Object.assign(emitter, {
+    pid,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: vi.fn(() => true),
+  });
+  return emitter;
+}
+
+async function seedInstalledTaskAddon(
+  memFs: InMemoryAddonFileSystem,
+  manifest: AddonManifest,
+  autoUpdate = true
+): Promise<InstalledAddonStore> {
+  const addonDir = `/addons/${manifest.id}`;
+  await memFs.mkdir(`${addonDir}/bin`, { recursive: true });
+  await memFs.writeFileAtomic(`${addonDir}/bin/tool.exe`, Buffer.from('bin'));
+  const store = new InstalledAddonStore('/addons/installed.json', memFs);
+  await store.upsert({
+    id: manifest.id,
+    version: manifest.version,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    pinned: false,
+    autoUpdate,
+    installDir: addonDir,
+    manifest,
+  });
+  return store;
+}
+
+describe('AddonHostService task runner integration & mutual exclusion', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('validates task inputs strictly against inputSchema and rejects undeclared keys and invalid select options', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const spawnedChildren: Array<ChildProcess & EventEmitter> = [];
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => {
+        const c = createMockTaskChild(5100 + spawnedChildren.length);
+        spawnedChildren.push(c);
+        return c;
+      },
+    });
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-1': { folderPath: '/games/rpg-1', title: 'My RPG', addons: [] },
+      },
+    });
+
+    // Undeclared input key attempting to shadow addonSettings
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-1',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en', secretOverride: 'evil' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT');
+
+    // Invalid select option
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-1',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'klingon' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT');
+
+    expect(service.listAddonTasks().active).toBeNull();
+    expect(service.listAddonTasks().queued).toHaveLength(0);
+    await service.dispose();
+  });
+
+  it('blocks enqueueAddonTask when isGameActive transitions from false to true during async lookup', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const recordDeferred = createDeferred<any>();
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-race': { folderPath: '/games/rpg-race', addons: [] },
+      },
+    });
+
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => recordDeferred.promise
+    );
+
+    const enqueuePromise = harness.service.enqueueAddonTask({
+      gameKey: 'g-race',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    // Game becomes active while enqueueAddonTask is awaiting getGameRecord()
+    harness.activeGames.add('g-race');
+    recordDeferred.resolve({ folderPath: '/games/rpg-race', addons: [] });
+
+    await expect(enqueuePromise).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    expect(harness.service.listAddonTasks().active).toBeNull();
+    expect(harness.service.listAddonTasks().queued).toHaveLength(0);
+    await harness.service.dispose();
+  });
+
+  it('blocks enqueueAddonTask while handleBeforeLaunch is suspended and releases launchingGameKeys on both resolve and reject', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+      killTreeFn: vi.fn(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-launch': { folderPath: '/games/rpg-launch', addons: [] },
+      },
+    });
+
+    // 1) Suspended on getGameRecord -> resolves normally with isGameActive === false
+    const launchGate1 = createDeferred<any>();
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => launchGate1.promise
+    );
+
+    const beforeLaunch1 = harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-launch',
+      exePath: '/games/rpg-launch/Game.exe',
+      launchParams: {
+        command: '/games/rpg-launch/Game.exe',
+        args: [],
+        cwd: '/games/rpg-launch',
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    // While handleBeforeLaunch is suspended, enqueueAddonTask must reject with TASK_GAME_ACTIVE_CONFLICT
+    await expect(
+      harness.service.enqueueAddonTask({
+        gameKey: 'g-launch',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+    expect(harness.service.listAddonTasks().active).toBeNull();
+
+    // Settle handleBeforeLaunch via resolution -> launchingGameKeys released by finally
+    launchGate1.resolve({ folderPath: '/games/rpg-launch', addons: [] });
+    await beforeLaunch1;
+
+    // 2) Suspended on getGameRecord -> rejects -> launchingGameKeys still released by finally
+    const launchGate2 = createDeferred<any>();
+    vi.spyOn(harness.libraryState, 'getGameRecord').mockImplementationOnce(
+      () => launchGate2.promise
+    );
+
+    const beforeLaunch2 = harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-launch',
+      exePath: '/games/rpg-launch/Game.exe',
+      launchParams: {
+        command: '/games/rpg-launch/Game.exe',
+        args: [],
+        cwd: '/games/rpg-launch',
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    await expect(
+      harness.service.enqueueAddonTask({
+        gameKey: 'g-launch',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_GAME_ACTIVE_CONFLICT'
+    );
+
+    launchGate2.reject(new Error('DB read error'));
+    await expect(beforeLaunch2).rejects.toThrow('DB read error');
+
+    // Subsequent enqueueAddonTask must now succeed
+    const enqueued = await harness.service.enqueueAddonTask({
+      gameKey: 'g-launch',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    expect(enqueued.gameKey).toBe('g-launch');
+    expect(harness.service.listAddonTasks().active?.taskId).toBe(enqueued.taskId);
+    await harness.service.dispose();
+  });
+
+  it('blocks onBeforeLaunch with GAME_LAUNCH_TASK_CONFLICT when a mutating task is active even if gameRecord.addons is empty', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf);
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(),
+      killTreeFn: vi.fn(),
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-empty-addons': { folderPath: '/games/rpg-empty', addons: [] },
+      },
+    });
+
+    await harness.service.enqueueAddonTask({
+      gameKey: 'g-empty-addons',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    await expect(
+      harness.hooks[0].onBeforeLaunch!({
+        gameKey: 'g-empty-addons',
+        exePath: '/games/rpg-empty/Game.exe',
+        launchParams: {
+          command: '/games/rpg-empty/Game.exe',
+          args: [],
+          cwd: '/games/rpg-empty',
+          env: {},
+          runnerMode: 'native',
+          targetPlatform: 'windows',
+        },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'GAME_LAUNCH_TASK_CONFLICT'
+    );
+    await harness.service.dispose();
+  });
+
+  it('defers background auto-update in listCatalog while a task for that addonId is active without cancelling the task', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const v1Zip = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const v2Zip = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v2') }]);
+    const v1Manifest = makeTaskManifest(v1Zip, { version: '1.0.0' });
+    const v2Manifest = makeTaskManifest(v2Zip, { version: '2.0.0' });
+    const installedStore = await seedInstalledTaskAddon(memFs, v1Manifest, true);
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: () => createMockTaskChild(7001),
+      killTreeFn: vi.fn(),
+    });
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('.zip')) {
+        return new Response(new Uint8Array(v2Zip), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          addons: [v2Manifest],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      fetchFn,
+      initialGames: {
+        'g-upd': { folderPath: '/games/rpg-upd', addons: [] },
+      },
+    });
+
+    const task = await harness.service.enqueueAddonTask({
+      gameKey: 'g-upd',
+      addonId: v1Manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+
+    await harness.service.listCatalog();
+
+    // Installed version must remain 1.0.0 and active task must still be running
+    const installed = (await installedStore.load()).addons;
+    expect(installed.find((a) => a.id === v1Manifest.id)?.version).toBe('1.0.0');
+    expect(harness.service.listAddonTasks().active?.taskId).toBe(task.taskId);
+    expect(harness.service.listAddonTasks().active?.status).toBe('running');
+    await harness.service.dispose();
+  });
+
+  it('isolates taskRunner.dispose() and companionSupervisor.dispose() errors during before-quit teardown', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const taskRunner = new TaskRunnerService({ fs: memFs });
+    const companionSupervisor = new CompanionSupervisor({ fs: memFs });
+    const taskDisposeSpy = vi
+      .spyOn(taskRunner, 'dispose')
+      .mockRejectedValueOnce(new Error('task runner teardown boom'));
+    const companionDisposeSpy = vi
+      .spyOn(companionSupervisor, 'dispose')
+      .mockResolvedValueOnce(undefined);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      taskRunner,
+      companionSupervisor,
+    });
+
+    await expect(service.dispose()).resolves.toBeUndefined();
+    expect(taskDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(companionDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalled();
+  });
+
+  it('rejects uninstalled addonId and undeclared keys, enforces fail-fast and lazy credential resolution, and purges credentials on uninstall', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf, {
+      id: 'cred-task-addon',
+      credentialsSchema: [
+        { key: 'api_key', label: 'API Key', envVar: 'TRANSLATOR_API_KEY', required: true },
+        { key: 'org_id', label: 'Org ID' },
+      ],
+    });
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+
+    const credentialVault = new AddonCredentialVault({
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: () => Buffer.alloc(0),
+        decryptString: () => '',
+      },
+      credentialsFilePath: '/addons/credentials.enc',
+    });
+
+    const spawned: Array<{ child: ChildProcess & EventEmitter; env?: NodeJS.ProcessEnv }> = [];
+    const killTreeFn = vi.fn();
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: (_cmd, _args, opts) => {
+        const c = createMockTaskChild(8100 + spawned.length);
+        spawned.push({ child: c, env: opts.env });
+        return c;
+      },
+      killTreeFn,
+    });
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      credentialVault,
+      initialGames: {
+        'g-cred': { folderPath: '/games/rpg-cred', addons: [] },
+      },
+    });
+
+    // 1. Uninstalled addonId and undeclared key rejected
+    await expect(service.getAddonCredentialsStatus('not-installed')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+    await expect(service.setAddonCredential(manifest.id, 'undeclared_key', 'val')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+    await expect(service.deleteAddonCredential(manifest.id, 'undeclared_key')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+
+    // 2. Fail-fast CREDENTIAL_MISSING when required key is not configured
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-cred',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_MISSING');
+
+    // 3. Configure credential and enqueue two tasks (t1 active, t2 queued)
+    await service.setAddonCredential(manifest.id, 'api_key', 'sk-live-secret-1234');
+    const status = await service.getAddonCredentialsStatus(manifest.id);
+    expect(status).toEqual({
+      persistenceMode: 'session-memory',
+      configured: { api_key: true, org_id: false },
+    });
+
+    const t1 = await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    const t2 = await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'ja' },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0].env?.TRANSLATOR_API_KEY).toBe('sk-live-secret-1234');
+
+    // Delete credential while t2 is still queued -> t2 must fail with CREDENTIAL_MISSING without spawning!
+    await service.deleteAddonCredential(manifest.id, 'api_key');
+    spawned[0].child.emit('close', 0, null);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(spawned).toHaveLength(1); // t2 was NOT spawned
+    const recent = service.listAddonTasks().recent;
+    const t2Record = recent.find((r) => r.taskId === t2.taskId);
+    expect(t2Record?.status).toBe('failed');
+    if (t2Record?.status === 'failed') {
+      expect(t2Record.errorCode).toBe('CREDENTIAL_MISSING');
+    }
+    expect(t1.taskId).toBeTruthy();
+
+    // 4. Re-add credential, start a task, then uninstall -> cancels task and purges credentials
+    await service.setAddonCredential(manifest.id, 'api_key', 'sk-uninstall-secret');
+    await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spawned).toHaveLength(2);
+
+    await service.uninstall(manifest.id);
+    expect(killTreeFn).toHaveBeenCalledTimes(1);
+    const resolvedAfterUninstall = await credentialVault.resolveEnvForAddon(
+      manifest.id,
+      manifest.credentialsSchema!
+    );
+    expect(resolvedAfterUninstall.env).toEqual({});
+    expect(resolvedAfterUninstall.missingRequired).toEqual(['api_key']);
+    await service.dispose();
+  });
+
+  it('injects companion credentials into companionSupervisor.launch without mutating plan.launchEnv and warns non-fatally when required credentials are missing', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/companion.exe', data: Buffer.from('bin') }]);
+    const compWithSecret = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-secret',
+      name: 'Companion With Secret',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion with credentials',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-secret-1.0.0.zip',
+          sha256: sha256Hex(zipBuf),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+      credentialsSchema: [
+        { key: 'api_key', label: 'API Key', envVar: 'COMP_API_KEY', required: true },
+      ],
+    });
+    const compMissingSecret = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-missing',
+      name: 'Companion Missing Secret',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion with missing credentials',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-missing-1.0.0.zip',
+          sha256: sha256Hex(zipBuf),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+      credentialsSchema: [
+        { key: 'token', label: 'Token', envVar: 'MISSING_TOKEN', required: true },
+      ],
+    });
+
+    await memFs.mkdir('/addons/comp-secret/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-secret/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/addons/comp-missing/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-missing/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/games/rpg-comp', { recursive: true });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: compWithSecret.id,
+      version: compWithSecret.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-secret',
+      manifest: compWithSecret,
+    });
+    await installedStore.upsert({
+      id: compMissingSecret.id,
+      version: compMissingSecret.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-missing',
+      manifest: compMissingSecret,
+    });
+
+    const credentialVault = new AddonCredentialVault({
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: () => Buffer.alloc(0),
+        decryptString: () => '',
+      },
+      credentialsFilePath: '/addons/credentials.enc',
+    });
+    await credentialVault.setCredential('comp-secret', 'api_key', 'comp-secret-val-999');
+
+    const launchedEnvs: Array<{ addonId: string; env?: NodeJS.ProcessEnv }> = [];
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 10,
+      killTreeFn: vi.fn(),
+      spawnFn: (_cmd, _args, opts) => {
+        launchedEnvs.push({ addonId: _cmd.includes('comp-secret') ? 'comp-secret' : 'comp-missing', env: opts.env });
+        return createFakeChildProcess(9500 + launchedEnvs.length);
+      },
+    });
+    const warnSpy = vi.fn();
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      companionSupervisor,
+      logger: { warn: warnSpy },
+      initialGames: {
+        'g-comp': {
+          folderPath: '/games/rpg-comp',
+          addons: [
+            { addonId: 'comp-secret', enabled: true },
+            { addonId: 'comp-missing', enabled: true },
+          ],
+        },
+      },
+    });
+
+    const result = await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-comp',
+      exePath: '/games/rpg-comp/Game.exe',
+      launchParams: {
+        command: '/games/rpg-comp/Game.exe',
+        args: [],
+        cwd: '/games/rpg-comp',
+        env: { BASE_VAR: '1' },
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    // Game launch succeeded and plan.launchEnv was NOT polluted with companion secrets
+    expect(result).toBeDefined();
+    expect(result?.launchEnv?.COMP_API_KEY).toBeUndefined();
+
+    // Only comp-secret received COMP_API_KEY; comp-missing did not
+    expect(launchedEnvs).toHaveLength(2);
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-secret')?.env?.COMP_API_KEY).toBe(
+      'comp-secret-val-999'
+    );
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-missing')?.env?.COMP_API_KEY).toBeUndefined();
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-missing')?.env?.MISSING_TOKEN).toBeUndefined();
+
+    // Structured warning emitted for comp-missing listing key name only, never secret value
+    expect(warnSpy).toHaveBeenCalled();
+    const warnSerialized = JSON.stringify(warnSpy.mock.calls);
+    expect(warnSerialized).toContain('token');
+    expect(warnSerialized).not.toContain('comp-secret-val-999');
+
+    await harness.service.dispose();
   });
 });

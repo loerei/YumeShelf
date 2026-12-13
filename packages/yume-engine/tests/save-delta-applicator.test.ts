@@ -216,6 +216,36 @@ describe('Surgical Save Delta Applicator (applySaveUpdates)', () => {
       assert.equal(decoded.party._gold, 7777);
     });
 
+    it('adds unowned RPG Maker items/weapons/armors, truncates floats, deletes <= 0 entries, and extends sparse variable/switch arrays', async () => {
+      const { buffer } = createRpgMakerMvSaveFixture();
+      const updated = await YumeEngine.applySaveUpdates('rpg-maker-mv', buffer, {
+        'items:88': 3.9,
+        'items:1': 0,
+        'items:2': -4,
+        'weapons:12': 2,
+        'armors:5': 1,
+        'variables:10': 42,
+        'switches:8': true,
+      });
+
+      const decoded = await YumeEngine.decodeSaveFile('rpg-maker-mv', updated);
+      // Newly added positive integer item; zero/negative items deleted per RPG Maker invariant
+      assert.equal(decoded.party._items['88'], 3);
+      assert.equal(Object.hasOwn(decoded.party._items, '1'), false);
+      assert.equal(Object.hasOwn(decoded.party._items, '2'), false);
+      // Missing _weapons/_armors containers initialized on positive write
+      assert.equal(decoded.party._weapons['12'], 2);
+      assert.equal(decoded.party._armors['5'], 1);
+      // Sparse array extension for variables & switches beyond initial length
+      assert.equal(decoded.variables._data[10], 42);
+      assert.equal(decoded.variables._data[9], null);
+      assert.equal(decoded.switches._data[8], true);
+      assert.equal(decoded.switches._data[7], null);
+      // Unmodified state preserved
+      assert.equal(decoded.party._gold, 1500);
+      assert.equal(decoded.party._steps, 320);
+    });
+
     it('updates RenPy store variables via surgicalEncode preserving floats, strings, and unmodified fields', async () => {
       const { buffer } = createRenpySaveFixture();
       const updated = await YumeEngine.applySaveUpdates('RenPy', buffer, {

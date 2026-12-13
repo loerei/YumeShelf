@@ -274,6 +274,104 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       assert.equal(mzMap.get('system:framesOnSave')?.value, 7200);
     });
 
+    it('synthesizes named unowned RPG Maker MV/MZ items, weapons, armors, variables, and switches without polluting config saves', () => {
+      const { rawData: mvData } = createRpgMakerMvSaveFixture();
+      // Add empty weapons/armors containers matching standard RPG Maker party initialization
+      mvData.party._weapons = {};
+      mvData.party._armors = {};
+
+      const dto = extractSaveSchema('rpg-maker-mv', mvData, {
+        gameKey: 'mv_catalog',
+        fileName: 'file1.rpgsave',
+        metadata: {
+          variables: [null, 'Hero Level', 'Dungeon Floor', 'Hero Title', null, 'Secret Ending Flag', '   ', 'True Route'],
+          switches: [null, 'Intro Seen', 'Boss Cleared', null, 'Postgame Unlocked', ''],
+          items: {
+            0: { name: 'Invalid Zero' },
+            1: { name: 'Potion' },
+            2: { name: 'Hi-Potion' },
+            10: { name: 'Rare Elixir' },
+            11: { name: '' },
+            12: { name: '   ' },
+            3: { name: 'Phoenix Down' },
+          },
+          weapons: {
+            5: { name: 'Mythril Sword' },
+            6: { name: '' },
+          },
+          armors: {
+            8: { name: 'Dragon Shield' },
+          },
+        },
+      });
+
+      const fieldMap = new Map(dto.fields.map((f) => [f.id, f]));
+
+      // Existing save values must not be overwritten or duplicated
+      assert.equal(fieldMap.get('items:1')?.value, 5);
+      assert.equal(fieldMap.get('items:1')?.label, 'Potion');
+      assert.equal(fieldMap.get('items:2')?.value, 2);
+      assert.equal(fieldMap.get('items:2')?.label, 'Hi-Potion');
+
+      // Synthesized unowned items/weapons/armors appear with value 0 and sorted ascending numeric order
+      assert.equal(fieldMap.get('items:3')?.value, 0);
+      assert.equal(fieldMap.get('items:3')?.label, 'Phoenix Down');
+      assert.equal(fieldMap.get('items:10')?.value, 0);
+      assert.equal(fieldMap.get('items:10')?.label, 'Rare Elixir');
+      assert.equal(fieldMap.has('items:0'), false);
+      assert.equal(fieldMap.has('items:11'), false);
+      assert.equal(fieldMap.has('items:12'), false);
+
+      const itemKeys = dto.fields.filter((f) => f.tabId === 'items').map((f) => f.key);
+      assert.deepEqual(itemKeys, ['1', '2', '3', '10']);
+
+      assert.equal(fieldMap.get('weapons:5')?.value, 0);
+      assert.equal(fieldMap.get('weapons:5')?.label, 'Mythril Sword');
+      assert.equal(fieldMap.has('weapons:6'), false);
+
+      assert.equal(fieldMap.get('armors:8')?.value, 0);
+      assert.equal(fieldMap.get('armors:8')?.label, 'Dragon Shield');
+
+      // Synthesized named variables & switches beyond save array lengths
+      assert.equal(fieldMap.get('variables:5')?.value, 0);
+      assert.equal(fieldMap.get('variables:5')?.label, 'Secret Ending Flag');
+      assert.equal(fieldMap.has('variables:6'), false);
+      assert.equal(fieldMap.get('variables:7')?.value, 0);
+      assert.equal(fieldMap.get('variables:7')?.label, 'True Route');
+
+      assert.equal(fieldMap.get('switches:4')?.value, false);
+      assert.equal(fieldMap.get('switches:4')?.label, 'Postgame Unlocked');
+      assert.equal(fieldMap.has('switches:5'), false);
+
+      // No duplicate IDs anywhere in the DTO
+      assert.equal(fieldMap.size, dto.fields.length);
+
+      // Config-style .rmmzsave lacking party/variables/switches must NOT receive synthesized catalog entries
+      const configDto = extractSaveSchema(
+        'rpg-maker-mz',
+        { alwaysDash: false, bgmVolume: 80 },
+        {
+          gameKey: 'mz_config',
+          fileName: 'config.rmmzsave',
+          metadata: {
+            variables: [null, 'Hero Level'],
+            switches: [null, 'Intro Seen'],
+            items: { 1: { name: 'Potion' } },
+            weapons: { 5: { name: 'Mythril Sword' } },
+            armors: { 8: { name: 'Dragon Shield' } },
+          },
+        }
+      );
+      const configIds = new Set(configDto.fields.map((f) => f.id));
+      assert.equal(configIds.has('items:1'), false);
+      assert.equal(configIds.has('weapons:5'), false);
+      assert.equal(configIds.has('armors:8'), false);
+      assert.equal(configIds.has('switches:1'), false);
+      assert.equal(configIds.has('variables:1'), false);
+      assert.equal(configIds.has('variables:alwaysDash'), true);
+      assert.equal(configIds.has('variables:bgmVolume'), true);
+    });
+
     it('extracts Ren\'Py store variables, gold/money, and persistent flags', () => {
       const { rawData } = createRenpySaveFixture();
       const dto = extractSaveSchema('renpy-pickle', rawData, {

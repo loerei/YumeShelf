@@ -2,8 +2,8 @@ import { TelemetryShipper } from '../../telemetry/shipper';
 import { YumeEngine } from '@yumeshelf/engine';
 
 class RpgMakerMvFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'rpg-maker-mv';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'rpg-maker-mv';
     }
 
     async decode(rawData: Buffer): Promise<any> {

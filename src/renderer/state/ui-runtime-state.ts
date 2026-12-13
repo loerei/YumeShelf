@@ -326,7 +326,7 @@ export function createUiRuntimeState(
       const game = allGames[idx];
       if (!game) return;
 
-      const isDomainGroupProperty = 'favorite' in patch;
+      const isDomainGroupProperty = 'favorite' in patch || 'addons' in patch;
       const isGroupWideMetadata = 'name' in patch || 'title' in patch;
       const isMultiInstance = Array.isArray(game.instances) && game.instances.length > 1;
 

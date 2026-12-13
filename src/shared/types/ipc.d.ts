@@ -1,4 +1,6 @@
+import type { EngineCompatibilityResult } from '@yumeshelf/engine';
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
+import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
@@ -302,6 +304,24 @@ export interface ElectronAPI {
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => Promise<SetAutoLaunchResult | boolean>;
     getAutoLaunch: () => Promise<'off' | 'on' | 'minimized' | boolean>;
     setMinimizeToTray: (enabled: boolean) => void;
+
+    // Add-ons Platform
+    listAddonCatalog: (gameKey?: string) => Promise<AddonCatalogIpcResult>;
+    listInstalledAddons: () => Promise<InstalledAddonRecord[]>;
+    listAddonsForGame: (gameKey: string) => Promise<GameAddonCompatibilityIpcEntry[]>;
+    installAddon: (addonId: string) => Promise<InstalledAddonRecord>;
+    importAddonArchive: () => Promise<AddonImportArchiveIpcResult>;
+    uninstallAddon: (addonId: string) => Promise<{ ok: true }>;
+    setAddonPinned: (addonId: string, pinned: boolean) => Promise<InstalledAddonRecord[]>;
+    setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<InstalledAddonRecord[]>;
+    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[]>;
+    removeGameAddonConfig: (gameKey: string, addonId: string) => Promise<GameAddonConfig[]>;
+    getAddonDoc: (addonId: string, docType: AddonDocType) => Promise<string | null>;
+    onAddonInstallProgress: (callback: (payload: AddonInstallProgressEvent) => void) => () => void;
+    listSentAddonRequests: () => Promise<SentAddonRequestIpcRecord[]>;
+    createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult>;
+    updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord>;
+    deleteSentAddonRequest: (id: string) => Promise<{ deleted: boolean }>;
     
     // Event Listeners (Callbacks)
     onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
@@ -360,6 +380,70 @@ export interface BergamotRuntimeStatus {
     readonly loaded: boolean;
     readonly loadedPairs: readonly string[];
     readonly idleTimeoutMs: number;
+}
+
+export type AddonDocType = 'readme' | 'changelog';
+
+export interface AddonCatalogIpcResult {
+    readonly addons: readonly AddonManifest[];
+    readonly lastSyncedAt: string;
+    readonly offline: boolean;
+    readonly compatibility?: Readonly<Record<string, EngineCompatibilityResult>>;
+}
+
+export interface GameAddonCompatibilityIpcEntry {
+    readonly record: InstalledAddonRecord;
+    readonly compatibility: EngineCompatibilityResult;
+}
+
+export type AddonImportArchiveIpcResult =
+    | { readonly canceled: true }
+    | { readonly canceled: false; readonly record: InstalledAddonRecord };
+
+export type AddonInstallProgressEvent =
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'downloading';
+          readonly downloadedBytes: number;
+          readonly totalBytes: number | null;
+          readonly percent: number | null;
+      }
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'installing' | 'completed';
+      }
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'error';
+          readonly message: string;
+      };
+
+export type SentAddonRequestToggleAnswer = 'yes' | 'no' | 'unknown' | boolean | null | undefined;
+
+export interface CreateSentAddonRequestIpcInput {
+    readonly toolName: string;
+    readonly toolUrl: string;
+    readonly targetEngines?: string;
+    readonly description?: string;
+    readonly questions?: Readonly<Record<string, SentAddonRequestToggleAnswer>>;
+}
+
+export interface SentAddonRequestIpcRecord {
+    readonly id: string;
+    readonly toolName: string;
+    readonly toolUrl: string;
+    readonly createdAt: string;
+    readonly searchIssueUrl: string;
+    readonly issueUrl?: string;
+}
+
+export interface CreateSentRequestIpcResult {
+    readonly record: SentAddonRequestIpcRecord;
+    readonly draftIssueUrl: string;
+    readonly openedExternal: boolean;
 }
 
 declare global {

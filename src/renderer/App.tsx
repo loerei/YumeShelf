@@ -15,6 +15,7 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { UpdatesReviewModal } from './components/modals/UpdatesReviewModal';
 import { LibraryStateProvider } from './context/LibraryStateContext';
 import { useLocaleStrings } from './i18n/locale-strings';
+import { useBlockingAddonGameKeys } from './hooks/useAddonTasks';
 import { useBootstrapLibrary } from './hooks/useBootstrapLibrary';
 import { useLibraryActions } from './hooks/useLibraryActions';
 import type { LibraryViewItem } from './library-stacks';
@@ -73,6 +74,7 @@ export function AppShell({
   );
 
   const bootstrapState = useBootstrapLibrary(store, api, storage, handleRefreshError);
+  const blockingGameKeys = useBlockingAddonGameKeys(api);
   const hasShownNoticeRef = useRef(false);
 
   useEffect(() => {
@@ -120,6 +122,11 @@ export function AppShell({
     storage,
     showToast,
     launchingGameTemplate: localeStrings.launching_game,
+    blockingGameKeys,
+    taskPlayConflictMessage:
+      typeof localeStrings.addons_task_play_conflict === 'string'
+        ? localeStrings.addons_task_play_conflict
+        : undefined,
     openModal,
     closeModal,
     isModalOpen,
@@ -248,6 +255,7 @@ export function AppShell({
         onFocusHandled={() => setTargetFocusGameKey(null)}
         onFavoriteError={handleFavoriteError}
         onShowToast={showToast}
+        blockingGameKeys={blockingGameKeys}
         onRefreshLibrary={bootstrapState.refresh}
         onOpenStack={handleOpenStack}
         onOpenSaveEditor={handleOpenSaveEditor}
@@ -326,6 +334,8 @@ export function AppShell({
           onToggleFavorite={handleToggleFavorite}
           onLaunch={handleLaunch}
           onMenuAction={handleMenuAction}
+          blockingGameKeys={blockingGameKeys}
+          onShowToast={showToast}
         />
       )}
       <Modal

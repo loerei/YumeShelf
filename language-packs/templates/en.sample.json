@@ -694,6 +694,21 @@
     "action_pinned_addons": "Pinned Add-ons",
     "action_pinned_addons_loading": "Loading pinned add-ons...",
     "action_pinned_addons_empty": "No pinned add-ons",
-    "toast_addon_toggle_failed": "Failed to update add-on state"
+    "toast_addon_toggle_failed": "Failed to update add-on state",
+    "addons_task_drawer_title": "Add-on Tasks",
+    "addons_task_drawer_aria": "Add-on tasks drawer",
+    "addons_task_drawer_collapse": "Collapse tasks",
+    "addons_task_drawer_expand": "Expand tasks",
+    "addons_task_active_heading": "Running",
+    "addons_task_queued_heading": "Queued ({count})",
+    "addons_task_recent_heading": "Recent",
+    "addons_task_cancel": "Cancel",
+    "addons_task_cancelling": "Cancelling...",
+    "addons_task_dismiss": "Dismiss",
+    "addons_task_status_completed": "Completed",
+    "addons_task_status_failed": "Failed",
+    "addons_task_status_cancelled": "Cancelled",
+    "addons_task_in_progress_badge": "Task running",
+    "addons_task_play_conflict": "Cannot launch while an add-on task is modifying this game."
   }
 }

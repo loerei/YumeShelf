@@ -695,6 +695,21 @@
     "action_pinned_addons": "已固定扩展",
     "action_pinned_addons_loading": "正在加载已固定扩展...",
     "action_pinned_addons_empty": "暂无已固定扩展",
-    "toast_addon_toggle_failed": "更新扩展状态失败"
+    "toast_addon_toggle_failed": "更新扩展状态失败",
+    "addons_task_drawer_title": "扩展任务",
+    "addons_task_drawer_aria": "扩展任务抽屉",
+    "addons_task_drawer_collapse": "收起任务",
+    "addons_task_drawer_expand": "展开任务",
+    "addons_task_active_heading": "运行中",
+    "addons_task_queued_heading": "排队中（{count}）",
+    "addons_task_recent_heading": "最近",
+    "addons_task_cancel": "取消",
+    "addons_task_cancelling": "正在取消...",
+    "addons_task_dismiss": "清除",
+    "addons_task_status_completed": "已完成",
+    "addons_task_status_failed": "失败",
+    "addons_task_status_cancelled": "已取消",
+    "addons_task_in_progress_badge": "任务运行中",
+    "addons_task_play_conflict": "扩展任务正在修改此游戏，无法启动。"
   }
 }

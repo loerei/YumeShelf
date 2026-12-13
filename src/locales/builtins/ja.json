@@ -694,6 +694,21 @@
     "action_pinned_addons": "ピン留めアドオン",
     "action_pinned_addons_loading": "ピン留めアドオンを読み込み中...",
     "action_pinned_addons_empty": "ピン留めされたアドオンはありません",
-    "toast_addon_toggle_failed": "アドオン状態の更新に失敗しました"
+    "toast_addon_toggle_failed": "アドオン状態の更新に失敗しました",
+    "addons_task_drawer_title": "アドオンタスク",
+    "addons_task_drawer_aria": "アドオンタスクドロワー",
+    "addons_task_drawer_collapse": "タスクを折りたたむ",
+    "addons_task_drawer_expand": "タスクを展開",
+    "addons_task_active_heading": "実行中",
+    "addons_task_queued_heading": "待機中 ({count})",
+    "addons_task_recent_heading": "最近",
+    "addons_task_cancel": "キャンセル",
+    "addons_task_cancelling": "キャンセル中...",
+    "addons_task_dismiss": "閉じる",
+    "addons_task_status_completed": "完了",
+    "addons_task_status_failed": "失敗",
+    "addons_task_status_cancelled": "キャンセル済み",
+    "addons_task_in_progress_badge": "タスク実行中",
+    "addons_task_play_conflict": "アドオンタスクがこのゲームを変更中のため起動できません。"
   }
 }

@@ -36,6 +36,8 @@ export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
   showDuplicateChip?: boolean;
   showPath?: boolean;
   isBetaExposed?: boolean;
+  isTaskBlocking?: boolean;
+  onTaskLaunchBlocked?: (message: string, game: GameEntry) => void;
   onToggleFavorite?: (game: GameEntry) => void;
   onLaunch?: (game: GameEntry) => void;
   onMenuAction?: (action: GameCardMenuAction, game: GameEntry, payload?: GameCardMenuPayload) => void;
@@ -68,6 +70,8 @@ export const GameCard = React.memo(
       showDuplicateChip = false,
       showPath = false,
       isBetaExposed,
+      isTaskBlocking = false,
+      onTaskLaunchBlocked,
       onToggleFavorite,
       onLaunch,
       onMenuAction,
@@ -226,11 +230,28 @@ export const GameCard = React.memo(
       onMenuAction?.(action, game, payload);
     };
 
+    const taskConflictMessage =
+      typeof strings.addons_task_play_conflict === 'string'
+        ? strings.addons_task_play_conflict
+        : 'Cannot launch while an add-on task is modifying this game.';
+    const taskInProgressLabel =
+      typeof strings.addons_task_in_progress_badge === 'string'
+        ? strings.addons_task_in_progress_badge
+        : 'Task running';
+
+    const attemptLaunch = () => {
+      if (isTaskBlocking) {
+        onTaskLaunchBlocked?.(taskConflictMessage, game);
+        return;
+      }
+      onLaunch?.(game);
+    };
+
     const handleCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
       onClick?.(e);
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (launchMode === 'single') {
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -238,7 +259,7 @@ export const GameCard = React.memo(
       onDoubleClick?.(e);
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (launchMode === 'double') {
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -247,7 +268,7 @@ export const GameCard = React.memo(
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -255,6 +276,7 @@ export const GameCard = React.memo(
       'game-card',
       isFavorited ? 'favorited' : '',
       game.isRunning ? 'running' : '',
+      isTaskBlocking ? 'task-blocking' : '',
       className,
     ]
       .filter(Boolean)
@@ -283,6 +305,7 @@ export const GameCard = React.memo(
         className={combinedClassName}
         style={style}
         data-game-key={gameKey}
+        data-task-blocking={isTaskBlocking ? 'true' : undefined}
         data-tooltip={displayName || undefined}
         data-tooltip-meta={tooltipMeta}
         data-tooltip-subtitle={tooltipSubtitle}
@@ -689,6 +712,19 @@ export const GameCard = React.memo(
         <GameIcon game={game} />
 
         {duplicateChip && <div className="game-duplicate-chip">{duplicateChip}</div>}
+
+        {isTaskBlocking && (
+          <div
+            className="game-card-task-indicator"
+            data-testid="game-card-task-indicator"
+            title={taskConflictMessage}
+            data-tooltip={taskConflictMessage}
+            aria-label={taskConflictMessage}
+          >
+            <span className="game-card-task-indicator-dot" aria-hidden="true" />
+            <span>{taskInProgressLabel}</span>
+          </div>
+        )}
 
         {isRenaming ? (
           <input

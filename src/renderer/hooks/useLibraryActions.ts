@@ -24,6 +24,8 @@ export interface UseLibraryActionsOptions {
   readonly storage?: UiStorageAdapter;
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly launchingGameTemplate?: string;
+  readonly blockingGameKeys?: ReadonlySet<string>;
+  readonly taskPlayConflictMessage?: string;
   readonly openModal: OverlayContextValue['openModal'];
   readonly closeModal: OverlayContextValue['closeModal'];
   readonly isModalOpen: OverlayContextValue['isModalOpen'];
@@ -201,6 +203,8 @@ export function useLibraryActions({
   storage,
   showToast,
   launchingGameTemplate,
+  blockingGameKeys,
+  taskPlayConflictMessage,
   openModal,
   closeModal,
   isModalOpen,
@@ -282,11 +286,51 @@ export function useLibraryActions({
       const resolvedKey = game.primaryInstance?.gameKey || game.gameKey;
       const resolvedExe = game.primaryInstance?.exePath || game.exePath;
       const resolvedRunInBg = game.primaryInstance?.runInBackground ?? game.runInBackground;
-      api?.launchYume?.({
-        gameKey: resolvedKey,
-        exePath: resolvedExe,
-        runInBackground: resolvedRunInBg,
-      });
+      const conflictMessage =
+        taskPlayConflictMessage || 'Cannot launch while an add-on task is modifying this game.';
+
+      if (resolvedKey && blockingGameKeys?.has(resolvedKey)) {
+        showToast(conflictMessage);
+        return;
+      }
+
+      const isTaskConflictError = (err: unknown): boolean => {
+        if (!err) return false;
+        if (
+          typeof err === 'object' &&
+          'code' in err &&
+          (err as { code?: unknown }).code === 'GAME_LAUNCH_TASK_CONFLICT'
+        ) {
+          return true;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        return message.includes('GAME_LAUNCH_TASK_CONFLICT');
+      };
+
+      try {
+        const launchResult: unknown = api?.launchYume?.({
+          gameKey: resolvedKey,
+          exePath: resolvedExe,
+          runInBackground: resolvedRunInBg,
+        });
+        if (
+          launchResult &&
+          typeof (launchResult as Promise<unknown>).catch === 'function'
+        ) {
+          void (launchResult as Promise<unknown>).catch((err: unknown) => {
+            if (isTaskConflictError(err)) {
+              showToast(conflictMessage);
+            }
+          });
+        }
+      } catch (err: unknown) {
+        if (isTaskConflictError(err)) {
+          showToast(conflictMessage);
+          return;
+        }
+        throw err;
+      }
+
       const displayName =
         game.primaryInstance?.name || game.name || game.folderName || resolvedKey;
       if (api?.launchYume && resolvedExe && displayName) {
@@ -294,7 +338,7 @@ export function useLibraryActions({
         showToast(template.replace('{name}', displayName));
       }
     },
-    [api, launchingGameTemplate, showToast]
+    [api, blockingGameKeys, taskPlayConflictMessage, launchingGameTemplate, showToast]
   );
 
   const handleOpenSaveEditor = useCallback(

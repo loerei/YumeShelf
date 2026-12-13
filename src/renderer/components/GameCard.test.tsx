@@ -556,4 +556,39 @@ describe('GameCard', () => {
       });
     }
   });
+
+  it('shows task-in-progress indicator and blocks launch with localized conflict notification when isTaskBlocking is true', () => {
+    const onLaunch = vi.fn();
+    const onTaskLaunchBlocked = vi.fn();
+
+    render(
+      <GameCard
+        game={BASE_GAME}
+        isTaskBlocking
+        onLaunch={onLaunch}
+        onTaskLaunchBlocked={onTaskLaunchBlocked}
+      />
+    );
+
+    const card = screen.getByRole('article');
+    expect(card).toHaveClass('task-blocking');
+    expect(card).toHaveAttribute('data-task-blocking', 'true');
+
+    const indicator = screen.getByTestId('game-card-task-indicator');
+    expect(indicator).toHaveTextContent('Task running');
+    expect(indicator).toHaveAttribute(
+      'title',
+      'Cannot launch while an add-on task is modifying this game.'
+    );
+
+    fireEvent.click(card);
+    fireEvent.keyDown(card, { key: 'Enter' });
+
+    expect(onLaunch).not.toHaveBeenCalled();
+    expect(onTaskLaunchBlocked).toHaveBeenCalledTimes(2);
+    expect(onTaskLaunchBlocked).toHaveBeenCalledWith(
+      'Cannot launch while an add-on task is modifying this game.',
+      BASE_GAME
+    );
+  });
 });

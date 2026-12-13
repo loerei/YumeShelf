@@ -428,4 +428,58 @@ describe('useLibraryActions', () => {
     expect(loggedMessage).not.toContain('alice');
     expect(loggedMeta.error).not.toContain('alice');
   });
+
+  it('blocks handleLaunch when gameKey is in blockingGameKeys and catches GAME_LAUNCH_TASK_CONFLICT races', async () => {
+    const blockedGame = makeGame({ gameKey: 'game-blocked', name: 'Blocked Game' });
+    const otherGame = makeGame({ gameKey: 'game-free', name: 'Free Game' });
+    const showToast = vi.fn();
+    const launchYume = vi.fn();
+    const electronAPI = createMockElectronAPI({ launchYume });
+    const conflictMessage = 'Cannot launch while an add-on task is modifying this game.';
+
+    const { result } = setupHook({
+      electronAPI,
+      showToast,
+      blockingGameKeys: new Set(['game-blocked']),
+      taskPlayConflictMessage: conflictMessage,
+    });
+
+    // 1. Blocked in renderer before IPC
+    act(() => {
+      result.current.handleLaunch(blockedGame);
+    });
+    expect(launchYume).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith(conflictMessage);
+
+    // 2. Non-blocked game launches normally
+    showToast.mockClear();
+    act(() => {
+      result.current.handleLaunch(otherGame);
+    });
+    expect(launchYume).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith('Launching Free Game...');
+
+    // 3. Synchronous GAME_LAUNCH_TASK_CONFLICT error caught cleanly
+    showToast.mockClear();
+    launchYume.mockImplementationOnce(() => {
+      const err = new Error('Task conflict') as Error & { code?: string };
+      err.code = 'GAME_LAUNCH_TASK_CONFLICT';
+      throw err;
+    });
+    act(() => {
+      result.current.handleLaunch(otherGame);
+    });
+    expect(showToast).toHaveBeenCalledWith(conflictMessage);
+
+    // 4. Asynchronous GAME_LAUNCH_TASK_CONFLICT rejection caught cleanly
+    showToast.mockClear();
+    launchYume.mockImplementationOnce(() =>
+      Promise.reject(new Error('GAME_LAUNCH_TASK_CONFLICT: active task'))
+    );
+    await act(async () => {
+      result.current.handleLaunch(otherGame);
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenCalledWith(conflictMessage);
+  });
 });

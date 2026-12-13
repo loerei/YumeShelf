@@ -107,6 +107,7 @@ export interface LibraryGridProps {
   onRefreshLibrary?: () => Promise<void> | void;
   onFavoriteError?: (error: Error, gameKey: string) => void;
   onShowToast?: (message: string) => void;
+  blockingGameKeys?: ReadonlySet<string>;
   onCustomOrderChange?: (nextOrder: readonly string[]) => void;
   inFlightFavoriteKeysRef?: React.MutableRefObject<Set<string>>;
   GameCardComponent?: React.ComponentType<GameCardProps>;
@@ -192,6 +193,7 @@ export function LibraryGrid({
   onRefreshLibrary,
   onFavoriteError,
   onShowToast,
+  blockingGameKeys,
   onCustomOrderChange,
   inFlightFavoriteKeysRef,
   GameCardComponent,
@@ -1026,10 +1028,19 @@ export function LibraryGrid({
   const flatMascotScope: 'fav' | 'unfav' | null =
     !canShowMascotCard || isFolderViewActive ? null : isCardStarred ? 'fav' : 'unfav';
 
+  const handleTaskLaunchBlocked = useCallback(
+    (message: string) => {
+      onShowToast?.(message);
+    },
+    [onShowToast]
+  );
+
   const renderItem = useCallback(
     (item: LibraryViewItem, sectionScope = 'flat') => {
       const canonicalKey = item.isStack ? item.groupKey : item.representativeKey;
       const scopedId = `${sectionScope}::${canonicalKey}`;
+      const primaryKey = item.primaryGame?.gameKey || item.primaryGame?.gameId || '';
+      const isTaskBlocking = Boolean(!item.isStack && primaryKey && blockingGameKeys?.has(primaryKey));
       return (
         <SortableGameCard
           key={canonicalKey}
@@ -1041,6 +1052,8 @@ export function LibraryGrid({
           onToggleFavoriteGame={handleToggleFavoriteGame}
           onToggleFavoriteStack={handleToggleFavoriteStack}
           onLaunch={onLaunch}
+          isTaskBlocking={isTaskBlocking}
+          onTaskLaunchBlocked={handleTaskLaunchBlocked}
           onOpenStack={onOpenStack}
           onOpenSaveEditor={onOpenSaveEditor}
           onMenuAction={onMenuAction}
@@ -1054,6 +1067,8 @@ export function LibraryGrid({
       handleToggleFavoriteGame,
       handleToggleFavoriteStack,
       onLaunch,
+      blockingGameKeys,
+      handleTaskLaunchBlocked,
       onOpenStack,
       onOpenSaveEditor,
       onMenuAction,

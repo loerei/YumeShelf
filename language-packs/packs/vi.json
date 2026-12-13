@@ -698,6 +698,21 @@
     "action_pinned_addons": "Tiện ích đã ghim",
     "action_pinned_addons_loading": "Đang tải tiện ích đã ghim...",
     "action_pinned_addons_empty": "Chưa có tiện ích đã ghim",
-    "toast_addon_toggle_failed": "Cập nhật trạng thái tiện ích thất bại"
+    "toast_addon_toggle_failed": "Cập nhật trạng thái tiện ích thất bại",
+    "addons_task_drawer_title": "Tác vụ Tiện ích",
+    "addons_task_drawer_aria": "Ngăn tác vụ tiện ích",
+    "addons_task_drawer_collapse": "Thu gọn tác vụ",
+    "addons_task_drawer_expand": "Mở rộng tác vụ",
+    "addons_task_active_heading": "Đang chạy",
+    "addons_task_queued_heading": "Đang chờ ({count})",
+    "addons_task_recent_heading": "Gần đây",
+    "addons_task_cancel": "Hủy",
+    "addons_task_cancelling": "Đang hủy...",
+    "addons_task_dismiss": "Ẩn",
+    "addons_task_status_completed": "Hoàn tất",
+    "addons_task_status_failed": "Thất bại",
+    "addons_task_status_cancelled": "Đã hủy",
+    "addons_task_in_progress_badge": "Đang chạy tác vụ",
+    "addons_task_play_conflict": "Không thể khởi chạy khi tác vụ tiện ích đang sửa đổi game này."
   }
 }

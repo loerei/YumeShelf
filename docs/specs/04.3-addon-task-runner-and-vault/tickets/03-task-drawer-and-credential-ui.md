@@ -4,7 +4,7 @@
 PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.3)
 
 ## Status
-planned
+done
 
 ## Blocked by
 - `01` - Task Manifest Extension, Parameter/Stream Parser & FIFO Task Queue
@@ -139,7 +139,7 @@ planned
     ```
   - Add synchronized Vitest assertions in `src/renderer/components/FloatingTaskDrawer.test.tsx` covering in-flight `aria-disabled` focus retention and error surfacing, queued row cancellation focus handoff to neighbor/drawer toggle, and drawer-unmount focus handoff to `fallbackFocusRef.current`.
 
-- [ ] 3. **Play-Button Conflict Guard & 5-Locale Parity**:
+- [x] 3. **Play-Button Conflict Guard & 5-Locale Parity**:
   - **Files:** **[MODIFY]** [useLibraryActions.ts](file:///d:/Projects/YumeShelf/src/renderer/hooks/useLibraryActions.ts), **[MODIFY]** [useLibraryActions.test.ts](file:///d:/Projects/YumeShelf/src/renderer/hooks/useLibraryActions.test.ts), **[MODIFY]** [GameCard.tsx](file:///d:/Projects/YumeShelf/src/renderer/components/GameCard.tsx), **[MODIFY]** [GameCard.test.tsx](file:///d:/Projects/YumeShelf/src/renderer/components/GameCard.test.tsx), **[MODIFY]** [en.json](file:///d:/Projects/YumeShelf/src/locales/builtins/en.json), **[MODIFY]** [ja.json](file:///d:/Projects/YumeShelf/src/locales/builtins/ja.json), **[MODIFY]** [zh.json](file:///d:/Projects/YumeShelf/src/locales/builtins/zh.json), **[MODIFY]** [vi.json](file:///d:/Projects/YumeShelf/language-packs/packs/vi.json), **[MODIFY]** [en.sample.json](file:///d:/Projects/YumeShelf/language-packs/templates/en.sample.json)
   - Pass `isTaskBlocking` (derived from `blockingGameKeys.has(gameKey)`) to `GameCard` and `handleLaunch`:
     - When `isTaskBlocking` is true, `GameCard` displays a subtle task-in-progress indicator and clicking Play shows a clear conflict notification / tooltip (`addons_task_play_conflict`) instead of launching the game.
@@ -153,9 +153,9 @@ planned
 - [x] *Given* keyboard focus is on the Cancel button of queued task `k` (keyed by `task.taskId`), *when* task `k` is cancelled and removed, *then* focus transfers synchronously via `queueMicrotask` to queued task `k+1` (or `k-1`, or the drawer header toggle) with zero drop to `document.body`.
 - [x] *Given* `FloatingTaskDrawer` has only finished tasks and keyboard focus is on Dismiss, *when* Dismiss is clicked and the drawer hides, *then* focus transfers to `fallbackFocusRef.current` (setting `tabindex="-1"` if non-focusable) instead of `document.body`.
 - [x] *Given* `FloatingTaskDrawer` is open alongside `AddonsManagerModal` or `AddonTaskInputModal` with a 256-character `step` label and 20 queued tasks, *when* rendered in the desktop window, *then* the drawer uses `z-index: var(--zIndex-notification, 1800)` (staying below `--zIndex-modal: 2000`), truncates long task/step text with `min-width: 0` + `text-overflow: ellipsis` while keeping `.addons-task-actions` (`flex-shrink: 0`) visible, and scrolls internally within `max-height` with `scrollbar-gutter: stable`.
-- [ ] Attempting to launch a game with an active or queued mutating task is blocked in both the renderer (`GameCard` / `useLibraryActions`) and main process (`GAME_LAUNCH_TASK_CONFLICT`) with a localized message.
-- [ ] All 5 locale files (`en.json`, `ja.json`, `zh.json`, `vi.json`, `en.sample.json`) contain matching keys for the task drawer and conflict guard.
-- [ ] Execute automated verification command: `pnpm run typecheck && pnpm exec vitest run src/main/ipc/controllers/addons.controller.test.ts src/renderer/hooks/useAddonTasks.test.ts src/renderer/components/FloatingTaskDrawer.test.tsx src/renderer/hooks/useLibraryActions.test.ts src/renderer/components/GameCard.test.tsx src/renderer/i18n/locale-strings.test.ts && pnpm run build:vite && pnpm run build:main && pnpm run build:preload`.
+- [x] Attempting to launch a game with an active or queued mutating task is blocked in both the renderer (`GameCard` / `useLibraryActions`) and main process (`GAME_LAUNCH_TASK_CONFLICT`) with a localized message.
+- [x] All 5 locale files (`en.json`, `ja.json`, `zh.json`, `vi.json`, `en.sample.json`) contain matching keys for the task drawer and conflict guard.
+- [x] Execute automated verification command: `pnpm run typecheck && pnpm exec vitest run src/main/ipc/controllers/addons.controller.test.ts src/renderer/hooks/useAddonTasks.test.ts src/renderer/components/FloatingTaskDrawer.test.tsx src/renderer/hooks/useLibraryActions.test.ts src/renderer/components/GameCard.test.tsx src/renderer/i18n/locale-strings.test.ts && pnpm run build:vite && pnpm run build:main && pnpm run build:preload`.
 
 ## Verification Command
 ```bash

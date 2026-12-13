@@ -8,6 +8,70 @@ import {
     isSafeRecordKey
 } from './scanner';
 import type { ArchivedGameRecord } from './migrations';
+import type { GameAddonConfig } from '@yumeshelf/addons';
+
+export function normalizeGameAddons(raw: unknown): GameAddonConfig[] | undefined {
+    if (!Array.isArray(raw)) {
+        return undefined;
+    }
+    const normalized: GameAddonConfig[] = [];
+    const seenAddonIds = new Set<string>();
+
+    for (const entry of raw) {
+        if (
+            !isPlainObject(entry) ||
+            typeof entry.addonId !== 'string' ||
+            entry.addonId.trim().length === 0 ||
+            !isSafeRecordKey(entry.addonId) ||
+            !isSafeRecordKey(entry.addonId.trim()) ||
+            typeof entry.enabled !== 'boolean'
+        ) {
+            continue;
+        }
+        if (seenAddonIds.has(entry.addonId)) {
+            continue;
+        }
+        seenAddonIds.add(entry.addonId);
+
+        if (isPlainObject(entry.settings)) {
+            const cleanSettings: Record<string, string | number | boolean> = {};
+            for (const [k, v] of Object.entries(entry.settings)) {
+                if (!isSafeRecordKey(k) || !isSafeRecordKey(k.trim())) {
+                    continue;
+                }
+                if (
+                    typeof v === 'string' ||
+                    typeof v === 'boolean' ||
+                    (typeof v === 'number' && Number.isFinite(v))
+                ) {
+                    cleanSettings[k] = v;
+                }
+            }
+            normalized.push({
+                addonId: entry.addonId,
+                enabled: entry.enabled,
+                settings: cleanSettings
+            });
+        } else {
+            normalized.push({
+                addonId: entry.addonId,
+                enabled: entry.enabled
+            });
+        }
+    }
+
+    return normalized.length > 0 ? normalized : undefined;
+}
+
+export function mergeGameAddons(...sources: unknown[]): GameAddonConfig[] | undefined {
+    const combined: unknown[] = [];
+    for (const src of sources) {
+        if (Array.isArray(src)) {
+            combined.push(...src);
+        }
+    }
+    return combined.length > 0 ? normalizeGameAddons(combined) : undefined;
+}
 
 export function normalizeComparableText(value: any): string {
     return String(value || '')
@@ -191,9 +255,11 @@ export function buildArchiveRestoreMap({
 }
 
 export function normalizeGameRecord(gameKey: string, record: any): any {
-    const { es3Password: _omitEs3Password, ...safeRecord } = record ?? {};
+    const { es3Password: _omitEs3Password, addons: rawAddons, ...safeRecord } = record ?? {};
+    const normalizedAddons = normalizeGameAddons(rawAddons);
     return {
         ...safeRecord,
+        ...(normalizedAddons ? { addons: normalizedAddons } : {}),
         engine: typeof record.engine === 'string' ? record.engine : (record.engine === null ? null : undefined),
         folderName: record.folderName || getLeafFolderName(record.folderPath),
         gameKey,
@@ -249,16 +315,27 @@ export function buildLogicalGames(records: any[], assignments: Record<string, st
         const continuitySignature = buildContinuitySignature(primaryRecord);
         const duplicateSignature = orderedRecords.length > 1 && continuitySignature ? continuitySignature : null;
         const categoryIds = Array.isArray(assignments[gameId]) ? [...assignments[gameId]] : [];
-        const instances = orderedRecords.map((record) => ({
-            ...record,
-            categoryIds,
-            gameId,
-            instanceId: buildInstanceId(record)
-        }));
+        const instances = orderedRecords.map((record) => {
+            const { addons: rawInstanceAddons, ...restInstance } = record ?? {};
+            const normalizedInstanceAddons = normalizeGameAddons(rawInstanceAddons);
+            return {
+                ...restInstance,
+                ...(normalizedInstanceAddons ? { addons: normalizedInstanceAddons } : {}),
+                categoryIds,
+                gameId,
+                instanceId: buildInstanceId(record)
+            };
+        });
         const primaryInstance = instances.find((instance) => instance.gameKey === primaryRecord.gameKey) || instances[0];
+        const { addons: _omitPrimaryAddons, ...restPrimaryRecord } = primaryRecord ?? {};
+        const mergedAddons = mergeGameAddons(
+            primaryRecord?.addons,
+            ...orderedRecords.map((record) => record?.addons)
+        );
 
         return {
-            ...primaryRecord,
+            ...restPrimaryRecord,
+            ...(mergedAddons ? { addons: mergedAddons } : {}),
             categoryIds,
             dateAdded: orderedRecords.reduce((min, record) => Math.min(min, record.dateAdded || min), primaryRecord.dateAdded || Date.now()),
             duplicateCount: orderedRecords.length > 1 ? orderedRecords.length : 0,

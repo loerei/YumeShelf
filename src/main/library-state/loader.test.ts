@@ -1690,4 +1690,99 @@ describe('loader.ts - Canonical Loader Subsumption Reconciliation & Continuity (
             })
         );
     });
+
+    it('preserves normalized addons on rescan, does not resurrect addons pruned while scan is in flight, and does not leak prevArchive.addons on Stage 5 soft-archive', async () => {
+        // (a) Concurrent prune during scan must NOT resurrect scannedRecord.addons in Stage 1 persistPhase
+        const { fs, fsSync } = createVirtualFs({
+            'D:/Games': { isDir: true },
+            'D:/Games/PrunedInFlight': { isDir: true },
+            'D:/Games/PrunedInFlight/Game.exe': { isDir: false, content: 'exe' },
+            'D:/Games/KeptAddonGame': { isDir: true },
+            'D:/Games/KeptAddonGame/Game.exe': { isDir: false, content: 'exe' }
+        });
+
+        const preScanDb = {
+            schemaVersion: 3,
+            config: { libraryPaths: ['D:/Games'] },
+            games: {
+                PrunedInFlight: {
+                    folderPath: 'D:/Games/PrunedInFlight',
+                    exePath: 'D:/Games/PrunedInFlight/Game.exe',
+                    name: 'Pruned In Flight',
+                    addons: [{ addonId: 'xunity-translator', enabled: true }]
+                },
+                KeptAddonGame: {
+                    folderPath: 'D:/Games/KeptAddonGame',
+                    exePath: 'D:/Games/KeptAddonGame/Game.exe',
+                    name: 'Kept Addon Game',
+                    addons: [
+                        { addonId: 'bg-focus', enabled: true, settings: { fps: 60, bad: Number.NaN } },
+                        { addonId: '   ', enabled: true }
+                    ]
+                },
+                MissingActiveGame: {
+                    folderPath: 'D:/Games/MissingActiveGame',
+                    exePath: 'D:/Games/MissingActiveGame/Missing.exe',
+                    name: 'Missing Active Game'
+                    // Note: 'addons' intentionally omitted (last add-on was removed)
+                }
+            },
+            archivedGames: {
+                MissingActiveGame: {
+                    folderPath: 'D:/Games/MissingActiveGame',
+                    exePath: 'D:/Games/MissingActiveGame/Missing.exe',
+                    name: 'Missing Active Game',
+                    archivedAt: 500,
+                    archiveReason: 'missing-on-scan',
+                    archivedFromKey: 'MissingActiveGame',
+                    addons: [{ addonId: 'stale-archived-addon', enabled: true }]
+                }
+            }
+        };
+
+        // While scan is in flight, PrunedInFlight has its addons property deleted in latestDb
+        const postPruneDb: any = JSON.parse(JSON.stringify(preScanDb));
+        delete postPruneDb.games.PrunedInFlight.addons;
+        // Restore NaN on KeptAddonGame to verify Stage 1 latest normalization too
+        postPruneDb.games.KeptAddonGame.addons = [
+            { addonId: 'bg-focus', enabled: true, settings: { fps: 60, bad: Number.NaN } },
+            { addonId: '   ', enabled: true }
+        ];
+
+        let loadCalls = 0;
+        let savedDb: any = null;
+        const context = {
+            fs,
+            fsSync,
+            targetPlatform: 'win32',
+            loadDB: vi.fn(async () => {
+                loadCalls++;
+                return loadCalls === 1 ? preScanDb : postPruneDb;
+            }),
+            saveDB: vi.fn(async (db: any) => {
+                savedDb = db;
+            }),
+            categoryState: { loadCategoryState: async () => ({ assignments: {} }) }
+        };
+
+        const logicalGames = await loadGamesForConfig(context, makeConfig(['D:/Games']), 'win32');
+
+        // (a) Stage 1: PrunedInFlight must NOT resurrect addons
+        expect('addons' in savedDb.games.PrunedInFlight).toBe(false);
+        const prunedLogical = logicalGames.find((g) => g.gameKey === 'PrunedInFlight');
+        expect(prunedLogical?.addons).toBeUndefined();
+
+        // KeptAddonGame preserves normalized addons
+        expect(savedDb.games.KeptAddonGame.addons).toEqual([
+            { addonId: 'bg-focus', enabled: true, settings: { fps: 60 } }
+        ]);
+        const keptLogical = logicalGames.find((g) => g.gameKey === 'KeptAddonGame');
+        expect(keptLogical?.addons).toEqual([
+            { addonId: 'bg-focus', enabled: true, settings: { fps: 60 } }
+        ]);
+
+        // (b) Stage 5: MissingActiveGame soft-archived over prevArchive with stale addons must NOT resurrect prevArchive.addons
+        expect(savedDb.archivedGames.MissingActiveGame).toBeDefined();
+        expect('addons' in savedDb.archivedGames.MissingActiveGame).toBe(false);
+    });
 });

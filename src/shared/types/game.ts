@@ -1,6 +1,7 @@
 import type { SaveEditorTranslationConfig } from '@yumeshelf/translator/types';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 
-export type { SaveEditorTranslationConfig };
+export type { GameAddonConfig, SaveEditorTranslationConfig };
 
 export interface GameEntry {
   gameKey: string;
@@ -21,6 +22,8 @@ export interface GameEntry {
   categoryIds?: string[];
   iconUrl?: string;
   isRunning?: boolean;
+  engine?: string | null;
+  addons?: GameAddonConfig[];
   runInBackground?: boolean;
   autoTranslate?: boolean;
   saveFolderOverride?: string | null;

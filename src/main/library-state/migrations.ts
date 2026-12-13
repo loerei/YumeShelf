@@ -14,8 +14,9 @@ import {
   isSubsumedBy,
   getFolderBaseName
 } from '../../shared/path-subsumption';
-import { buildLogicalGameId } from './continuity';
+import { buildLogicalGameId, mergeGameAddons, normalizeGameAddons } from './continuity';
 import { resolveBundleRoot } from '@yumeshelf/engine';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 import type { LibraryContext } from './index';
 
 export const CURRENT_SCHEMA_VERSION = 3;
@@ -41,6 +42,7 @@ export interface StoredGameRecord {
   lastPlayed?: number;
   runInBackground?: boolean;
   autoTranslate?: boolean;
+  addons?: GameAddonConfig[];
   dateAdded?: number;
   engine?: string | null;
   saveFolderOverride?: string;
@@ -97,6 +99,12 @@ function mergeCanonicalGameRecord(
       gameKey: canonicalGameKey,
       relativePath: canonicalGameKey
     };
+    const normalizedCreatedAddons = normalizeGameAddons(record.addons);
+    if (normalizedCreatedAddons) {
+      created.addons = normalizedCreatedAddons;
+    } else {
+      delete created.addons;
+    }
     delete created.migratedFromGameKey;
     return created;
   }
@@ -145,6 +153,12 @@ function mergeCanonicalGameRecord(
       record.dateAdded || Date.now()
     )
   };
+  const mergedAddons = mergeGameAddons(existing.addons, record.addons);
+  if (mergedAddons) {
+    merged.addons = mergedAddons;
+  } else {
+    delete merged.addons;
+  }
   delete merged.migratedFromGameKey;
   return merged;
 }
@@ -396,7 +410,14 @@ export async function canonicalizeStoredGames(
         }
       }
 
-      nextArchivedGames[archiveKey] = archivedRecord;
+      const retainedArchived: ArchivedGameRecord = { ...archivedRecord };
+      const normalizedArchivedAddons = normalizeGameAddons(retainedArchived.addons);
+      if (normalizedArchivedAddons) {
+        retainedArchived.addons = normalizedArchivedAddons;
+      } else {
+        delete retainedArchived.addons;
+      }
+      nextArchivedGames[archiveKey] = retainedArchived;
     }
   }
 
@@ -405,7 +426,7 @@ export async function canonicalizeStoredGames(
     for (const [legacyKey, record] of uncontainedEntries) {
       if (Object.prototype.hasOwnProperty.call(nextGames, legacyKey)) {
         const existing = nextGames[legacyKey];
-        nextGames[legacyKey] = {
+        const mergedUncontained: Record<string, any> = {
           ...existing,
           playtime: Math.max(existing.playtime || 0, record.playtime || 0),
           lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
@@ -428,6 +449,13 @@ export async function canonicalizeStoredGames(
             record.dateAdded || Date.now()
           )
         };
+        const mergedUncontainedAddons = mergeGameAddons(existing.addons, record.addons);
+        if (mergedUncontainedAddons) {
+          mergedUncontained.addons = mergedUncontainedAddons;
+        } else {
+          delete mergedUncontained.addons;
+        }
+        nextGames[legacyKey] = mergedUncontained;
 
         const newGameId = buildLogicalGameId(nextGames[legacyKey]);
         const fallbackOldId = buildLogicalGameId({
@@ -458,13 +486,20 @@ export async function canonicalizeStoredGames(
         survivingLogicalIds.add(newGameId);
         survivingLogicalIds.add(fallbackOldId);
       } else {
-        nextGames[legacyKey] = {
+        const createdUncontained: Record<string, any> = {
           ...record,
           gameKey: legacyKey,
           relativePath: record.relativePath
             ? record.relativePath.replace(/\\/g, '/')
             : legacyKey
         };
+        const normalizedUncontainedAddons = normalizeGameAddons(record.addons);
+        if (normalizedUncontainedAddons) {
+          createdUncontained.addons = normalizedUncontainedAddons;
+        } else {
+          delete createdUncontained.addons;
+        }
+        nextGames[legacyKey] = createdUncontained;
         const retainedId = buildLogicalGameId(nextGames[legacyKey]);
         stationaryIds.add(retainedId);
         survivingLogicalIds.add(retainedId);
@@ -517,7 +552,7 @@ export async function canonicalizeStoredGames(
         ? nextArchivedGames[legacyKey]
         : undefined;
       if (existing) {
-        nextArchivedGames[legacyKey] = {
+        const mergedArchived: ArchivedGameRecord = {
           ...existing,
           ...record,
           archivedAt: now,
@@ -540,13 +575,27 @@ export async function canonicalizeStoredGames(
           saveFolderOverride: existing.saveFolderOverride || record.saveFolderOverride,
           dateAdded: Math.min(existing.dateAdded || now, record.dateAdded || now)
         };
+        const mergedArchivedAddons = mergeGameAddons(existing.addons, record.addons);
+        if (mergedArchivedAddons) {
+          mergedArchived.addons = mergedArchivedAddons;
+        } else {
+          delete mergedArchived.addons;
+        }
+        nextArchivedGames[legacyKey] = mergedArchived;
       } else {
-        nextArchivedGames[legacyKey] = {
+        const createdArchived: ArchivedGameRecord = {
           ...record,
           archivedAt: now,
           archiveReason: reason,
           archivedFromKey: legacyKey
         };
+        const normalizedArchivedAddons = normalizeGameAddons(record.addons);
+        if (normalizedArchivedAddons) {
+          createdArchived.addons = normalizedArchivedAddons;
+        } else {
+          delete createdArchived.addons;
+        }
+        nextArchivedGames[legacyKey] = createdArchived;
       }
     }
   } else if (options?.purgeOrphans === true) {
@@ -747,7 +796,7 @@ export const migrationM0to1: StorageMigrationFunction = async (
 
       if (Object.prototype.hasOwnProperty.call(db.games, key)) {
         const existingRecord = db.games[key];
-        db.games[key] = {
+        const mergedM0: StoredGameRecord = {
           ...existingRecord,
           ...record,
           folderPath: effectiveFolder,
@@ -792,14 +841,28 @@ export const migrationM0to1: StorageMigrationFunction = async (
             record.dateAdded || Date.now()
           )
         };
+        const mergedM0Addons = mergeGameAddons(existingRecord.addons, record.addons);
+        if (mergedM0Addons) {
+          mergedM0.addons = mergedM0Addons;
+        } else {
+          delete mergedM0.addons;
+        }
+        db.games[key] = mergedM0;
       } else {
-        db.games[key] = {
+        const createdM0: StoredGameRecord = {
           ...record,
           folderPath: effectiveFolder,
           folderName: record.folderName,
           gameKey: key,
           relativePath: key
         };
+        const normalizedM0Addons = normalizeGameAddons(record.addons);
+        if (normalizedM0Addons) {
+          createdM0.addons = normalizedM0Addons;
+        } else {
+          delete createdM0.addons;
+        }
+        db.games[key] = createdM0;
       }
       delete db[key];
     }

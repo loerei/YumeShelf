@@ -16,6 +16,7 @@ import {
 } from './migrations';
 import { normalizeLibraryConfigShape } from './scanner';
 import type { PlatformInput } from '../../shared/path-subsumption';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 import {
     sanitizeUserPaths,
     extractSanitizedCauseChain
@@ -41,7 +42,9 @@ export const {
 export type { DetailedScanResult } from './scanner';
 
 export const {
-    buildLogicalGameId
+    buildLogicalGameId,
+    normalizeGameAddons,
+    mergeGameAddons
 } = continuity;
 
 export {
@@ -75,6 +78,9 @@ export const {
     toggleFavorite,
     toggleRunInBackground,
     toggleAutoTranslate,
+    setGameAddonConfig,
+    removeGameAddonConfig,
+    pruneAddonFromAllGames,
     addPlaytime,
     finalizeTrackedSession,
     getGameRecord,
@@ -361,6 +367,12 @@ export function createLibraryState(options: LibraryContext) {
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
         toggleRunInBackground: (gameKey: string) => serializedQueue(() => toggleRunInBackground(context, gameKey)),
         toggleAutoTranslate: (gameKey: string) => serializedQueue(() => toggleAutoTranslate(context, gameKey)),
+        setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
+            serializedQueue(() => setGameAddonConfig(context, gameKey, config)),
+        removeGameAddonConfig: (gameKey: string, addonId: string) =>
+            serializedQueue(() => removeGameAddonConfig(context, gameKey, addonId)),
+        pruneAddonFromAllGames: (addonId: string) =>
+            serializedQueue(() => pruneAddonFromAllGames(context, addonId)),
         setFolderAlias: (folderPath: string, alias: string, targetPlatform?: PlatformInput) => serializedQueue(() => setFolderAlias(context, folderPath, alias, targetPlatform || context.targetPlatform)),
         updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(context, updates, targetPlatform)),
         addManualGameCore: (targetPath: string, options?: actions.AddManualGameOptions) =>

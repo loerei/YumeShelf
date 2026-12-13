@@ -1925,5 +1925,142 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect(Object.keys(db.archivedGames)).toEqual([]);
       expect(db.games['Game'].runnerConfig).toEqual({ wine: 'ge' });
     });
+
+    it('normalizes and deduplicates addons by addonId with existing precedence across all 4 migrations.ts merge sites', async () => {
+      // 1 & 2: mergeCanonicalGameRecord (Pass 1 duplicate canonical keys + Pass 1A-Archive promotion) & Pass 1B uncontained merge
+      const dbCanonical: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games'] },
+        games: {
+          'Game1': {
+            folderPath: '/games/Game1',
+            exePath: '/games/Game1/run.sh',
+            addons: [
+              { addonId: 'shared-addon', enabled: false, settings: { quality: 'high', bad: Number.NaN } },
+              { addonId: '   ', enabled: true }
+            ]
+          },
+          'Game1/': {
+            folderPath: '/games/Game1/',
+            exePath: '/games/Game1/run.sh',
+            addons: [
+              { addonId: 'shared-addon', enabled: true, settings: { quality: 'low' } },
+              { addonId: 'second-addon', enabled: true }
+            ]
+          },
+          'Uncontained': {
+            folderPath: '/outside/Uncontained',
+            exePath: '/outside/Uncontained/run.sh',
+            addons: [{ addonId: 'uncontained-addon', enabled: false }]
+          },
+          'Pass1BCollide': {
+            folderPath: '/outside/Pass1BCollide',
+            exePath: '/outside/Pass1BCollide/run.sh',
+            addons: [
+              { addonId: 'p1b-shared', enabled: true },
+              { addonId: 'p1b-uncontained', enabled: true }
+            ]
+          }
+        },
+        archivedGames: {
+          'Game1Archived': {
+            folderPath: '/games/Game1',
+            exePath: '/games/Game1/run.sh',
+            archivedAt: 100,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'Game1Archived',
+            addons: [
+              { addonId: 'shared-addon', enabled: true },
+              { addonId: 'from-archive', enabled: true }
+            ]
+          },
+          'Pass1BArchived': {
+            folderPath: '/games/Pass1BCollide',
+            exePath: '/games/Pass1BCollide/run.sh',
+            archivedAt: 100,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'Pass1BArchived',
+            addons: [{ addonId: 'p1b-shared', enabled: false }]
+          }
+        },
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(dbCanonical, null, ['/games'], 'linux');
+      expect(dbCanonical.games['Game1'].addons).toEqual([
+        { addonId: 'shared-addon', enabled: false, settings: { quality: 'high' } },
+        { addonId: 'second-addon', enabled: true },
+        { addonId: 'from-archive', enabled: true }
+      ]);
+      expect(dbCanonical.games['Uncontained'].addons).toEqual([
+        { addonId: 'uncontained-addon', enabled: false }
+      ]);
+      expect(dbCanonical.games['Pass1BCollide'].addons).toEqual([
+        { addonId: 'p1b-shared', enabled: false },
+        { addonId: 'p1b-uncontained', enabled: true }
+      ]);
+
+      // 3: Pass 2 archiveOrphans merge (existing archivedGames precedence over newly orphaned record)
+      const dbArchiveOrphans: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['/games'] },
+        games: {
+          'OrphanedGame': {
+            folderPath: '/removed/OrphanedGame',
+            exePath: '/removed/OrphanedGame/run.sh',
+            addons: [
+              { addonId: 'shared', enabled: true },
+              { addonId: 'active-only', enabled: true }
+            ]
+          }
+        },
+        archivedGames: {
+          'OrphanedGame': {
+            folderPath: '/removed/OrphanedGame',
+            exePath: '/removed/OrphanedGame/run.sh',
+            archivedAt: 50,
+            archiveReason: 'library-path-removed',
+            archivedFromKey: 'OrphanedGame',
+            addons: [{ addonId: 'shared', enabled: false, settings: { pinnedMode: 1 } }]
+          }
+        },
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(dbArchiveOrphans, null, ['/games'], 'linux', {
+        archiveOrphans: true,
+        archiveReason: 'library-path-removed'
+      });
+      expect(dbArchiveOrphans.archivedGames['OrphanedGame'].addons).toEqual([
+        { addonId: 'shared', enabled: false, settings: { pinnedMode: 1 } },
+        { addonId: 'active-only', enabled: true }
+      ]);
+
+      // 4: migrationM0to1 root-to-games merge
+      const dbM0: any = {
+        config: { libraryPaths: ['/games'] },
+        games: {
+          GameRoot: {
+            folderPath: '/games/GameRoot',
+            exePath: '/games/GameRoot/run.sh',
+            addons: [{ addonId: 'm0-shared', enabled: false }]
+          }
+        },
+        GameRoot: {
+          folderPath: '/games/GameRoot',
+          exePath: '/games/GameRoot/run.sh',
+          addons: [
+            { addonId: 'm0-shared', enabled: true },
+            { addonId: 'm0-legacy', enabled: true }
+          ]
+        }
+      };
+
+      await migrationM0to1(dbM0, { categoryState: null, defaultGamesDir: '/games', fsSync: { existsSync: () => true } } as any, 'linux');
+      expect(dbM0.games['GameRoot'].addons).toEqual([
+        { addonId: 'm0-shared', enabled: false },
+        { addonId: 'm0-legacy', enabled: true }
+      ]);
+    });
   });
 });

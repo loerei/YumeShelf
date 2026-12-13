@@ -218,8 +218,6 @@ export function useAddonsManager({
           stack,
         });
         setCatalogState({ status: 'error', message });
-      } finally {
-        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
       }
     },
     [api]
@@ -259,8 +257,6 @@ export function useAddonsManager({
           stack,
         });
         setGameAddonsState({ status: 'error', message });
-      } finally {
-        if (!mountedRef.current || seq !== gameSeqRef.current) return;
       }
     },
     [api]

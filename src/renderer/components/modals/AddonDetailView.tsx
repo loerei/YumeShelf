@@ -136,8 +136,6 @@ export function AddonDetailView({
           error: safeError,
         });
         setDocState({ status: 'error', error: safeError, isRetrying: false });
-      } finally {
-        if (cancelled) return;
       }
     };
 

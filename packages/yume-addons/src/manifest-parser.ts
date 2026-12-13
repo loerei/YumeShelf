@@ -5,6 +5,9 @@ import type {
 } from '@yumeshelf/engine';
 import { AddonError } from './errors.js';
 import type {
+  AddonActionInputField,
+  AddonActionProgressFormat,
+  AddonActionSpec,
   AddonCategory,
   AddonConfigField,
   AddonManifest,
@@ -14,10 +17,16 @@ import type {
   CompanionVariantAsset,
   CompositeVariantAsset,
   ShimVariantAsset,
+  TaskVariantAsset,
 } from './types.js';
 
 const ADDON_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,63}$/;
+const ACTION_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SHA256_PATTERN = /^[a-fA-F0-9]{64}$/;
+const BLOCKED_TASK_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
+const MAX_ARGS_TEMPLATE_LENGTH = 64;
+const MAX_ARG_TEMPLATE_ITEM_CHARS = 1024;
+const MAX_PROGRESS_REGEX_CHARS = 255;
 const SEMVER_MAX_LENGTH = 256;
 const SEMVER_NUMERIC_ID = /^(?:0|[1-9][0-9]*)$/;
 const SEMVER_PRERELEASE_ID = /^[0-9A-Za-z-]+$/;
@@ -25,7 +34,8 @@ const SEMVER_BUILD_ID = /^[0-9A-Za-z-]+$/;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-const VALID_STRATEGIES = new Set<AddonStrategy>(['launch-args', 'shim', 'companion', 'composite']);
+const VALID_STRATEGIES = new Set<AddonStrategy>(['launch-args', 'shim', 'companion', 'composite', 'task']);
+const VALID_PROGRESS_FORMATS = new Set<AddonActionProgressFormat>(['json-stream', 'percent', 'regex']);
 const VALID_CATEGORIES = new Set<AddonCategory>([
   'translation',
   'utility',
@@ -398,6 +408,283 @@ function parseConfigSchema(value: unknown): readonly AddonConfigField[] {
   });
 }
 
+function parseActionInputSchema(value: unknown, field: string): readonly AddonActionInputField[] {
+  if (!Array.isArray(value)) {
+    throw new AddonError('MANIFEST_INVALID', `Field "${field}" must be an array`);
+  }
+  const seenKeys = new Set<string>();
+  return value.map((item, idx) => {
+    const itemField = `${field}[${idx}]`;
+    const obj = assertPlainObject(item, itemField);
+    const key = assertNonEmptyString(obj.key, `${itemField}.key`);
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new AddonError('MANIFEST_INVALID', `Forbidden key "${key}" at ${itemField}.key`);
+    }
+    if (seenKeys.has(key)) {
+      throw new AddonError('MANIFEST_INVALID', `Duplicate input key "${key}" at ${itemField}.key`);
+    }
+    seenKeys.add(key);
+
+    const label = assertNonEmptyString(obj.label, `${itemField}.label`);
+    if (
+      obj.type !== 'string' &&
+      obj.type !== 'number' &&
+      obj.type !== 'boolean' &&
+      obj.type !== 'select'
+    ) {
+      throw new AddonError('MANIFEST_INVALID', `Invalid type at ${itemField}.type`);
+    }
+
+    let options: readonly string[] | undefined;
+    if (obj.options !== undefined) {
+      options = parseStringArray(obj.options, `${itemField}.options`);
+    }
+    if (obj.type === 'select' && (!options || options.length === 0)) {
+      throw new AddonError('MANIFEST_INVALID', `Field "${itemField}.options" must be a non-empty array for select inputs`);
+    }
+
+    if (
+      obj.default !== undefined &&
+      typeof obj.default !== 'string' &&
+      typeof obj.default !== 'number' &&
+      typeof obj.default !== 'boolean'
+    ) {
+      throw new AddonError('MANIFEST_INVALID', `Field "${itemField}.default" must be a string, number, or boolean`);
+    }
+
+    if (obj.required !== undefined && typeof obj.required !== 'boolean') {
+      throw new AddonError('MANIFEST_INVALID', `Field "${itemField}.required" must be a boolean`);
+    }
+
+    return {
+      key,
+      type: obj.type,
+      label,
+      ...(obj.description !== undefined
+        ? { description: assertNonEmptyString(obj.description, `${itemField}.description`) }
+        : {}),
+      ...(obj.default !== undefined ? { default: obj.default as string | number | boolean } : {}),
+      ...(obj.required !== undefined ? { required: obj.required } : {}),
+      ...(options !== undefined ? { options } : {}),
+    };
+  });
+}
+
+function readRepeatingQuantifierLength(pattern: string, start: number): number {
+  const ch = pattern[start];
+  if (ch === '+' || ch === '*') {
+    return pattern[start + 1] === '?' ? 2 : 1;
+  }
+  if (ch === '{') {
+    const close = pattern.indexOf('}', start + 1);
+    if (close === -1) return 0;
+    const body = pattern.slice(start + 1, close);
+    const m = /^(\d+)(?:,(\d*))?$/.exec(body);
+    if (!m) return 0;
+    const min = Number(m[1]);
+    const hasComma = body.includes(',');
+    const max = hasComma ? (m[2] === '' ? Infinity : Number(m[2])) : min;
+    if (max > 1) {
+      const len = close - start + 1;
+      return pattern[close + 1] === '?' ? len + 1 : len;
+    }
+  }
+  return 0;
+}
+
+function hasUnsafeBacktracking(pattern: string): boolean {
+  interface GroupFrame {
+    hasRepeatingQuantifier: boolean;
+    hasAlternation: boolean;
+  }
+  const stack: GroupFrame[] = [];
+  let inCharClass = false;
+  let i = 0;
+
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (!inCharClass && next !== undefined && next >= '1' && next <= '9') {
+        // Backreferences can trigger exponential backtracking
+        return true;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === ']') {
+        inCharClass = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '[') {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '(') {
+      stack.push({ hasRepeatingQuantifier: false, hasAlternation: false });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '|') {
+      if (stack.length > 0) {
+        stack[stack.length - 1].hasAlternation = true;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ')') {
+      const closed = stack.pop();
+      i += 1;
+      const quantLen = readRepeatingQuantifierLength(pattern, i);
+      if (quantLen > 0) {
+        if (closed && (closed.hasRepeatingQuantifier || closed.hasAlternation)) {
+          return true;
+        }
+        if (stack.length > 0) {
+          stack[stack.length - 1].hasRepeatingQuantifier = true;
+        }
+        i += quantLen;
+      } else if (closed && closed.hasRepeatingQuantifier && stack.length > 0) {
+        stack[stack.length - 1].hasRepeatingQuantifier = true;
+      }
+      continue;
+    }
+
+    const quantLen = readRepeatingQuantifierLength(pattern, i);
+    if (quantLen > 0) {
+      if (stack.length > 0) {
+        stack[stack.length - 1].hasRepeatingQuantifier = true;
+      }
+      i += quantLen;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return false;
+}
+
+function validateProgressRegex(value: unknown, field: string): string {
+  const pattern = assertNonEmptyString(value, field);
+  if (pattern.length > MAX_PROGRESS_REGEX_CHARS) {
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      `Field "${field}" exceeds maximum length of ${MAX_PROGRESS_REGEX_CHARS} characters`
+    );
+  }
+  if (hasUnsafeBacktracking(pattern)) {
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      `Field "${field}" contains nested quantifiers or unsafe backtracking pattern`
+    );
+  }
+  try {
+    // eslint-disable-next-line no-new
+    new RegExp(pattern);
+  } catch (err) {
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      `Field "${field}" is not a valid regular expression`,
+      undefined,
+      { cause: err }
+    );
+  }
+  return pattern;
+}
+
+function parseTaskActions(value: unknown): readonly AddonActionSpec[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AddonError('MANIFEST_INVALID', 'Strategy "task" requires a non-empty "actions" array');
+  }
+  const seenIds = new Set<string>();
+  return value.map((item, idx) => {
+    const field = `actions[${idx}]`;
+    const obj = assertPlainObject(item, field);
+
+    const id = assertNonEmptyString(obj.id, `${field}.id`);
+    if (!ACTION_ID_PATTERN.test(id)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Invalid action id "${id}" at ${field}.id (must match /^[a-z0-9][a-z0-9-]{0,63}$/)`
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new AddonError('MANIFEST_INVALID', `Duplicate action id "${id}" at ${field}.id`);
+    }
+    seenIds.add(id);
+
+    const label = assertNonEmptyString(obj.label, `${field}.label`);
+    const description =
+      obj.description !== undefined ? assertNonEmptyString(obj.description, `${field}.description`) : undefined;
+
+    const argsTemplate = parseStringArray(obj.argsTemplate, `${field}.argsTemplate`);
+    if (argsTemplate.length > MAX_ARGS_TEMPLATE_LENGTH) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Field "${field}.argsTemplate" exceeds maximum length of ${MAX_ARGS_TEMPLATE_LENGTH} entries`
+      );
+    }
+    for (let j = 0; j < argsTemplate.length; j++) {
+      if (argsTemplate[j].length > MAX_ARG_TEMPLATE_ITEM_CHARS) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "${field}.argsTemplate[${j}]" exceeds maximum length of ${MAX_ARG_TEMPLATE_ITEM_CHARS} characters`
+        );
+      }
+    }
+
+    const inputSchema =
+      obj.inputSchema !== undefined ? parseActionInputSchema(obj.inputSchema, `${field}.inputSchema`) : undefined;
+
+    let progressFormat: AddonActionProgressFormat | undefined;
+    if (obj.progressFormat !== undefined) {
+      if (
+        typeof obj.progressFormat !== 'string' ||
+        !VALID_PROGRESS_FORMATS.has(obj.progressFormat as AddonActionProgressFormat)
+      ) {
+        throw new AddonError('MANIFEST_INVALID', `Invalid progressFormat "${String(obj.progressFormat)}" at ${field}.progressFormat`);
+      }
+      progressFormat = obj.progressFormat as AddonActionProgressFormat;
+    }
+
+    let progressRegex: string | undefined;
+    if (progressFormat === 'regex') {
+      progressRegex = validateProgressRegex(obj.progressRegex, `${field}.progressRegex`);
+    } else if (obj.progressRegex !== undefined) {
+      progressRegex = validateProgressRegex(obj.progressRegex, `${field}.progressRegex`);
+    }
+
+    if (obj.mutatesGameFiles !== undefined && typeof obj.mutatesGameFiles !== 'boolean') {
+      throw new AddonError('MANIFEST_INVALID', `Field "${field}.mutatesGameFiles" must be a boolean`);
+    }
+    if (obj.cancellable !== undefined && typeof obj.cancellable !== 'boolean') {
+      throw new AddonError('MANIFEST_INVALID', `Field "${field}.cancellable" must be a boolean`);
+    }
+
+    return {
+      id,
+      label,
+      ...(description !== undefined ? { description } : {}),
+      argsTemplate,
+      ...(inputSchema !== undefined ? { inputSchema } : {}),
+      ...(progressFormat !== undefined ? { progressFormat } : {}),
+      ...(progressRegex !== undefined ? { progressRegex } : {}),
+      ...(obj.mutatesGameFiles !== undefined ? { mutatesGameFiles: obj.mutatesGameFiles } : {}),
+      ...(obj.cancellable !== undefined ? { cancellable: obj.cancellable } : {}),
+    };
+  });
+}
+
 export function parseAddonManifest(raw: unknown): AddonManifest {
   const obj = assertPlainObject(raw, 'manifest');
   assertNoPrototypePollution(obj);
@@ -538,6 +825,31 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
       ...base,
       strategy: 'companion',
       variants: normalizedVariants as readonly CompanionVariantAsset[],
+    };
+  }
+
+  if (strategy === 'task') {
+    if (!normalizedVariants || normalizedVariants.length === 0) {
+      throw new AddonError('MANIFEST_INVALID', 'Strategy "task" requires at least one variant asset');
+    }
+    for (let i = 0; i < normalizedVariants.length; i++) {
+      const v = normalizedVariants[i];
+      if (!v.entryPoint) {
+        throw new AddonError('MANIFEST_INVALID', `Strategy "task" requires non-empty entryPoint on variants[${i}]`);
+      }
+      if (BLOCKED_TASK_SCRIPT_EXT.test(v.entryPoint)) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Strategy "task" forbids .bat/.cmd script entryPoint "${v.entryPoint}" on variants[${i}]`
+        );
+      }
+    }
+    const actions = parseTaskActions(obj.actions);
+    return {
+      ...base,
+      strategy: 'task',
+      variants: normalizedVariants as readonly TaskVariantAsset[],
+      actions,
     };
   }
 

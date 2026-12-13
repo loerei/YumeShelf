@@ -3,6 +3,7 @@ import type {
   EngineCompatibilityRules,
   F95EngineTag,
 } from '@yumeshelf/engine';
+import type { AddonErrorCode } from './errors.js';
 
 export type { EngineCompatibilityRule, EngineCompatibilityRules, F95EngineTag };
 
@@ -36,7 +37,7 @@ export function safeLog(
   }
 }
 
-export type AddonStrategy = 'launch-args' | 'shim' | 'companion' | 'composite';
+export type AddonStrategy = 'launch-args' | 'shim' | 'companion' | 'composite' | 'task';
 
 export type AddonCategory =
   | 'translation'
@@ -73,6 +74,88 @@ export type CompositeVariantAsset = AddonVariantAsset & {
   readonly companionArgs?: readonly string[];
 };
 
+export type TaskVariantAsset = AddonVariantAsset & {
+  readonly entryPoint: string;
+};
+
+export type AddonActionProgressFormat = 'json-stream' | 'percent' | 'regex';
+
+export interface AddonActionInputField {
+  readonly key: string;
+  readonly type: 'string' | 'number' | 'boolean' | 'select';
+  readonly label: string;
+  readonly description?: string;
+  readonly default?: string | number | boolean;
+  readonly required?: boolean;
+  readonly options?: readonly string[];
+}
+
+export interface AddonActionSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly argsTemplate: readonly string[];
+  readonly inputSchema?: readonly AddonActionInputField[];
+  readonly progressFormat?: AddonActionProgressFormat;
+  readonly progressRegex?: string;
+  readonly mutatesGameFiles?: boolean; // default true
+  readonly cancellable?: boolean; // default true
+}
+
+export interface AddonTaskBase {
+  readonly taskId: string;
+  readonly seq: number;
+  readonly gameKey: string;
+  readonly gameName?: string;
+  readonly addonId: string;
+  readonly addonName: string;
+  readonly actionId: string;
+  readonly actionLabel: string;
+  readonly mutatesGameFiles: boolean;
+  readonly cancellable: boolean;
+  readonly createdAt: number;
+}
+
+export type AddonTaskRecord =
+  | (AddonTaskBase & { readonly status: 'queued' })
+  | (AddonTaskBase & {
+      readonly status: 'running';
+      readonly startedAt: number;
+      readonly percent: number | null;
+      readonly step: string | null;
+      readonly cancelling?: boolean;
+    })
+  | (AddonTaskBase & {
+      readonly status: 'completed';
+      readonly startedAt: number;
+      readonly finishedAt: number;
+    })
+  | (AddonTaskBase & {
+      readonly status: 'failed';
+      readonly startedAt?: number;
+      readonly finishedAt: number;
+      readonly errorCode?: AddonErrorCode;
+      readonly errorMessage: string;
+    })
+  | (AddonTaskBase & {
+      readonly status: 'cancelled';
+      readonly startedAt?: number;
+      readonly finishedAt: number;
+    });
+
+export interface AddonTaskListSnapshot {
+  readonly active: (AddonTaskRecord & { readonly status: 'running' }) | null;
+  readonly queued: readonly (AddonTaskRecord & { readonly status: 'queued' })[];
+  readonly recent: readonly (AddonTaskRecord & {
+    readonly status: 'completed' | 'failed' | 'cancelled';
+  })[];
+}
+
+export type AddonTaskEvent = {
+  readonly seq: number;
+  readonly task: AddonTaskRecord;
+};
+
 export interface AddonConfigField {
   readonly key: string;
   readonly type: 'string' | 'number' | 'boolean' | 'select';
@@ -98,6 +181,12 @@ export interface AddonManifestBase {
   readonly configSchema?: readonly AddonConfigField[];
 }
 
+export type TaskAddonManifest = AddonManifestBase & {
+  readonly strategy: 'task';
+  readonly variants: readonly TaskVariantAsset[];
+  readonly actions: readonly AddonActionSpec[];
+};
+
 export type AddonManifest =
   | (AddonManifestBase & {
       readonly strategy: 'launch-args';
@@ -118,7 +207,8 @@ export type AddonManifest =
       readonly launchArgs?: readonly string[];
       readonly launchEnv?: Readonly<Record<string, string>>;
       readonly variants: readonly CompositeVariantAsset[];
-    });
+    })
+  | TaskAddonManifest;
 
 export interface InstalledAddonRecord {
   readonly id: string;

@@ -37,6 +37,7 @@ export interface HeaderProps {
   onOpenFolder?: (folderPath?: string) => void;
 
   // Modal Actions
+  onOpenAddonsManager?: () => void;
   onOpenSettings?: () => void;
 }
 
@@ -56,6 +57,7 @@ export function HeaderView({
   isRefreshing = false,
   libraryPaths,
   onOpenFolder,
+  onOpenAddonsManager,
   onOpenSettings,
 }: HeaderViewProps): React.ReactElement {
   const [internalQuery, setInternalQuery] = useState('');
@@ -359,6 +361,29 @@ export function HeaderView({
             )}
           </div>
         )}
+
+        <button
+          type="button"
+          id="addons-open-btn"
+          className="addons-icon-btn header-icon-btn"
+          onClick={onOpenAddonsManager}
+          title={strings.addons_manager_open_tooltip}
+          aria-label={strings.addons_manager_open_tooltip}
+        >
+          <svg
+            className="icon-svg"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 2l3 3h4a1 1 0 0 1 1 1v4l2 2-2 2v4a1 1 0 0 1-1 1h-4l-3 3-3-3H5a1 1 0 0 1-1-1v-4l-2-2 2-2V6a1 1 0 0 1 1-1h4l3-3z" />
+            <circle cx="12" cy="12" r="2.5" />
+          </svg>
+        </button>
 
         <button
           type="button"

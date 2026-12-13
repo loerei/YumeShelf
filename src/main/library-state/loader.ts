@@ -30,6 +30,7 @@ import {
     buildMoveMigrationMap,
     buildArchiveRestoreMap,
     normalizeGameRecord,
+    normalizeGameAddons,
     buildLogicalGames
 } from './continuity';
 
@@ -287,6 +288,7 @@ export async function loadGamesForConfig(
                 }
             }
 
+            const initialAddons = normalizeGameAddons(existingRecord?.addons);
             const record: Record<string, any> = {
                 dateAdded: existingRecord?.dateAdded || stats?.birthtimeMs || Date.now(),
                 engine,
@@ -307,6 +309,7 @@ export async function loadGamesForConfig(
                     ? { es3Password: existingRecord.es3Password.trim() }
                     : {}),
                 ...(existingRecord?.runnerConfig !== undefined ? { runnerConfig: existingRecord.runnerConfig } : {}),
+                ...(initialAddons ? { addons: initialAddons } : {}),
                 sizeBytes,
                 sizeMtime
             };
@@ -436,6 +439,12 @@ export async function loadGamesForConfig(
                 } else {
                     delete scannedRecord.es3Password;
                 }
+                const latestAddons = normalizeGameAddons(latest.addons);
+                if (latestAddons) {
+                    scannedRecord.addons = latestAddons;
+                } else {
+                    delete scannedRecord.addons;
+                }
             }
 
             delete scannedRecord.archivedAt;
@@ -556,6 +565,12 @@ export async function loadGamesForConfig(
             }
 
             const manualRecord = { ...(record as any) };
+            const normalizedManualAddons = normalizeGameAddons(manualRecord.addons);
+            if (normalizedManualAddons) {
+                manualRecord.addons = normalizedManualAddons;
+            } else {
+                delete manualRecord.addons;
+            }
             manualRecord.gameKey = canonicalGameKey;
             manualRecord.relativePath = canonicalGameKey;
             nextGames[canonicalGameKey] = manualRecord;
@@ -631,6 +646,12 @@ export async function loadGamesForConfig(
                 archiveReason,
                 archivedFromKey: storedKey
             };
+            const activeRecordAddons = normalizeGameAddons((record as any).addons);
+            if (activeRecordAddons) {
+                mergedRecord.addons = activeRecordAddons;
+            } else {
+                delete mergedRecord.addons;
+            }
 
             nextArchivedGames[storedKey] = mergedRecord;
             archivedCount++;

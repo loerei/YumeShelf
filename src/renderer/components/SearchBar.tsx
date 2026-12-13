@@ -34,7 +34,7 @@ export interface SearchBarGameItem {
   relativePath?: string;
   relativePathDisplay?: string;
   relativePathFullDisplay?: string;
-  engine?: string;
+  engine?: string | null;
   sizeBytes?: number;
 }
 

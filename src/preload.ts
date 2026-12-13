@@ -1,9 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LibraryConfig } from './shared/types/game';
+import type { GameAddonConfig, LibraryConfig } from './shared/types/game';
 import type {
+    AddonDocType,
+    AddonInstallProgressEvent,
     AppUpdateStatusPayload,
     BergamotDownloadProgressEvent,
     BootStatusPayload,
+    CreateSentAddonRequestIpcInput,
     ElectronAPI,
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
@@ -165,7 +168,41 @@ const api: ElectronAPI = {
     isDev: () => ipcRenderer.invoke('is-dev'),
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => ipcRenderer.invoke('set-auto-launch', enabled),
     getAutoLaunch: () => ipcRenderer.invoke('get-auto-launch'),
-    setMinimizeToTray: (enabled: boolean) => ipcRenderer.send('set-minimize-to-tray', enabled)
+    setMinimizeToTray: (enabled: boolean) => ipcRenderer.send('set-minimize-to-tray', enabled),
+    // Add-ons Platform
+    listAddonCatalog: (gameKey?: string) =>
+        gameKey !== undefined
+            ? ipcRenderer.invoke('addons:list-catalog', gameKey)
+            : ipcRenderer.invoke('addons:list-catalog'),
+    listInstalledAddons: () => ipcRenderer.invoke('addons:list-installed'),
+    listAddonsForGame: (gameKey: string) => ipcRenderer.invoke('addons:list-for-game', gameKey),
+    installAddon: (addonId: string) => ipcRenderer.invoke('addons:install', addonId),
+    importAddonArchive: () => ipcRenderer.invoke('addons:import-archive'),
+    uninstallAddon: (addonId: string) => ipcRenderer.invoke('addons:uninstall', addonId),
+    setAddonPinned: (addonId: string, pinned: boolean) =>
+        ipcRenderer.invoke('addons:set-pin', { addonId, pinned }),
+    setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) =>
+        ipcRenderer.invoke('addons:set-auto-update', { addonId, autoUpdate }),
+    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
+        ipcRenderer.invoke('addons:set-game-config', { gameKey, config }),
+    removeGameAddonConfig: (gameKey: string, addonId: string) =>
+        ipcRenderer.invoke('addons:remove-game-config', { gameKey, addonId }),
+    getAddonDoc: (addonId: string, docType: AddonDocType) =>
+        ipcRenderer.invoke('addons:get-doc', addonId, docType),
+    onAddonInstallProgress: (callback: (payload: AddonInstallProgressEvent) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: AddonInstallProgressEvent) =>
+            callback(payload);
+        ipcRenderer.on('addons:install-progress', handler);
+        return () => {
+            ipcRenderer.removeListener('addons:install-progress', handler);
+        };
+    },
+    listSentAddonRequests: () => ipcRenderer.invoke('sent-requests:list'),
+    createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) =>
+        ipcRenderer.invoke('sent-requests:create', input),
+    updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) =>
+        ipcRenderer.invoke('sent-requests:update-issue-url', { id, issueUrl }),
+    deleteSentAddonRequest: (id: string) => ipcRenderer.invoke('sent-requests:delete', id)
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

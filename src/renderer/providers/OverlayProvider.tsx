@@ -16,7 +16,8 @@ export type ModalType =
   | 'language-pack'
   | 'updates-review'
   | 'duplicate-stack'
-  | 'delete-game';
+  | 'delete-game'
+  | 'addons-manager';
 
 export interface ModalPayloadMap {
   settings: undefined;
@@ -25,6 +26,9 @@ export interface ModalPayloadMap {
   'updates-review': undefined;
   'duplicate-stack': { groupKey: string };
   'delete-game': { game: GameEntry };
+  'addons-manager':
+    | { gameKey?: string; initialTab?: 'marketplace' | 'game' | 'installed' }
+    | undefined;
 }
 
 export type ActiveModalEntry =
@@ -33,7 +37,8 @@ export type ActiveModalEntry =
   | { readonly type: 'language-pack'; readonly payload?: undefined }
   | { readonly type: 'updates-review'; readonly payload?: undefined }
   | { readonly type: 'duplicate-stack'; readonly payload: { groupKey: string } }
-  | { readonly type: 'delete-game'; readonly payload: { game: GameEntry } };
+  | { readonly type: 'delete-game'; readonly payload: { game: GameEntry } }
+  | { readonly type: 'addons-manager'; readonly payload?: ModalPayloadMap['addons-manager'] };
 
 export type ActiveModalState =
   | { readonly type: null; readonly payload?: undefined }
@@ -42,7 +47,9 @@ export type ActiveModalState =
 export type OpenModalFn = <T extends ModalType>(
   ...args: ModalPayloadMap[T] extends undefined
     ? [type: T]
-    : [type: T, payload: ModalPayloadMap[T]]
+    : undefined extends ModalPayloadMap[T]
+      ? [type: T, payload?: ModalPayloadMap[T]]
+      : [type: T, payload: ModalPayloadMap[T]]
 ) => void;
 
 export interface OverlayContextValue {

@@ -6,6 +6,7 @@ import { Header } from './components/Header';
 import { LibraryGrid } from './components/LibraryGrid';
 import { MascotWidget } from './components/MascotWidget';
 import { AboutModal } from './components/modals/AboutModal';
+import { AddonsManagerModal } from './components/modals/AddonsManagerModal';
 import { DuplicateStackModal } from './components/modals/DuplicateStackModal';
 import { LanguagePackModal } from './components/modals/LanguagePackModal';
 import { Modal } from './components/modals/Modal';
@@ -235,6 +236,7 @@ export function AppShell({
         }}
         onRefreshLibrary={bootstrapState.refresh}
         isRefreshing={bootstrapState.isRefreshing}
+        onOpenAddonsManager={() => openModal('addons-manager')}
         onOpenSettings={() => openModal('settings')}
       />
       <LibraryGrid
@@ -252,6 +254,17 @@ export function AppShell({
         onMenuAction={handleMenuAction}
       />
       <MascotWidget />
+      {isModalOpen('addons-manager') && (
+        <AddonsManagerModal
+          isOpen
+          onClose={() => closeModal('addons-manager')}
+          gameKey={getModalPayload('addons-manager')?.gameKey}
+          initialTab={getModalPayload('addons-manager')?.initialTab}
+          fallbackFocusRef={gridContainerRef}
+          electronAPI={api}
+          showToast={showToast}
+        />
+      )}
       {isModalOpen('settings') && (
         <SettingsModal
           isOpen

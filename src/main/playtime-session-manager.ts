@@ -19,8 +19,30 @@ import {
     injectRunInBackgroundDll
 } from './playtime-session-manager/injector';
 import { createSerializedQueue } from './core/shared-io';
+import { isSafeRecordKey } from './library-state/scanner';
 import { sanitizeUserPaths, extractSanitizedCauseChain } from '../shared/path-sanitizer';
 import { ResolvedLaunchParameters } from './game-runner/types';
+
+export interface SessionLaunchHookContext {
+    readonly gameKey: string;
+    readonly exePath: string;
+    readonly launchParams: ResolvedLaunchParameters;
+}
+
+export interface SessionBeforeLaunchResult {
+    readonly launchArgs?: readonly string[];
+    readonly launchEnv?: Readonly<Record<string, string>>;
+}
+
+export interface SessionLifecycleHook {
+    onBeforeLaunch?(
+        context: SessionLaunchHookContext
+    ): Promise<SessionBeforeLaunchResult | void> | SessionBeforeLaunchResult | void;
+    onSessionTerminated?(context: {
+        readonly gameKey: string;
+        readonly sessionId?: string;
+    }): Promise<void> | void;
+}
 
 const SESSION_REFRESH_INTERVAL_MS = 5000;
 const SESSION_ATTACH_RETRY_GRACE_MS = 15000;
@@ -46,6 +68,8 @@ export interface PlaytimeSessionManager {
     ): Promise<string>;
     overlayGames(games: any[]): any[];
     refreshSessions(options?: { recover?: boolean; emit?: boolean }): Promise<SessionJournal[]>;
+    registerSessionLifecycleHook(hook: SessionLifecycleHook): () => void;
+    isGameActive(gameKey: string): boolean;
     getRuntimeSnapshot(): { journals: SessionJournal[]; gameState: any[] };
     dispose(): void;
 }
@@ -76,6 +100,28 @@ export function createPlaytimeSessionManager({
     let currentJournals: SessionJournal[] = [];
     let currentGameState = new Map<string, ActiveGameState>();
     const pendingAttachRetries = new Map<string, number>();
+    const launchingGameKeys = new Set<string>();
+    const lifecycleHookEntries: Array<{ readonly hook: SessionLifecycleHook }> = [];
+
+    function registerSessionLifecycleHook(hook: SessionLifecycleHook): () => void {
+        const entry = { hook };
+        lifecycleHookEntries.push(entry);
+        let removed = false;
+        return () => {
+            if (removed) {
+                return;
+            }
+            removed = true;
+            const idx = lifecycleHookEntries.indexOf(entry);
+            if (idx !== -1) {
+                lifecycleHookEntries.splice(idx, 1);
+            }
+        };
+    }
+
+    function isGameActive(gameKey: string): boolean {
+        return launchingGameKeys.has(gameKey) || Boolean(currentGameState.get(gameKey)?.active);
+    }
 
     async function ensureSessionInfrastructure(): Promise<void> {
         await fsImpl.mkdir(sessionsDir, { recursive: true });
@@ -259,29 +305,66 @@ export function createPlaytimeSessionManager({
     }
 
     async function refreshSessions({ recover = false, emit = true } = {}): Promise<SessionJournal[]> {
-        return sessionQueue(async () => {
+        const { journals, terminatedTransitions } = await sessionQueue(async () => {
             await ensureSessionInfrastructure();
-            let journals = await loadAllSessionJournals();
+            let loadedJournals = await loadAllSessionJournals();
 
             if (recover) {
                 let changed = false;
-                for (const journal of journals) {
+                for (const journal of loadedJournals) {
                     const result = await recoverJournal(journal);
                     changed = changed || !!result.changed;
                 }
                 if (changed) {
-                    journals = await loadAllSessionJournals();
+                    loadedJournals = await loadAllSessionJournals();
                 }
             }
 
-            const nextGameState = aggregateActiveGameState(journals);
+            const nextGameState = aggregateActiveGameState(loadedJournals);
+            const transitions: Array<{ gameKey: string; sessionIds: string[] }> = [];
+            for (const [gameKey, previous] of currentGameState.entries()) {
+                const next = nextGameState.get(gameKey);
+                if (previous.active && !next?.active) {
+                    transitions.push({
+                        gameKey,
+                        sessionIds: Array.isArray(previous.sessionIds) ? [...previous.sessionIds] : []
+                    });
+                }
+            }
+
             if (emit) {
                 emitSessionEvents(nextGameState);
             }
-            currentJournals = journals;
+            currentJournals = loadedJournals;
             currentGameState = nextGameState;
-            return journals;
+            return { journals: loadedJournals, terminatedTransitions: transitions };
         });
+
+        if (terminatedTransitions.length > 0 && lifecycleHookEntries.length > 0) {
+            const hooksInLifo = [...lifecycleHookEntries].reverse().map((entry) => entry.hook);
+            for (const { gameKey, sessionIds } of terminatedTransitions) {
+                const primarySessionId = sessionIds[0];
+                const terminationContext: { readonly gameKey: string; readonly sessionId?: string } =
+                    primarySessionId !== undefined
+                        ? { gameKey, sessionId: primarySessionId }
+                        : { gameKey };
+                for (const hook of hooksInLifo) {
+                    if (typeof hook.onSessionTerminated === 'function') {
+                        try {
+                            await hook.onSessionTerminated(terminationContext);
+                        } catch (err) {
+                            console.error('[PLAYTIME][SESSIONS] onSessionTerminated hook failed:', {
+                                gameKey: sanitizeUserPaths(gameKey),
+                                phase: 'session-terminated',
+                                errorChain: extractSanitizedCauseChain(err)
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        return journals;
     }
 
     async function initialize(): Promise<void> {
@@ -306,66 +389,170 @@ export function createPlaytimeSessionManager({
         runInBackground = false,
         launchParams?: ResolvedLaunchParameters
     ): Promise<string> {
-        if (!refreshTimer) {
-            await initialize();
+        if (launchingGameKeys.has(gameKey)) {
+            throw new Error(`Launch already in progress for gameKey: ${gameKey}`);
         }
-        const sessionId = crypto.randomUUID();
-        const journalPath = getSessionJournalPath(sessionId);
-        const now = Date.now();
-        const initialJournal: SessionJournal = {
-            schemaVersion: SESSION_SCHEMA_VERSION,
-            sessionId,
-            gameKey,
-            exePath,
-            cwd: launchParams?.cwd || path.dirname(exePath),
-            mode: 'launch',
-            helperPid: 0,
-            rootPid: 0,
-            startedAt: now,
-            lastHeartbeatAt: now,
-            accruedMs: 0,
-            status: 'launching',
-            endedAt: 0,
-            failureReason: '',
-            filePath: journalPath,
-            runner: launchParams?.runnerMode && launchParams.runnerMode !== 'native' ? launchParams.command : undefined,
-            runnerArgs: launchParams?.args,
-            env: launchParams?.env,
-            targetPlatform: launchParams?.targetPlatform
-        };
+        launchingGameKeys.add(gameKey);
 
-        await sessionQueue(async () => {
-            await ensureSessionInfrastructure();
-            await writeSessionJournalImpl(journalPath, initialJournal);
-            try {
-                const helperPid = spawnHelperImpl({ app, dbFilePath, helperLogPath, log }, 'launch', journalPath);
-                if (helperPid > 0) {
-                    await writeSessionJournalImpl(journalPath, {
-                        ...initialJournal,
-                        helperPid
-                    });
+        const hooksSnapshot = lifecycleHookEntries.map((entry) => entry.hook);
+        const completedHooks: SessionLifecycleHook[] = [];
+        let sessionId: string | undefined;
 
-                    if (runInBackground) {
-                        injectRunInBackgroundDll({ app, log, readSessionJournal, delay }, journalPath).catch(err => {
-                            console.error('[PLAYTIME][SESSIONS] Failed to inject background DLL:', {
-                                sessionId,
-                                errorChain: extractSanitizedCauseChain(err)
-                            });
-                        });
+        try {
+            if (!refreshTimer) {
+                await initialize();
+            }
+
+            const mergedArgs: string[] = [...(launchParams?.args ?? [])];
+            const mergedEnv: Record<string, string> = {};
+            if (launchParams?.env && typeof launchParams.env === 'object' && !Array.isArray(launchParams.env)) {
+                for (const [k, v] of Object.entries(launchParams.env)) {
+                    if (isSafeRecordKey(k) && isSafeRecordKey(k.trim()) && typeof v === 'string') {
+                        mergedEnv[k] = v;
                     }
                 }
-            } catch (error: any) {
-                await writeSessionJournalImpl(journalPath, {
-                    ...initialJournal,
-                    status: 'failed',
-                    failureReason: String(error?.message || error || 'failed-to-spawn-helper')
-                });
-                throw error;
             }
-        });
 
-        await refreshSessions({ recover: false, emit: true });
-        return sessionId;
+            const effectiveLaunchParams: ResolvedLaunchParameters = {
+                command: launchParams?.command ?? exePath,
+                args: mergedArgs,
+                cwd: launchParams?.cwd || path.dirname(exePath),
+                env: mergedEnv,
+                runnerMode: launchParams?.runnerMode ?? 'native',
+                targetPlatform:
+                    launchParams?.targetPlatform ?? (process.platform === 'win32' ? 'windows' : 'linux')
+            };
+
+            try {
+                for (const hook of hooksSnapshot) {
+                    if (typeof hook.onBeforeLaunch === 'function') {
+                        const hookResult = await hook.onBeforeLaunch({
+                            gameKey,
+                            exePath,
+                            launchParams: {
+                                ...effectiveLaunchParams,
+                                args: [...effectiveLaunchParams.args],
+                                env: { ...effectiveLaunchParams.env }
+                            }
+                        });
+                        if (hookResult && typeof hookResult === 'object') {
+                            if (Array.isArray(hookResult.launchArgs)) {
+                                for (const arg of hookResult.launchArgs) {
+                                    if (typeof arg === 'string') {
+                                        effectiveLaunchParams.args.push(arg);
+                                    }
+                                }
+                            }
+                            if (
+                                hookResult.launchEnv &&
+                                typeof hookResult.launchEnv === 'object' &&
+                                !Array.isArray(hookResult.launchEnv)
+                            ) {
+                                for (const [k, v] of Object.entries(hookResult.launchEnv)) {
+                                    if (isSafeRecordKey(k) && isSafeRecordKey(k.trim()) && typeof v === 'string') {
+                                        effectiveLaunchParams.env[k] = v;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    completedHooks.push(hook);
+                }
+
+                const nextSessionId = crypto.randomUUID();
+                sessionId = nextSessionId;
+                const journalPath = getSessionJournalPath(nextSessionId);
+                const now = Date.now();
+                const initialJournal: SessionJournal = {
+                    schemaVersion: SESSION_SCHEMA_VERSION,
+                    sessionId: nextSessionId,
+                    gameKey,
+                    exePath,
+                    cwd: effectiveLaunchParams.cwd,
+                    mode: 'launch',
+                    helperPid: 0,
+                    rootPid: 0,
+                    startedAt: now,
+                    lastHeartbeatAt: now,
+                    accruedMs: 0,
+                    status: 'launching',
+                    endedAt: 0,
+                    failureReason: '',
+                    filePath: journalPath,
+                    runner:
+                        launchParams?.runnerMode && launchParams.runnerMode !== 'native'
+                            ? launchParams.command
+                            : undefined,
+                    runnerArgs: [...effectiveLaunchParams.args],
+                    env: { ...effectiveLaunchParams.env },
+                    targetPlatform: launchParams?.targetPlatform
+                };
+
+                await sessionQueue(async () => {
+                    await ensureSessionInfrastructure();
+                    await writeSessionJournalImpl(journalPath, initialJournal);
+                    try {
+                        const helperPid = spawnHelperImpl(
+                            { app, dbFilePath, helperLogPath, log },
+                            'launch',
+                            journalPath
+                        );
+                        if (helperPid > 0) {
+                            await writeSessionJournalImpl(journalPath, {
+                                ...initialJournal,
+                                helperPid
+                            });
+
+                            if (runInBackground) {
+                                injectRunInBackgroundDll(
+                                    { app, log, readSessionJournal, delay },
+                                    journalPath
+                                ).catch((err) => {
+                                    console.error('[PLAYTIME][SESSIONS] Failed to inject background DLL:', {
+                                        sessionId: nextSessionId,
+                                        errorChain: extractSanitizedCauseChain(err)
+                                    });
+                                });
+                            }
+                        }
+                    } catch (error: any) {
+                        try {
+                            await writeSessionJournalImpl(journalPath, {
+                                ...initialJournal,
+                                status: 'failed',
+                                failureReason: String(error?.message || error || 'failed-to-spawn-helper')
+                            });
+                        } catch {
+                            // Preserve primary spawn/write failure for hook rollback
+                        }
+                        throw error;
+                    }
+                });
+            } catch (launchError) {
+                for (let idx = completedHooks.length - 1; idx >= 0; idx -= 1) {
+                    const hook = completedHooks[idx];
+                    if (typeof hook.onSessionTerminated === 'function') {
+                        try {
+                            await hook.onSessionTerminated(
+                                sessionId !== undefined ? { gameKey, sessionId } : { gameKey }
+                            );
+                        } catch (err) {
+                            console.error('[PLAYTIME][SESSIONS] onSessionTerminated hook failed:', {
+                                gameKey: sanitizeUserPaths(gameKey),
+                                phase: 'launch-rollback',
+                                errorChain: extractSanitizedCauseChain(err)
+                            });
+                        }
+                    }
+                }
+                throw launchError;
+            }
+
+            await refreshSessions({ recover: false, emit: true });
+            return sessionId;
+        } finally {
+            launchingGameKeys.delete(gameKey);
+        }
     }
 
     function overlayGames(games: any[]): any[] {
@@ -416,6 +603,8 @@ export function createPlaytimeSessionManager({
         launchTrackedGame,
         overlayGames,
         refreshSessions,
+        registerSessionLifecycleHook,
+        isGameActive,
         getRuntimeSnapshot,
         dispose
     };

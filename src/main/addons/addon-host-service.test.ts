@@ -1,0 +1,1601 @@
+import type { ChildProcess } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import * as fsPromises from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AddonLifecycleEngine,
+  BACKUP_FILE_SUFFIX,
+  CompanionSupervisor,
+  InMemoryAddonFileSystem,
+  SESSION_FILE_NAME,
+  SSRFValidator,
+  isAddonError,
+  parseAddonManifest,
+  type AddonManifest,
+  type GameAddonConfig,
+} from '@yumeshelf/addons';
+import type { SessionLifecycleHook } from '../playtime-session-manager';
+import {
+  AddonHostService,
+  MAX_ADDON_DOC_BYTES,
+  createSanitizedAddonLogger,
+  type AddonHostServiceOptions,
+} from './addon-host-service';
+import {
+  SENT_REQUESTS_SCHEMA_VERSION,
+  SentRequestsStore,
+} from './sent-requests-store';
+
+interface ZipSpecEntry {
+  readonly name: string;
+  readonly data: Buffer;
+  readonly method?: 0 | 8;
+}
+
+function buildZipBuffer(entries: readonly ZipSpecEntry[]): Buffer {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const isDir = entry.name.endsWith('/');
+    const method = isDir ? 0 : (entry.method ?? 0);
+    const rawData = isDir ? Buffer.alloc(0) : entry.data;
+    const payload = method === 8 ? zlib.deflateRawSync(rawData) : rawData;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0, 6);
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt32LE(0, 14);
+    lfh.writeUInt32LE(payload.length, 18);
+    lfh.writeUInt32LE(rawData.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    localParts.push(lfh, nameBuf, payload);
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(0x031e, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(0, 16);
+    cd.writeUInt32LE(payload.length, 20);
+    cd.writeUInt32LE(rawData.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28);
+    cd.writeUInt16LE(0, 30);
+    cd.writeUInt16LE(0, 32);
+    cd.writeUInt32LE(0, 38);
+    cd.writeUInt32LE(offset, 42);
+
+    cdParts.push(cd, nameBuf);
+    offset += lfh.length + nameBuf.length + payload.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+function sha256Hex(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makePublicSsrfValidator(): SSRFValidator {
+  return new SSRFValidator({ dnsResolver: async () => ['93.184.216.34'] });
+}
+
+function makeShimManifest(
+  zipBuf: Buffer,
+  overrides: Record<string, unknown> = {}
+): AddonManifest {
+  const id = typeof overrides.id === 'string' ? overrides.id : 'sample-shim';
+  const version = typeof overrides.version === 'string' ? overrides.version : '1.0.0';
+  return parseAddonManifest({
+    manifestVersion: 1,
+    id,
+    name: `Sample ${id}`,
+    version,
+    author: 'YumeShelf',
+    description: 'Sample shim add-on',
+    engineCompatibility: ['RPGM'],
+    category: 'utility',
+    strategy: 'shim',
+    variants: [
+      {
+        id: 'default',
+        downloadUrl: `https://addons.example.com/${id}-${version}.zip`,
+        sha256: sha256Hex(zipBuf),
+        shimFiles: ['shim.dll'],
+      },
+    ],
+    ...overrides,
+  });
+}
+
+function createFakeChildProcess(pid: number): ChildProcess & EventEmitter {
+  const emitter = new EventEmitter() as ChildProcess & EventEmitter;
+  Object.assign(emitter, {
+    pid,
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    kill: vi.fn(() => true),
+  });
+  return emitter;
+}
+
+function createMemoryHarness(overrides: Partial<AddonHostServiceOptions> & {
+  initialGames?: Record<string, any>;
+  initialArchivedGames?: Record<string, any>;
+} = {}) {
+  const memFs = (overrides.fs as InMemoryAddonFileSystem | undefined) ?? new InMemoryAddonFileSystem();
+  let nowMs = 1_700_000_000_000;
+  const games: Record<string, any> = { ...(overrides.initialGames ?? {}) };
+  const archivedGames: Record<string, any> = { ...(overrides.initialArchivedGames ?? {}) };
+  const activeGames = new Set<string>();
+  const hooks: SessionLifecycleHook[] = [];
+
+  const libraryState: AddonHostServiceOptions['libraryState'] = overrides.libraryState ?? {
+    loadDB: vi.fn(async () => ({
+      schemaVersion: 3,
+      config: {} as any,
+      games,
+      archivedGames,
+      committedSessionIds: [],
+    })),
+    getGameRecord: vi.fn(async (gameKey: string) => games[gameKey] ?? null),
+    pruneAddonFromAllGames: vi.fn(async (addonId: string) => {
+      let pruned = 0;
+      for (const bucket of [games, archivedGames]) {
+        for (const rec of Object.values(bucket)) {
+          if (Array.isArray(rec?.addons)) {
+            const before = rec.addons.length;
+            rec.addons = rec.addons.filter((a: GameAddonConfig) => a.addonId !== addonId);
+            if (rec.addons.length !== before) {
+              pruned++;
+            }
+            if (rec.addons.length === 0) {
+              delete rec.addons;
+            }
+          }
+        }
+      }
+      return pruned;
+    }),
+    setGameAddonConfig: vi.fn(async (gameKey: string, config: GameAddonConfig) => {
+      const rec = games[gameKey];
+      if (!rec) {
+        throw new Error(`Game not found: ${gameKey}`);
+      }
+      const existing: GameAddonConfig[] = Array.isArray(rec.addons) ? [...rec.addons] : [];
+      const idx = existing.findIndex((e) => e.addonId === config.addonId);
+      if (idx >= 0) {
+        existing[idx] = config;
+      } else {
+        existing.push(config);
+      }
+      rec.addons = existing;
+      return [...existing];
+    }),
+    removeGameAddonConfig: vi.fn(async (gameKey: string, addonId: string) => {
+      const rec = games[gameKey];
+      if (!rec) {
+        throw new Error(`Game not found: ${gameKey}`);
+      }
+      const next = (Array.isArray(rec.addons) ? rec.addons : []).filter(
+        (e: GameAddonConfig) => e.addonId !== addonId
+      );
+      if (next.length > 0) {
+        rec.addons = next;
+      } else {
+        delete rec.addons;
+      }
+      return [...next];
+    }),
+  };
+
+  const playtimeSessionManager: AddonHostServiceOptions['playtimeSessionManager'] =
+    overrides.playtimeSessionManager ?? {
+      registerSessionLifecycleHook: vi.fn((hook: SessionLifecycleHook) => {
+        hooks.push(hook);
+        return () => {
+          const idx = hooks.indexOf(hook);
+          if (idx >= 0) {
+            hooks.splice(idx, 1);
+          }
+        };
+      }),
+      isGameActive: vi.fn((gameKey: string) => activeGames.has(gameKey)),
+    };
+
+  const sentRequestsStore =
+    overrides.sentRequestsStore ??
+    new SentRequestsStore({
+      filePath: '/addons/sent-requests.json',
+      fs: {
+        readFile: ((p: unknown, enc?: unknown) =>
+          memFs.readFile(String(p), (enc as BufferEncoding) ?? 'utf8')) as typeof fsPromises.readFile,
+        writeFile: ((p: unknown, data: unknown) =>
+          memFs.writeFile(String(p), String(data))) as typeof fsPromises.writeFile,
+        mkdir: ((p: unknown, opts?: unknown) =>
+          memFs.mkdir(String(p), opts as { recursive?: boolean })) as typeof fsPromises.mkdir,
+        rename: ((o: unknown, n: unknown) =>
+          memFs.rename(String(o), String(n))) as typeof fsPromises.rename,
+      },
+      nowFn: overrides.nowFn ?? (() => nowMs),
+    });
+
+  const service = new AddonHostService({
+    addonsDir: '/addons',
+    appVersion: '2.10.0',
+    fs: memFs,
+    ssrfValidator: makePublicSsrfValidator(),
+    nowFn: () => nowMs,
+    targetPlatform: 'win32',
+    targetArch: 'x64',
+    ...overrides,
+    libraryState,
+    playtimeSessionManager,
+    sentRequestsStore,
+  });
+
+  return {
+    service,
+    memFs,
+    games,
+    archivedGames,
+    activeGames,
+    hooks,
+    libraryState,
+    playtimeSessionManager,
+    sentRequestsStore,
+    setNow: (next: number) => {
+      nowMs = next;
+    },
+  };
+}
+
+describe('createSanitizedAddonLogger', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('supports partial AddonLogger sinks without throwing, scrubs home paths, handles cycles, and redacts mixed-case sensitive keys', () => {
+    const warnSpy = vi.fn();
+    const logger = createSanitizedAddonLogger({ warn: warnSpy });
+
+    expect(() => logger.debug('debug msg')).not.toThrow();
+    expect(() => logger.info('info msg')).not.toThrow();
+    expect(() => logger.error('error msg')).not.toThrow();
+
+    const cyclic: Record<string, unknown> = {
+      Authorization: 'Bearer super-secret',
+      UsedPassword: 'pw1',
+      ApiKey: 'key-123',
+      Cookie: 'sid=abc',
+      Credential: 'cred-xyz',
+      es3Password: 'es3',
+      safePath: 'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf',
+    };
+    cyclic.self = cyclic;
+
+    const nestedCause = new Error('Root cause at /home/alice/.local/share/yumeshelf');
+    const topErr = new Error('Outer failure at C:\\Users\\alice\\Games\\Demo', {
+      cause: nestedCause,
+    });
+    cyclic.err = topErr;
+
+    logger.warn('Failed reading C:\\Users\\alice\\secret.json', cyclic);
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const [msg, meta] = warnSpy.mock.calls[0];
+    expect(msg).toBe('Failed reading <USER_DIR>\\secret.json');
+    expect(meta).toMatchObject({
+      Authorization: '[REDACTED]',
+      UsedPassword: '[REDACTED]',
+      ApiKey: '[REDACTED]',
+      Cookie: '[REDACTED]',
+      Credential: '[REDACTED]',
+      es3Password: '[REDACTED]',
+      safePath: '<USER_DIR>\\AppData\\Roaming\\YumeShelf',
+      self: '[Circular]',
+    });
+    expect(JSON.stringify(meta.err)).not.toContain('alice');
+    expect(JSON.stringify(meta.err)).toContain('<USER_DIR>');
+  });
+});
+
+describe('AddonHostService', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) {
+      await fsPromises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('recovers crashed sessions on startup with <= 16 concurrency, deduplicates paths, scrubs <USER_DIR>, and isolates per-directory errors', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const warnSpy = vi.fn();
+    const initialGames: Record<string, any> = {};
+    const initialArchivedGames: Record<string, any> = {};
+
+    // Create 22 distinct directories + duplicate unnormalized entries + 1 failing corrupt directory
+    for (let i = 1; i <= 20; i++) {
+      const dir = `/games/title-${i}`;
+      await memFs.mkdir(dir, { recursive: true });
+      initialGames[`g-${i}`] = { folderPath: `${dir}/` };
+    }
+    // Duplicate of title-1 via relative segment
+    initialGames['g-1-dup'] = { folderPath: '  /games/sub/../title-1  ' };
+
+    // Archived game with crashed session + .yumeshelf-bak that must be restored
+    const crashedDir = '/home/alice/games/crashed-rpg';
+    await memFs.mkdir(crashedDir, { recursive: true });
+    await memFs.writeFile(`${crashedDir}/orig.dll${BACKUP_FILE_SUFFIX}`, 'original-binary');
+    await memFs.writeFile(`${crashedDir}/orig.dll`, 'shim-binary');
+    await memFs.writeFile(`${crashedDir}/extra-shim.dll`, 'extra');
+    await memFs.writeFile(
+      `${crashedDir}/${SESSION_FILE_NAME}`,
+      JSON.stringify({
+        schemaVersion: 1,
+        status: 'active',
+        deployedFiles: [`${crashedDir}/orig.dll`, `${crashedDir}/extra-shim.dll`],
+        backedUpFiles: [`${crashedDir}/orig.dll`],
+        createdDirs: [],
+      })
+    );
+    initialArchivedGames['arch-1'] = { folderPath: crashedDir };
+
+    // Failing directory (unsupported session schemaVersion: 99 causes recoverCrashedSessions to reject)
+    const failingDir = 'C:\\Users\\alice\\Games\\CorruptFutureGame';
+    await memFs.mkdir(failingDir, { recursive: true });
+    await memFs.writeFile(
+      `${failingDir.replace(/\\/g, '/')}/${SESSION_FILE_NAME}`,
+      JSON.stringify({
+        schemaVersion: 99,
+        status: 'active',
+        deployedFiles: [],
+        backedUpFiles: [],
+        createdDirs: [],
+      })
+    );
+    initialGames['g-fail'] = { folderPath: failingDir };
+
+    // Instrument memFs.exists with a deferred gate to measure peak concurrency
+    const origExists = memFs.exists.bind(memFs);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalSessionChecks = 0;
+    const firstBatchFull = createDeferred<void>();
+    const releaseFirstBatch = createDeferred<void>();
+
+    memFs.exists = async (targetPath: string) => {
+      if (targetPath.endsWith(SESSION_FILE_NAME)) {
+        totalSessionChecks++;
+        inFlight++;
+        if (inFlight > maxInFlight) {
+          maxInFlight = inFlight;
+        }
+        if (totalSessionChecks === 16) {
+          firstBatchFull.resolve();
+        }
+        if (totalSessionChecks <= 16) {
+          await releaseFirstBatch.promise;
+        }
+        try {
+          return await origExists(targetPath);
+        } finally {
+          inFlight--;
+        }
+      }
+      return origExists(targetPath);
+    };
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      initialGames,
+      initialArchivedGames,
+      logger: { warn: warnSpy },
+    });
+
+    const recoveryPromise = service.recoverOnStartup();
+    await firstBatchFull.promise;
+    // Let microtasks settle to verify no 17th directory started while first 16 are blocked
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(maxInFlight).toBe(16);
+
+    releaseFirstBatch.resolve();
+    await recoveryPromise;
+
+    expect(maxInFlight).toBeLessThanOrEqual(16);
+    // 20 + 1 (crashedDir) + 1 (failingDir) = 22 unique directories (duplicate skipped)
+    expect(totalSessionChecks).toBe(22);
+
+    // Crashed session was restored and cleaned up despite failingDir rejecting
+    expect(await memFs.readFile(`${crashedDir}/orig.dll`, 'utf8')).toBe('original-binary');
+    expect(await memFs.exists(`${crashedDir}/orig.dll${BACKUP_FILE_SUFFIX}`)).toBe(false);
+    expect(await memFs.exists(`${crashedDir}/extra-shim.dll`)).toBe(false);
+    expect(await memFs.exists(`${crashedDir}/${SESSION_FILE_NAME}`)).toBe(false);
+
+    // Failing directory warning scrubbed <USER_DIR> without leaking 'alice'
+    expect(warnSpy).toHaveBeenCalled();
+    const warnJson = JSON.stringify(warnSpy.mock.calls);
+    expect(warnJson).toContain('<USER_DIR>');
+    expect(warnJson).not.toContain('alice');
+  });
+
+  it('executes concurrent/idempotent dispose(), unsubscribes session hooks, and logs sanitized console.error on CompanionSupervisor failure', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const disposeSpy = vi.fn(async () => {
+      throw new Error('Supervisor teardown failed at /home/alice/addons');
+    });
+
+    const { service, hooks } = createMemoryHarness({
+      companionSupervisor: {
+        launch: vi.fn(),
+        stop: vi.fn(),
+        dispose: disposeSpy,
+      } as unknown as CompanionSupervisor,
+    });
+
+    expect(hooks).toHaveLength(1);
+
+    await Promise.all([service.dispose(), service.dispose(), service.dispose()]);
+
+    expect(hooks).toHaveLength(0);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    const errPayload = JSON.stringify(errSpy.mock.calls);
+    expect(errPayload).toContain('[ADDONS][DISPOSE]');
+    expect(errPayload).toContain('<USER_DIR>');
+    expect(errPayload).not.toContain('alice');
+  });
+
+  it('isolates CompanionSupervisor.stop and AddonLifecycleEngine.cleanupSession in both onBeforeLaunch rollback and onSessionTerminated', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const warnSpy = vi.fn();
+
+    const gameDir = '/home/alice/games/composite-test';
+    await memFs.mkdir(gameDir, { recursive: true });
+    await memFs.writeFile(`${gameDir}/version.dll`, 'original-game-dll');
+
+    await memFs.mkdir('/addons/comp-1', { recursive: true });
+    await memFs.writeFile('/addons/comp-1/shim.dll', 'injected-shim');
+    await memFs.writeFile('/addons/comp-1/helper1.exe', 'bin1');
+
+    await memFs.mkdir('/addons/comp-2', { recursive: true });
+    await memFs.writeFile('/addons/comp-2/helper2.exe', 'bin2');
+
+    const manifest1 = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-1',
+      name: 'Composite 1',
+      version: '1.0.0',
+      author: 'Yume',
+      description: 'Shim + companion 1',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'composite',
+      launchArgs: ['--addon-one'],
+      variants: [
+        {
+          downloadUrl: 'https://addons.example.com/comp-1.zip',
+          sha256: 'a'.repeat(64),
+          shimFiles: ['shim.dll'],
+          entryPoint: 'helper1.exe',
+        },
+      ],
+    });
+
+    // Also test colliding backup restoration by deploying over version.dll
+    const manifestCollide = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-1',
+      name: 'Composite 1',
+      version: '1.0.0',
+      author: 'Yume',
+      description: 'Shim + companion 1',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'composite',
+      launchArgs: ['--addon-one'],
+      variants: [
+        {
+          downloadUrl: 'https://addons.example.com/comp-1.zip',
+          sha256: 'a'.repeat(64),
+          shimFiles: ['version.dll'],
+          entryPoint: 'helper1.exe',
+        },
+      ],
+    });
+    await memFs.writeFile('/addons/comp-1/version.dll', 'shim-version-dll');
+
+    const manifest2 = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-2',
+      name: 'Companion 2',
+      version: '1.0.0',
+      author: 'Yume',
+      description: 'Companion 2',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'companion',
+      variants: [
+        {
+          downloadUrl: 'https://addons.example.com/comp-2.zip',
+          sha256: 'b'.repeat(64),
+          entryPoint: 'helper2.exe',
+        },
+      ],
+    });
+    void manifest1;
+
+    let failSecondSpawn = true;
+    const spawnedChildren: Array<ChildProcess & EventEmitter> = [];
+    const spawnFn = vi.fn((command: string) => {
+      if (failSecondSpawn && command.endsWith('helper2.exe')) {
+        throw new Error('Spawn failed for helper2 at /home/alice/addons/comp-2/helper2.exe');
+      }
+      const child = createFakeChildProcess(1000 + spawnedChildren.length);
+      spawnedChildren.push(child);
+      return child;
+    });
+
+    // Synchronously throwing killTreeFn causes CompanionSupervisor.stop() to reject after graceful timeout
+    const killTreeFn = vi.fn((pid: number) => {
+      throw new Error(`killTree synchronous failure for pid=${pid} in /home/alice/games`);
+    });
+
+    const logger = createSanitizedAddonLogger({ warn: warnSpy });
+    const lifecycleEngine = new AddonLifecycleEngine(memFs, {
+      logger,
+      targetPlatform: 'linux',
+    });
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 5,
+      spawnFn,
+      killTreeFn,
+      logger,
+    });
+
+    const { service, hooks } = createMemoryHarness({
+      fs: memFs,
+      logger: { warn: warnSpy },
+      lifecycleEngine,
+      companionSupervisor,
+      targetPlatform: 'linux',
+      initialGames: {
+        'game-1': {
+          folderPath: gameDir,
+          exePath: `${gameDir}/Game.x86_64`,
+          addons: [
+            { addonId: 'comp-1', enabled: true },
+            { addonId: 'comp-2', enabled: true },
+          ],
+        },
+      },
+    });
+
+    // Seed installed store with comp-1 and comp-2
+    await memFs.mkdir('/addons', { recursive: true });
+    await memFs.writeFile(
+      '/addons/installed.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        addons: [
+          {
+            id: 'comp-1',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: false,
+            autoUpdate: true,
+            installDir: '/addons/comp-1',
+            manifest: manifestCollide,
+          },
+          {
+            id: 'comp-2',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:01:00.000Z',
+            pinned: false,
+            autoUpdate: true,
+            installDir: '/addons/comp-2',
+            manifest: manifest2,
+          },
+        ],
+      })
+    );
+
+    const hook = hooks[0];
+    expect(hook).toBeDefined();
+
+    // 1. onBeforeLaunch: companion #1 spawns, companion #2 throws, companionSupervisor.stop throws synchronously via killTreeFn,
+    // yet cleanupSession STILL restores version.dll from .yumeshelf-bak and removes .yumeshelf-session.json!
+    await expect(
+      hook.onBeforeLaunch!({
+        gameKey: 'game-1',
+        exePath: `${gameDir}/Game.x86_64`,
+        launchParams: {
+          command: `${gameDir}/Game.x86_64`,
+          args: [],
+          cwd: gameDir,
+          env: {},
+          runnerMode: 'native',
+          targetPlatform: 'linux',
+        },
+      })
+    ).rejects.toThrow(/Failed to spawn companion "comp-2"/);
+
+    expect(killTreeFn).toHaveBeenCalledTimes(1);
+    expect(await memFs.readFile(`${gameDir}/version.dll`, 'utf8')).toBe('original-game-dll');
+    expect(await memFs.exists(`${gameDir}/version.dll${BACKUP_FILE_SUFFIX}`)).toBe(false);
+    expect(await memFs.exists(`${gameDir}/${SESSION_FILE_NAME}`)).toBe(false);
+
+    const rollbackWarnings = JSON.stringify(warnSpy.mock.calls);
+    expect(rollbackWarnings).toContain('[ADDONS][LAUNCH_ROLLBACK]');
+    expect(rollbackWarnings).toContain('<USER_DIR>');
+    expect(rollbackWarnings).not.toContain('alice');
+
+    // 2. Now allow both companions to spawn, then test onSessionTerminated when companionSupervisor.stop rejects
+    warnSpy.mockClear();
+    failSecondSpawn = false;
+
+    const launchRes = await hook.onBeforeLaunch!({
+      gameKey: 'game-1',
+      exePath: `${gameDir}/Game.x86_64`,
+      launchParams: {
+        command: `${gameDir}/Game.x86_64`,
+        args: [],
+        cwd: gameDir,
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'linux',
+      },
+    });
+    expect(launchRes).toEqual({ launchArgs: ['--addon-one'], launchEnv: {} });
+    expect(await memFs.readFile(`${gameDir}/version.dll`, 'utf8')).toBe('shim-version-dll');
+    expect(await memFs.exists(`${gameDir}/version.dll${BACKUP_FILE_SUFFIX}`)).toBe(true);
+    expect(await memFs.exists(`${gameDir}/${SESSION_FILE_NAME}`)).toBe(true);
+
+    await expect(hook.onSessionTerminated!({ gameKey: 'game-1' })).rejects.toThrow(
+      /killTree synchronous failure/
+    );
+
+    // Even though companionSupervisor.stop threw, cleanupSession still restored version.dll and deleted session journal!
+    expect(await memFs.readFile(`${gameDir}/version.dll`, 'utf8')).toBe('original-game-dll');
+    expect(await memFs.exists(`${gameDir}/version.dll${BACKUP_FILE_SUFFIX}`)).toBe(false);
+    expect(await memFs.exists(`${gameDir}/${SESSION_FILE_NAME}`)).toBe(false);
+
+    const termWarnings = JSON.stringify(warnSpy.mock.calls);
+    expect(termWarnings).toContain('[ADDONS][SESSION_TERMINATED]');
+    expect(termWarnings).toContain('<USER_DIR>');
+    expect(termWarnings).not.toContain('alice');
+
+    void service;
+  });
+
+  it('preserves pinned, autoUpdate, and installedAt across manual updates, autoUpdate, and importLocalArchive when nowFn advances', async () => {
+    const zipV1 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v1-bin'), method: 8 }]);
+    const zipV2 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v2-bin'), method: 8 }]);
+    const manifestV1 = makeShimManifest(zipV1, { id: 'fps-unlocker', version: '1.0.0' });
+    const manifestV2 = makeShimManifest(zipV2, { id: 'fps-unlocker', version: '2.0.0' });
+
+    const zipV3LocalManifest = parseAddonManifest({
+      ...manifestV2,
+      version: '3.0.0',
+    });
+    const zipV3Local = buildZipBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(zipV3LocalManifest)), method: 8 },
+      { name: 'shim.dll', data: Buffer.from('v3-local-bin'), method: 8 },
+    ]);
+
+    let currentCatalog = [manifestV1];
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('registry.json')) {
+        return new Response(JSON.stringify({ addons: currentCatalog }), { status: 200 });
+      }
+      if (url.includes('1.0.0')) {
+        return new Response(new Uint8Array(zipV1), {
+          status: 200,
+          headers: { 'content-length': String(zipV1.length) },
+        });
+      }
+      if (url.includes('2.0.0')) {
+        return new Response(new Uint8Array(zipV2), {
+          status: 200,
+          headers: { 'content-length': String(zipV2.length) },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { service, memFs, setNow } = createMemoryHarness({ fetchFn });
+
+    const t1 = 1_700_000_000_000;
+    setNow(t1);
+    const installedV1 = await service.install(manifestV1);
+    expect(installedV1.installedAt).toBe(new Date(t1).toISOString());
+    expect(installedV1.pinned).toBe(false);
+    expect(installedV1.autoUpdate).toBe(true);
+
+    await service.setPinned('fps-unlocker', true);
+
+    // Advance clock to t2 and trigger guarded autoUpdate via listCatalog()
+    const t2 = t1 + 60_000;
+    setNow(t2);
+    currentCatalog = [manifestV2];
+    await service.listCatalog();
+
+    const afterAutoUpdate = (await service.listInstalled()).find((a) => a.id === 'fps-unlocker')!;
+    expect(afterAutoUpdate.version).toBe('2.0.0');
+    expect(afterAutoUpdate.pinned).toBe(true);
+    expect(afterAutoUpdate.autoUpdate).toBe(true);
+    expect(afterAutoUpdate.installedAt).toBe(new Date(t1).toISOString());
+
+    // Disable autoUpdate, advance clock to t3, and import local v3 archive -> preserves pinned=true, autoUpdate=false, installedAt=t1
+    await service.setAutoUpdate('fps-unlocker', false);
+    const t3 = t2 + 60_000;
+    setNow(t3);
+    await memFs.mkdir('/tmp', { recursive: true });
+    await memFs.writeFile('/tmp/fps-v3.zip', zipV3Local);
+
+    const importedV3 = await service.importLocalArchive('/tmp/fps-v3.zip');
+    expect(importedV3.version).toBe('3.0.0');
+    expect(importedV3.pinned).toBe(true);
+    expect(importedV3.autoUpdate).toBe(false);
+    expect(importedV3.installedAt).toBe(new Date(t1).toISOString());
+
+    // Manual update via install() at t4 also preserves pinned=true, autoUpdate=false, installedAt=t1
+    const zipV4 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v4-bin') }]);
+    const manifestV4 = makeShimManifest(zipV4, {
+      id: 'fps-unlocker',
+      version: '4.0.0',
+    });
+    (fetchFn as any).mockImplementationOnce(
+      async () => new Response(new Uint8Array(zipV4), { status: 200 })
+    );
+    setNow(t3 + 60_000);
+    const manualV4 = await service.install(manifestV4);
+    expect(manualV4.version).toBe('4.0.0');
+    expect(manualV4.pinned).toBe(true);
+    expect(manualV4.autoUpdate).toBe(false);
+    expect(manualV4.installedAt).toBe(new Date(t1).toISOString());
+  });
+
+  it('serializes overlapping autoUpdate and uninstall/install per addonId and cleans up settled queue Map entries', async () => {
+    const zipV1 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v1') }]);
+    const zipV2 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v2') }]);
+    const m1 = makeShimManifest(zipV1, { id: 'serial-addon', version: '1.0.0' });
+    const m2 = makeShimManifest(zipV2, { id: 'serial-addon', version: '2.0.0' });
+
+    const downloadStarted = createDeferred<void>();
+    const releaseDownload = createDeferred<void>();
+    const events: string[] = [];
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('registry.json')) {
+        return new Response(JSON.stringify({ addons: [m2] }), { status: 200 });
+      }
+      if (url.includes('1.0.0')) {
+        return new Response(new Uint8Array(zipV1), { status: 200 });
+      }
+      if (url.includes('2.0.0')) {
+        events.push('autoUpdate:downloadStart');
+        downloadStarted.resolve();
+        await releaseDownload.promise;
+        events.push('autoUpdate:downloadResume');
+        return new Response(new Uint8Array(zipV2), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { service, games } = createMemoryHarness({
+      fetchFn,
+      initialGames: {
+        'game-a': {
+          folderPath: '/games/a',
+          addons: [{ addonId: 'serial-addon', enabled: true }],
+        },
+      },
+    });
+
+    await service.install(m1);
+
+    // Start listCatalog() which triggers autoUpdate('serial-addon' -> 2.0.0) and pauses mid-download
+    const syncPromise = service.listCatalog();
+    await downloadStarted.promise;
+
+    // Queue uninstall('serial-addon') while autoUpdate holds the per-addon lock
+    const uninstallPromise = service.uninstall('serial-addon').then(() => {
+      events.push('uninstall:done');
+    });
+
+    await Promise.resolve();
+    expect(events).toEqual(['autoUpdate:downloadStart']);
+
+    releaseDownload.resolve();
+    await Promise.all([syncPromise, uninstallPromise]);
+
+    expect(events).toEqual([
+      'autoUpdate:downloadStart',
+      'autoUpdate:downloadResume',
+      'uninstall:done',
+    ]);
+    expect(await service.listInstalled()).toEqual([]);
+    expect(games['game-a'].addons).toBeUndefined();
+    expect((service as any).addonQueues.size).toBe(0);
+  });
+
+  it('validates importLocalArchive against missing, malformed, directory, and > 1 MiB manifest.json and cleans up staging dirs', async () => {
+    const { service, memFs } = createMemoryHarness();
+    await memFs.mkdir('/archives', { recursive: true });
+    await memFs.mkdir('/addons', { recursive: true });
+
+    // 1. Missing manifest.json
+    await memFs.writeFile(
+      '/archives/missing.zip',
+      buildZipBuffer([{ name: 'readme.txt', data: Buffer.from('hello') }])
+    );
+    await expect(service.importLocalArchive('/archives/missing.zip')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // 2. Malformed JSON manifest.json
+    await memFs.writeFile(
+      '/archives/malformed.zip',
+      buildZipBuffer([{ name: 'manifest.json', data: Buffer.from('{bad json') }])
+    );
+    await expect(service.importLocalArchive('/archives/malformed.zip')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // 3. Directory manifest.json/ -> ARCHIVE_LIMIT_EXCEEDED without calling readFile on manifest.json
+    await memFs.writeFile(
+      '/archives/dir-manifest.zip',
+      buildZipBuffer([{ name: 'manifest.json/', data: Buffer.alloc(0) }])
+    );
+    const readFileSpy = vi.spyOn(memFs, 'readFile');
+    await expect(service.importLocalArchive('/archives/dir-manifest.zip')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'ARCHIVE_LIMIT_EXCEEDED'
+    );
+    expect(
+      readFileSpy.mock.calls.some(([p]) => String(p).endsWith('/manifest.json'))
+    ).toBe(false);
+    readFileSpy.mockRestore();
+
+    // 4. Oversized (> 1_048_576 bytes) manifest.json -> ARCHIVE_LIMIT_EXCEEDED without calling readFile
+    const oversizedBuf = Buffer.alloc(MAX_ADDON_DOC_BYTES + 1, 0x20);
+    await memFs.writeFile(
+      '/archives/oversized.zip',
+      buildZipBuffer([{ name: 'manifest.json', data: oversizedBuf, method: 8 }])
+    );
+    const readFileSpy2 = vi.spyOn(memFs, 'readFile');
+    await expect(service.importLocalArchive('/archives/oversized.zip')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'ARCHIVE_LIMIT_EXCEEDED'
+    );
+    expect(
+      readFileSpy2.mock.calls.some(([p]) => String(p).endsWith('/manifest.json'))
+    ).toBe(false);
+    readFileSpy2.mockRestore();
+
+    // 5. Valid archive imports cleanly
+    const validManifest = {
+      manifestVersion: 1,
+      id: 'local-tool',
+      name: 'Local Tool',
+      version: '1.2.3',
+      author: 'Tester',
+      description: 'Valid local archive',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'launch-args',
+      launchArgs: ['--test'],
+    };
+    await memFs.writeFile(
+      '/archives/valid.zip',
+      buildZipBuffer([
+        { name: 'manifest.json', data: Buffer.from(JSON.stringify(validManifest)) },
+      ])
+    );
+    const record = await service.importLocalArchive('/archives/valid.zip');
+    expect(record.id).toBe('local-tool');
+    expect(record.autoUpdate).toBe(false);
+
+    // Ensure all temporary .import_probe_* staging directories were cleaned up
+    const remainingEntries = await memFs.readdir('/addons');
+    expect(remainingEntries.some((name) => name.startsWith('.import_probe_'))).toBe(false);
+  });
+
+  it('aborts in-flight install, importLocalArchive, and getDoc when dispose() is invoked', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const zipBuf = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('bin') }]);
+    const manifest = makeShimManifest(zipBuf, {
+      id: 'abortable-addon',
+      readmeUrl: 'https://addons.example.com/README.md',
+    });
+
+    const installFetchStarted = createDeferred<void>();
+    const docStreamStarted = createDeferred<void>();
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('.zip')) {
+        installFetchStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          );
+        });
+      }
+      if (url.endsWith('README.md')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start() {
+            docStreamStarted.resolve();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { service, memFs } = createMemoryHarness({ fetchFn });
+
+    // Seed an already-installed addon without local README.md so getDoc hits remote stream
+    await memFs.mkdir('/addons/doc-addon', { recursive: true });
+    await memFs.writeFile(
+      '/addons/installed.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        addons: [
+          {
+            id: 'doc-addon',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: false,
+            autoUpdate: false,
+            installDir: '/addons/doc-addon',
+            manifest: {
+              ...manifest,
+              id: 'doc-addon',
+              readmeUrl: 'https://addons.example.com/README.md',
+            },
+          },
+        ],
+      })
+    );
+
+    const inFlightInstall = service.install(manifest);
+    const inFlightDoc = service.getDoc('doc-addon', 'readme');
+
+    await Promise.all([installFetchStarted.promise, docStreamStarted.promise]);
+    await service.dispose();
+
+    await expect(inFlightInstall).rejects.toThrow();
+    await expect(inFlightDoc).rejects.toThrow();
+    await expect(service.importLocalArchive('/archives/any.zip')).rejects.toThrow(/disposed/i);
+  });
+
+  it('coalesces concurrent listCatalog() calls across different gameKeys, resets inFlightSyncPromise on error, tracks offline fallback, and bounds autoUpdate to <= 3 concurrency with isolation', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const loggerWarnSpy = vi.fn();
+
+    // Prepare 6 installed add-ons (5 eligible for autoUpdate, 1 failing checksum, plus 1 locked by active game, 1 minAppVersion incompatible)
+    const zipsV1: Buffer[] = [];
+    const zipsV2: Buffer[] = [];
+    const v1Manifests: AddonManifest[] = [];
+    const v2Manifests: AddonManifest[] = [];
+
+    for (let i = 1; i <= 7; i++) {
+      const z1 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from(`v1-${i}`) }]);
+      const z2 = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from(`v2-${i}`) }]);
+      zipsV1.push(z1);
+      zipsV2.push(z2);
+      const id = `addon-${i}`;
+      v1Manifests.push(makeShimManifest(z1, { id, version: '1.0.0' }));
+      v2Manifests.push(
+        makeShimManifest(z2, {
+          id,
+          version: '2.0.0',
+          ...(i === 3 ? { sha256: undefined, variants: [{ id: 'default', downloadUrl: `https://addons.example.com/${id}-2.0.0.zip`, sha256: 'f'.repeat(64), shimFiles: ['shim.dll'] }] } : {}),
+          ...(i === 6 ? { minAppVersion: '99.0.0' } : {}),
+          ...(i === 1 ? { engineCompatibility: ['RPGM'] } : {}),
+          ...(i === 2 ? { engineCompatibility: ['Unity'] } : {}),
+        })
+      );
+    }
+
+    let failRegistryNetwork = true;
+    let registryFetchCalls = 0;
+    let activeZipDownloads = 0;
+    let maxConcurrentZipDownloads = 0;
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('registry.json')) {
+        registryFetchCalls++;
+        if (failRegistryNetwork) {
+          throw new Error('ECONNRESET simulated offline error');
+        }
+        await new Promise((r) => setTimeout(r, 10));
+        return new Response(JSON.stringify({ addons: v2Manifests }), { status: 200 });
+      }
+
+      const v1Match = /addon-(\d+)-1\.0\.0\.zip$/.exec(url);
+      if (v1Match) {
+        const idx = Number(v1Match[1]) - 1;
+        return new Response(new Uint8Array(zipsV1[idx]), { status: 200 });
+      }
+
+      const v2Match = /addon-(\d+)-2\.0\.0\.zip$/.exec(url);
+      if (v2Match) {
+        const idx = Number(v2Match[1]) - 1;
+        activeZipDownloads++;
+        maxConcurrentZipDownloads = Math.max(maxConcurrentZipDownloads, activeZipDownloads);
+        await new Promise((r) => setTimeout(r, 15));
+        activeZipDownloads--;
+        return new Response(new Uint8Array(zipsV2[idx]), { status: 200 });
+      }
+
+      return new Response('Not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const { service, activeGames } = createMemoryHarness({
+      fetchFn,
+      logger: { warn: loggerWarnSpy },
+      initialGames: {
+        'rpgm-game': {
+          folderPath: '/games/rpgm',
+          engine: 'RPG Maker MZ',
+        },
+        'unity-game': {
+          folderPath: '/games/unity',
+          engine: 'Unity',
+          addons: [{ addonId: 'addon-7', enabled: true }],
+        },
+      },
+    });
+
+    activeGames.add('unity-game');
+
+    // Install v1 of all 7 add-ons
+    for (const m of v1Manifests) {
+      await service.install(m);
+    }
+
+    // 1. Initial registry fetch fails with no cache -> throws AND resets inFlightSyncPromise
+    await expect(service.listCatalog()).rejects.toThrow();
+
+    // 2. Online sync: concurrent listCatalog('rpgm-game') and listCatalog('unity-game') coalesce!
+    failRegistryNetwork = false;
+    const [resRpgm, resUnity] = await Promise.all([
+      service.listCatalog('rpgm-game'),
+      service.listCatalog('unity-game'),
+    ]);
+
+    // 1 failed call + 1 coalesced online call = 2 total registry fetches
+    expect(registryFetchCalls).toBe(2);
+    expect(resRpgm.offline).toBe(false);
+    expect(resUnity.offline).toBe(false);
+    expect(resRpgm.compatibility?.['addon-1']).toBe('exact');
+    expect(resRpgm.compatibility?.['addon-2']).toBe('incompatible');
+    expect(resUnity.compatibility?.['addon-1']).toBe('incompatible');
+    expect(resUnity.compatibility?.['addon-2']).toBe('exact');
+
+    // Auto-update concurrency never exceeded 3 across the 5 eligible candidates (1, 2, 3, 4, 5)
+    expect(maxConcurrentZipDownloads).toBeLessThanOrEqual(3);
+    expect(maxConcurrentZipDownloads).toBeGreaterThanOrEqual(2);
+
+    // addon-1, 2, 4, 5 updated to 2.0.0; addon-3 failed checksum & logged console.warn without blocking 4 & 5;
+    // addon-6 skipped (minAppVersion 99.0.0); addon-7 skipped (active game)!
+    const installedAfter = new Map((await service.listInstalled()).map((r) => [r.id, r.version]));
+    expect(installedAfter.get('addon-1')).toBe('2.0.0');
+    expect(installedAfter.get('addon-2')).toBe('2.0.0');
+    expect(installedAfter.get('addon-3')).toBe('1.0.0');
+    expect(installedAfter.get('addon-4')).toBe('2.0.0');
+    expect(installedAfter.get('addon-5')).toBe('2.0.0');
+    expect(installedAfter.get('addon-6')).toBe('1.0.0');
+    expect(installedAfter.get('addon-7')).toBe('1.0.0');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warnSpy.mock.calls[0])).toContain('addon-3');
+
+    // 3. Subsequent network failure falls back to written cache with offline: true
+    failRegistryNetwork = true;
+    const offlineResult = await service.listCatalog();
+    expect(offlineResult.offline).toBe(true);
+    expect(offlineResult.addons).toHaveLength(7);
+    expect(JSON.stringify(loggerWarnSpy.mock.calls)).toContain('registry.offlineFallback');
+  });
+
+  it('locks uninstall and per-game config mutations while a game is active and prunes orphaned references on uninstall', async () => {
+    const zipBuf = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v1') }]);
+    const manifest = makeShimManifest(zipBuf, { id: 'lock-addon' });
+    const fetchFn = vi.fn(
+      async () => new Response(new Uint8Array(zipBuf), { status: 200 })
+    ) as unknown as typeof fetch;
+
+    const { service, activeGames, games, archivedGames } = createMemoryHarness({
+      fetchFn,
+      initialGames: {
+        'g-active': {
+          folderPath: '/games/active',
+          addons: [{ addonId: 'lock-addon', enabled: true }],
+        },
+      },
+      initialArchivedGames: {
+        'g-arch': {
+          folderPath: '/games/arch',
+          addons: [{ addonId: 'lock-addon', enabled: false }],
+        },
+      },
+    });
+
+    await service.install(manifest);
+    activeGames.add('g-active');
+
+    await expect(service.uninstall('lock-addon')).rejects.toThrow(/active game/i);
+    await expect(
+      service.setGameAddonConfig('g-active', { addonId: 'lock-addon', enabled: false })
+    ).rejects.toThrow(/active/i);
+    await expect(service.removeGameAddonConfig('g-active', 'lock-addon')).rejects.toThrow(
+      /active/i
+    );
+
+    // Stop active game -> config updates and uninstall pruning succeed
+    activeGames.clear();
+    const updatedConfigs = await service.setGameAddonConfig('g-active', {
+      addonId: 'lock-addon',
+      enabled: true,
+      settings: { fpsCap: 120 },
+    });
+    expect(updatedConfigs).toEqual([
+      { addonId: 'lock-addon', enabled: true, settings: { fpsCap: 120 } },
+    ]);
+
+    const afterRemove = await service.removeGameAddonConfig('g-active', 'lock-addon');
+    expect(afterRemove).toEqual([]);
+
+    // Re-add config on g-active, then uninstall -> prunes both games and archivedGames
+    await service.setGameAddonConfig('g-active', { addonId: 'lock-addon', enabled: true });
+    await service.uninstall('lock-addon');
+    expect(games['g-active'].addons).toBeUndefined();
+    expect(archivedGames['g-arch'].addons).toBeUndefined();
+  });
+
+  it('enforces local containment/size and remote SSRF/Content-Length/timeout/UTF-8 streaming bounds in getDoc()', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const memFs = new InMemoryAddonFileSystem();
+
+    await memFs.mkdir('/addons/doc-test', { recursive: true });
+    await memFs.mkdir('/outside', { recursive: true });
+    await memFs.writeFile('/outside/secret.md', 'TOP SECRET');
+
+    const baseManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'doc-test',
+      name: 'Doc Test',
+      version: '1.0.0',
+      author: 'Yume',
+      description: 'Doc test add-on',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'launch-args',
+      readmeUrl: 'https://addons.example.com/README.md',
+    });
+
+    await memFs.writeFile(
+      '/addons/installed.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        addons: [
+          {
+            id: 'doc-test',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: false,
+            autoUpdate: false,
+            installDir: '/addons/doc-test',
+            manifest: baseManifest,
+          },
+        ],
+      })
+    );
+
+    let remoteResponseFactory: () => Promise<Response> = async () =>
+      new Response('# Remote Fallback Readme', { status: 200 });
+
+    const fetchFn = vi.fn(async () => remoteResponseFactory()) as unknown as typeof fetch;
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      fetchFn,
+      docFetchTimeoutMs: 500,
+    });
+
+    // 1. Missing local README.md (ENOENT on realpath) -> falls back to remote readmeUrl; missing changelogUrl -> null
+    expect(await service.getDoc('doc-test', 'readme')).toBe('# Remote Fallback Readme');
+    expect(await service.getDoc('doc-test', 'changelog')).toBeNull();
+
+    // 1b. ENOENT on stat(candidateReal) (TOCTOU vanish after realpath) -> also falls back to remote readmeUrl
+    await memFs.writeFile('/addons/doc-test/README.md', 'transient');
+    const origStat = memFs.stat.bind(memFs);
+    const statSpy = vi.spyOn(memFs, 'stat').mockImplementationOnce(async (p: string) => {
+      if (p.endsWith('README.md')) {
+        const err = new Error('ENOENT: vanished') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return origStat(p);
+    });
+    expect(await service.getDoc('doc-test', 'readme')).toBe('# Remote Fallback Readme');
+    statSpy.mockRestore();
+    await memFs.unlink('/addons/doc-test/README.md');
+
+    // 2. Exact 1_048_576-byte local README.md succeeds; 1_048_577-byte local README.md rejects with ARCHIVE_LIMIT_EXCEEDED without readFile
+    const exact1MiB = 'A'.repeat(MAX_ADDON_DOC_BYTES);
+    await memFs.writeFile('/addons/doc-test/README.md', exact1MiB);
+    expect((await service.getDoc('doc-test', 'readme'))?.length).toBe(MAX_ADDON_DOC_BYTES);
+
+    await memFs.writeFile('/addons/doc-test/README.md', 'B'.repeat(MAX_ADDON_DOC_BYTES + 1));
+    const readSpyOversize = vi.spyOn(memFs, 'readFile');
+    await expect(service.getDoc('doc-test', 'readme')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'ARCHIVE_LIMIT_EXCEEDED'
+    );
+    expect(
+      readSpyOversize.mock.calls.some(([p]) => String(p).endsWith('README.md'))
+    ).toBe(false);
+    readSpyOversize.mockRestore();
+    await memFs.unlink('/addons/doc-test/README.md');
+
+    // 3. Symlinked README.md -> throws PATH_CONTAINMENT_VIOLATION without calling readFile
+    memFs.addSymlink('/addons/doc-test/README.md', '/outside/secret.md');
+    const readSpySymlink = vi.spyOn(memFs, 'readFile');
+    await expect(service.getDoc('doc-test', 'readme')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    expect(
+      readSpySymlink.mock.calls.some(([p]) => String(p).endsWith('secret.md'))
+    ).toBe(false);
+    readSpySymlink.mockRestore();
+    await memFs.unlink('/addons/doc-test/README.md');
+
+    // 4. Directory README.md/ -> throws without calling readFile
+    await memFs.mkdir('/addons/doc-test/README.md', { recursive: true });
+    const readSpyDir = vi.spyOn(memFs, 'readFile');
+    await expect(service.getDoc('doc-test', 'readme')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    expect(
+      readSpyDir.mock.calls.some(([p]) => String(p).endsWith('README.md'))
+    ).toBe(false);
+    readSpyDir.mockRestore();
+    await memFs.rmdir('/addons/doc-test/README.md');
+
+    // 5. Remote Content-Length > 1_048_576 short-circuits without reading chunks
+    const getReaderSpy = vi.fn();
+    const cancelBodySpy = vi.fn(async () => undefined);
+    remoteResponseFactory = async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(MAX_ADDON_DOC_BYTES + 100) }),
+        body: {
+          getReader: getReaderSpy,
+          cancel: cancelBodySpy,
+        },
+      }) as unknown as Response;
+
+    await expect(service.getDoc('doc-test', 'readme')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'ARCHIVE_LIMIT_EXCEEDED'
+    );
+    expect(getReaderSpy).not.toHaveBeenCalled();
+    expect(cancelBodySpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
+
+    // 6. Remote response.body === null returns ''
+    remoteResponseFactory = async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: null,
+      }) as unknown as Response;
+    expect(await service.getDoc('doc-test', 'readme')).toBe('');
+
+    // 7. Split multi-byte UTF-8 chunks decode cleanly
+    const fullUtf8 = Buffer.from('日本語のドキュメント 🚀 テスト完了', 'utf8');
+    const split1 = fullUtf8.subarray(0, 4); // Splits inside second 3-byte Japanese character!
+    const split2 = fullUtf8.subarray(4, 29); // Splits inside 4-byte rocket emoji!
+    const split3 = fullUtf8.subarray(29);
+    remoteResponseFactory = async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(new Uint8Array(split1));
+          ctrl.enqueue(new Uint8Array(split2));
+          ctrl.enqueue(new Uint8Array(split3));
+          ctrl.close();
+        },
+      });
+      return new Response(stream, { status: 200 });
+    };
+    expect(await service.getDoc('doc-test', 'readme')).toBe(
+      '日本語のドキュメント 🚀 テスト完了'
+    );
+
+    // 8. Stalled stream under vi.useFakeTimers() times out, cancels reader, and releases lock
+    vi.useFakeTimers();
+    const readerCancel = vi.fn(async () => undefined);
+    const readerReleaseLock = vi.fn();
+    remoteResponseFactory = async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: {
+          getReader: () => ({
+            read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(() => {}),
+            cancel: readerCancel,
+            releaseLock: readerReleaseLock,
+          }),
+          cancel: vi.fn(async () => undefined),
+        },
+      }) as unknown as Response;
+
+    const stalledPromise = service.getDoc('doc-test', 'readme');
+    const stalledAssertion = expect(stalledPromise).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(600);
+    await stalledAssertion;
+    expect(readerCancel).toHaveBeenCalled();
+    expect(readerReleaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('evaluates engine compatibility accurately across RPG Maker MZ, Adobe Flash, HTML / WebGL, and KiriKiri', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/addons', { recursive: true });
+
+    const ruleSets: Array<{ id: string; rules: AddonManifest['engineCompatibility'] }> = [
+      { id: 'rule-rpgm-any', rules: ['RPGM'] },
+      { id: 'rule-rpgm-mz', rules: [{ tag: 'RPGM', variants: ['mz'] }] },
+      { id: 'rule-rpgm-mv', rules: [{ tag: 'RPGM', variants: ['mv'] }] },
+      { id: 'rule-flash', rules: ['Flash'] },
+      { id: 'rule-html', rules: ['HTML'] },
+      { id: 'rule-others', rules: ['Others'] },
+    ];
+
+    await memFs.writeFile(
+      '/addons/installed.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        addons: ruleSets.map((item, index) => ({
+          id: item.id,
+          version: '1.0.0',
+          installedAt: `2026-01-01T00:0${index}:00.000Z`,
+          pinned: false,
+          autoUpdate: false,
+          manifest: parseAddonManifest({
+            manifestVersion: 1,
+            id: item.id,
+            name: item.id,
+            version: '1.0.0',
+            author: 'Yume',
+            description: item.id,
+            engineCompatibility: item.rules,
+            category: 'utility',
+            strategy: 'launch-args',
+          }),
+        })),
+      })
+    );
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      initialGames: {
+        'g-mz': { folderPath: '/g/mz', engine: 'RPG Maker MZ' },
+        'g-flash': { folderPath: '/g/flash', engine: 'Adobe Flash' },
+        'g-html': { folderPath: '/g/html', engine: 'HTML / WebGL' },
+        'g-kirikiri': { folderPath: '/g/kk', engine: 'KiriKiri' },
+      },
+    });
+
+    const mapResults = async (gameKey: string) => {
+      const list = await service.listForGame(gameKey);
+      return Object.fromEntries(list.map((entry) => [entry.record.id, entry.compatibility]));
+    };
+
+    expect(await mapResults('g-mz')).toEqual({
+      'rule-rpgm-any': 'exact',
+      'rule-rpgm-mz': 'exact',
+      'rule-rpgm-mv': 'incompatible',
+      'rule-flash': 'incompatible',
+      'rule-html': 'incompatible',
+      'rule-others': 'incompatible',
+    });
+
+    expect(await mapResults('g-flash')).toEqual({
+      'rule-rpgm-any': 'incompatible',
+      'rule-rpgm-mz': 'incompatible',
+      'rule-rpgm-mv': 'incompatible',
+      'rule-flash': 'exact',
+      'rule-html': 'incompatible',
+      'rule-others': 'incompatible',
+    });
+
+    expect(await mapResults('g-html')).toEqual({
+      'rule-rpgm-any': 'incompatible',
+      'rule-rpgm-mz': 'incompatible',
+      'rule-rpgm-mv': 'incompatible',
+      'rule-flash': 'incompatible',
+      'rule-html': 'exact',
+      'rule-others': 'incompatible',
+    });
+
+    expect(await mapResults('g-kirikiri')).toEqual({
+      'rule-rpgm-any': 'incompatible',
+      'rule-rpgm-mz': 'incompatible',
+      'rule-rpgm-mv': 'incompatible',
+      'rule-flash': 'incompatible',
+      'rule-html': 'incompatible',
+      'rule-others': 'exact',
+    });
+  });
+
+  it('persists SentRequestsStore atomically in unmocked os.tmpdir(), quarantines corrupt/polluted payloads, rejects schemaVersion: 2, and encodes URLSearchParams GitHub URLs', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const tmpRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'yume-sent-requests-'));
+    tempDirs.push(tmpRoot);
+    const filePath = path.join(tmpRoot, 'sent-requests.json');
+
+    let seq = 0;
+    const store = new SentRequestsStore({
+      filePath,
+      nowFn: () => 1_710_000_000_000 + seq * 1000,
+      idGenerator: () => `req-${++seq}`,
+    });
+
+    // 1. Cold start ENOENT returns empty envelope without creating file on disk
+    expect(await store.list()).toEqual([]);
+    await expect(fsPromises.access(filePath)).rejects.toThrow();
+
+    // 2. Concurrent creates serialize without lost writes and encode special chars via URLSearchParams
+    const results = await Promise.all([
+      store.create({
+        toolName: 'RPGM Tool & Patcher #1?',
+        toolUrl: 'https://example.com/tool?ref=1#top',
+        targetEngines: 'RPG Maker MZ / MV',
+        description: 'Supports UTF-8 日本語 & fast patching',
+        questions: { isOpenSource: 'yes', modifiesGameFiles: false },
+      }),
+      store.create({
+        toolName: 'Second Tool',
+        toolUrl: 'http://example.org/second',
+      }),
+      store.create({
+        toolName: 'Third Tool',
+        toolUrl: 'https://example.net/third',
+      }),
+    ]);
+
+    expect(results).toHaveLength(3);
+    const draftParsed = new URL(results[0].draftIssueUrl);
+    expect(draftParsed.origin + draftParsed.pathname).toBe(
+      'https://github.com/yumeshelf/addon-registry/issues/new'
+    );
+    expect(draftParsed.searchParams.get('title')).toBe(
+      '[Add-on Request] RPGM Tool & Patcher #1?'
+    );
+    expect(draftParsed.searchParams.get('body')).toContain('RPG Maker MZ / MV');
+
+    const searchParsed = new URL(results[0].record.searchIssueUrl);
+    expect(searchParsed.origin + searchParsed.pathname).toBe(
+      'https://github.com/yumeshelf/addon-registry/issues'
+    );
+    expect(searchParsed.searchParams.get('q')).toBe(
+      'is:issue in:title RPGM Tool & Patcher #1?'
+    );
+
+    // Update issueUrl and delete one entry
+    const updated = await store.updateIssueUrl(
+      results[0].record.id,
+      'https://github.com/yumeshelf/addon-registry/issues/42'
+    );
+    expect(updated.issueUrl).toBe('https://github.com/yumeshelf/addon-registry/issues/42');
+    expect(await store.delete(results[1].record.id)).toBe(true);
+    expect(await store.delete('non-existent')).toBe(false);
+
+    const persistedRaw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+    expect(persistedRaw.schemaVersion).toBe(SENT_REQUESTS_SCHEMA_VERSION);
+    expect(persistedRaw.requests).toHaveLength(2);
+
+    // 3. Validation guards: description > 1500 chars and non-http(s) URLs rejected
+    await expect(
+      store.create({
+        toolName: 'Bad Desc',
+        toolUrl: 'https://example.com',
+        description: 'x'.repeat(1501),
+      })
+    ).rejects.toThrow(/1500/);
+    await expect(
+      store.create({
+        toolName: 'Bad Url',
+        toolUrl: 'javascript:alert(1)',
+      })
+    ).rejects.toThrow(/https:|http:/);
+    await expect(store.updateIssueUrl(results[0].record.id, 'file:///etc/passwd')).rejects.toThrow(
+      /https:|http:/
+    );
+
+    // 4. Unsupported future schemaVersion: 2 throws without quarantining or modifying disk
+    const futurePayload = JSON.stringify({ schemaVersion: 2, requests: [] }, null, 2);
+    await fsPromises.writeFile(filePath, futurePayload, 'utf8');
+    await expect(store.list()).rejects.toThrow(/schemaVersion/i);
+    expect(await fsPromises.readFile(filePath, 'utf8')).toBe(futurePayload);
+    expect(
+      (await fsPromises.readdir(tmpRoot)).filter((name) => name.includes('.corrupt.'))
+    ).toHaveLength(0);
+
+    // 5. Prototype-polluted or invalid-URL disk payload quarantines to .corrupt.* and logs sanitized console.warn
+    await fsPromises.writeFile(
+      filePath,
+      '{"schemaVersion":1,"__proto__":{"polluted":true},"requests":[]}',
+      'utf8'
+    );
+    expect(await store.list()).toEqual([]);
+    const afterPollutedFiles = await fsPromises.readdir(tmpRoot);
+    expect(afterPollutedFiles.filter((name) => name.includes('.corrupt.'))).toHaveLength(1);
+    expect(warnSpy).toHaveBeenCalled();
+
+    // Invalid URL in stored element also quarantines
+    await fsPromises.writeFile(
+      filePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        requests: [
+          {
+            id: 'r1',
+            toolName: 'Evil',
+            toolUrl: 'javascript:evil()',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            searchIssueUrl: 'https://github.com/yumeshelf/addon-registry/issues?q=Evil',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    expect(await store.list()).toEqual([]);
+    const afterBadUrlFiles = await fsPromises.readdir(tmpRoot);
+    expect(afterBadUrlFiles.filter((name) => name.includes('.corrupt.'))).toHaveLength(2);
+  });
+});

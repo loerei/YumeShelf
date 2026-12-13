@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 import type { ElectronAPI } from '../../shared/types/ipc';
 import type { OverlayContextValue } from '../providers/OverlayProvider';
 import { createUiRuntimeState, type UiStorageAdapter } from '../state/ui-runtime-state';
@@ -144,6 +145,10 @@ describe('recalculateAfterGameDeletion', () => {
 
 describe('useLibraryActions', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
     vi.restoreAllMocks();
   });
 
@@ -347,5 +352,80 @@ describe('useLibraryActions', () => {
     expect(Object.is(refA.handleFavoriteError, refB.handleFavoriteError)).toBe(true);
     expect(Object.is(refA.handleLaunch, refB.handleLaunch)).toBe(true);
     expect(Object.is(refA.handleOpenSaveEditor, refB.handleOpenSaveEditor)).toBe(true);
+  });
+
+  it('handles manage-addons by opening addons-manager on game tab, and toggle-addon preserving settings or logging sanitized error without mutating store on rejection', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const store = createUiRuntimeState();
+    const initialAddons: GameAddonConfig[] = [
+      { addonId: 'xunity', enabled: false, settings: { lang: 'ja', retries: 3 } },
+    ];
+    const game = makeGame({
+      gameKey: 'C:\\Users\\alice\\Games\\unity-1',
+      addons: initialAddons,
+    });
+    store.setAllGames([game]);
+
+    const updatedFixture: GameAddonConfig[] = [
+      { addonId: 'xunity', enabled: true, settings: { lang: 'ja', retries: 3 } },
+    ];
+    const addonsApiMock = {
+      setGameAddonConfig: vi.fn(async (): Promise<GameAddonConfig[]> => updatedFixture),
+    } satisfies Pick<ElectronAPI, 'setGameAddonConfig'>;
+
+    const electronAPI = createMockElectronAPI(addonsApiMock);
+    const openModal = vi.fn() as OverlayContextValue['openModal'];
+    const showToast = vi.fn();
+
+    const { result } = setupHook({ store, electronAPI, openModal, showToast });
+
+    // manage-addons opens addons-manager on game tab
+    await act(async () => {
+      await result.current.handleMenuAction('manage-addons', game);
+    });
+    expect(openModal).toHaveBeenCalledWith('addons-manager', {
+      gameKey: 'C:\\Users\\alice\\Games\\unity-1',
+      initialTab: 'game',
+    });
+
+    // toggle-addon preserves existing settings and updates store on success
+    await act(async () => {
+      await result.current.handleMenuAction('toggle-addon', game, {
+        addonId: 'xunity',
+        enabled: true,
+      });
+    });
+    expect(addonsApiMock.setGameAddonConfig).toHaveBeenCalledWith(
+      'C:\\Users\\alice\\Games\\unity-1',
+      {
+        addonId: 'xunity',
+        enabled: true,
+        settings: { lang: 'ja', retries: 3 },
+      }
+    );
+    expect(store.getSnapshot().allGames[0].addons).toEqual(updatedFixture);
+
+    // IPC rejection logs sanitized console.error, calls showToast, and does not mutate store
+    addonsApiMock.setGameAddonConfig.mockRejectedValueOnce(
+      new Error('EPERM writing C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\db.json')
+    );
+    await act(async () => {
+      await result.current.handleMenuAction('toggle-addon', game, {
+        addonId: 'xunity',
+        enabled: false,
+      });
+    });
+    expect(store.getSnapshot().allGames[0].addons).toEqual(updatedFixture);
+    expect(showToast).toHaveBeenCalledWith('Failed to update add-on state');
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('<USER_DIR>'),
+      expect.objectContaining({
+        error: expect.stringContaining('<USER_DIR>'),
+      })
+    );
+    const loggedMessage = String(errorSpy.mock.calls[0]?.[0] ?? '');
+    const loggedMeta = errorSpy.mock.calls[0]?.[1] as { error?: string };
+    expect(loggedMessage).not.toContain('alice');
+    expect(loggedMeta.error).not.toContain('alice');
   });
 });

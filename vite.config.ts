@@ -26,11 +26,12 @@ export default defineConfig({
                                 m.includes('__vite-browser-external') ||
                                 m.includes('browser-external') ||
                                 m.replace(/\\/g, '/').includes('packages/yume-engine/src/') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-translator/src/')
+                                m.replace(/\\/g, '/').includes('packages/yume-translator/src/') ||
+                                m.replace(/\\/g, '/').includes('packages/yume-addons/src/')
                         );
                         if (offendingModules.length > 0) {
                             throw new Error(
-                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
+                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
                             );
                         }
                     }
@@ -44,7 +45,8 @@ export default defineConfig({
             '@yumeshelf/engine': resolve(__dirname, 'packages/yume-engine/src/index.ts'),
             '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
             '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
-            '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts')
+            '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts'),
+            '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts')
         }
     },
     build: {

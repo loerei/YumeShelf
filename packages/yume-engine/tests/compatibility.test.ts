@@ -2,7 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateEngineCompatibility,
+  mapStoredEngineToCompatibilityInput,
   matchesEngineCompatibility,
+  type EngineCompatibilityProfile,
   type EngineCompatibilityRule,
   type GameEngineProfile,
 } from '../dist/index.js';
@@ -134,5 +136,121 @@ describe('evaluateEngineCompatibility', () => {
       arch: ['unknown'],
     };
     assert.equal(invalidRule.tag, 'Unity');
+  });
+});
+
+describe('EngineCompatibilityProfile & mapStoredEngineToCompatibilityInput', () => {
+  it('enforces EngineCompatibilityProfile compile-time contract (requires tag, optional family/variant/arch)', () => {
+    const partialProfile: EngineCompatibilityProfile = { tag: 'RPGM', variant: 'mz' };
+    assert.equal(evaluateEngineCompatibility(partialProfile, [{ tag: 'RPGM', variants: ['mz'] }]), 'exact');
+
+    // @ts-expect-error EngineCompatibilityProfile requires tag
+    const missingTag: EngineCompatibilityProfile = { family: 'rpg-maker' };
+    assert.equal(Boolean(missingTag), true);
+  });
+
+  it('maps stored RPG Maker engine labels with whitespace normalization', () => {
+    const mzRules: readonly EngineCompatibilityRule[] = [{ tag: 'RPGM', variants: ['mz'] }];
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker MZ'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'mz',
+      arch: 'unknown',
+    });
+    assert.equal(
+      evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput('RPG Maker MZ'), mzRules),
+      'exact'
+    );
+    assert.equal(
+      evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput('  RPG Maker MZ  '), mzRules),
+      'exact'
+    );
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker MV'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'mv',
+      arch: 'unknown',
+    });
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker VX Ace'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'vx-ace',
+      arch: 'unknown',
+    });
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker VX'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'vx',
+      arch: 'unknown',
+    });
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker XP'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: 'xp',
+      arch: 'unknown',
+    });
+    assert.deepEqual(mapStoredEngineToCompatibilityInput('RPG Maker 2000/2003'), {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      variant: '2000-2003',
+      arch: 'unknown',
+    });
+
+    const genericRpgm = mapStoredEngineToCompatibilityInput('RPG Maker');
+    assert.deepEqual(genericRpgm, {
+      tag: 'RPGM',
+      family: 'rpg-maker',
+      arch: 'unknown',
+    });
+    assert.equal(evaluateEngineCompatibility(genericRpgm, mzRules), 'partial-unverified');
+  });
+
+  it('maps display aliases, F95EngineTag strings, classified Others labels, and empty/Unknown boundaries', () => {
+    assert.equal(mapStoredEngineToCompatibilityInput('Adobe Flash'), 'Flash');
+    assert.equal(
+      evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput('Adobe Flash'), ['Flash']),
+      'exact'
+    );
+
+    assert.equal(mapStoredEngineToCompatibilityInput('HTML / WebGL'), 'HTML');
+    assert.equal(
+      evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput('HTML / WebGL'), ['HTML']),
+      'exact'
+    );
+
+    for (const tag of [
+      'Unity',
+      'RPGM',
+      "Ren'Py",
+      'Wolf RPG',
+      'Unreal Engine',
+      'Godot',
+      'Flash',
+      'HTML',
+      'Java',
+      'QSP',
+      'RAGS',
+      'ADRIFT',
+      'Tads',
+      'Others',
+    ] as const) {
+      assert.equal(mapStoredEngineToCompatibilityInput(`  ${tag}  `), tag);
+    }
+
+    for (const label of ['KiriKiri', 'GameMaker', 'TyranoBuilder', 'Artemis', 'BGI / Ethornell', 'E-mote']) {
+      assert.equal(mapStoredEngineToCompatibilityInput(label), 'Others');
+      assert.equal(
+        evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput(label), ['Others']),
+        'exact'
+      );
+    }
+
+    for (const blankOrUnknown of [null, undefined, '', '   ', 'Unknown', '  Unknown  ']) {
+      assert.equal(mapStoredEngineToCompatibilityInput(blankOrUnknown), null);
+      assert.equal(
+        evaluateEngineCompatibility(mapStoredEngineToCompatibilityInput(blankOrUnknown), ['Unity', 'Others']),
+        'incompatible'
+      );
+    }
   });
 });

@@ -219,4 +219,30 @@ describe('OverlayProvider', () => {
     expect(getOverlay().modalStack.length).toBe(1);
     expect(imeKeyCodeEvent.defaultPrevented).toBe(false);
   });
+
+  it('supports addons-manager modal with optional payload and in-place payload updates', () => {
+    const { getOverlay } = createHarness();
+
+    act(() => {
+      getOverlay().openModal('addons-manager');
+    });
+    expect(getOverlay().isModalOpen('addons-manager')).toBe(true);
+    expect(getOverlay().activeModal).toBe('addons-manager');
+    expect(getOverlay().getModalPayload('addons-manager')).toBeUndefined();
+
+    act(() => {
+      getOverlay().openModal('addons-manager', { gameKey: 'game-1', initialTab: 'game' });
+    });
+    expect(getOverlay().modalStack.length).toBe(1);
+    expect(getOverlay().getModalPayload('addons-manager')).toEqual({
+      gameKey: 'game-1',
+      initialTab: 'game',
+    });
+
+    act(() => {
+      getOverlay().closeModal('addons-manager');
+    });
+    expect(getOverlay().isModalOpen('addons-manager')).toBe(false);
+    expect(getOverlay().activeModal).toBeNull();
+  });
 });

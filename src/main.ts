@@ -19,7 +19,8 @@ import { createLibraryState } from './main/library-state';
 import { createPlaytimeSessionManager } from './main/playtime-session-manager';
 import * as saveFolderResolver from './main/save-folder-resolver/index';
 import { createStartupServices } from './main/startup';
-import { startMainRuntime, attachProcessDiagnostics } from './main/window/app-lifecycle';
+import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandler } from './main/window/app-lifecycle';
+import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
 import { createSaveEditorService } from './main/save-editor';
@@ -207,6 +208,14 @@ const iconPipeline = createIconPipeline({
     sourceRootDir: __dirname
 });
 
+const addonsDir = path.join(app.getPath('userData'), 'addons');
+const addonHostService = new AddonHostService({
+    addonsDir,
+    appVersion: app.getVersion(),
+    libraryState,
+    playtimeSessionManager
+});
+
 logBootDiagnostics(app);
 attachProcessDiagnostics(app);
 
@@ -216,6 +225,7 @@ app.whenReady().then(async () => {
         await fs.mkdir(paths.userLocalesDir, { recursive: true });
         await fs.mkdir(paths.translatorsDir, { recursive: true });
         await fs.mkdir(paths.languagePackCacheDir, { recursive: true });
+        await fs.mkdir(addonsDir, { recursive: true });
     } catch {}
     await bergamotModelManager.sweepStaleTempFiles().catch((err) => {
         console.warn(
@@ -240,6 +250,7 @@ app.whenReady().then(async () => {
         saveEditorTranslationOrchestrator,
         bergamotModelManager,
         bergamotWorkerHost,
+        addonHostService,
         translationService,
         logStartupDiagnostics,
         paths,
@@ -257,37 +268,12 @@ app.on('window-all-closed', async () => {
     }
 });
 
-let quitFlushState: 'idle' | 'flushing' | 'done' = 'idle';
-
-app.on('before-quit', async (event) => {
-    if (quitFlushState === 'done') {
-        return;
-    }
-    if (quitFlushState === 'flushing') {
-        event.preventDefault();
-        return;
-    }
-
-    quitFlushState = 'flushing';
-    event.preventDefault();
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            Promise.allSettled([
-                iconPipeline.flushCache(),
-                saveEditorTranslationOrchestrator.flushCache(),
-                bergamotWorkerHost.dispose()
-            ]),
-            new Promise<void>((resolve) => {
-                timeoutHandle = setTimeout(resolve, 3000);
-                timeoutHandle.unref();
-            })
-        ]);
-    } finally {
-        if (timeoutHandle !== undefined) {
-            clearTimeout(timeoutHandle);
-        }
-        quitFlushState = 'done';
-        app.quit();
-    }
+const beforeQuitFlush = createBeforeQuitFlushHandler({
+    app,
+    iconPipeline,
+    saveEditorTranslationOrchestrator,
+    bergamotWorkerHost,
+    addonHostService
 });
+
+app.on('before-quit', beforeQuitFlush.handler);

@@ -81,6 +81,12 @@ function createHarness(overrides: {
       ...(issueUrl ? { issueUrl } : {}),
     })),
     deleteSentRequest: vi.fn(async () => true),
+    getAddonCredentialsStatus: vi.fn(async () => ({
+      persistenceMode: 'os-keychain' as const,
+      configured: { api_key: true },
+    })),
+    setAddonCredential: vi.fn(async () => undefined),
+    deleteAddonCredential: vi.fn(async () => undefined),
   };
 
   const addonHostService = {
@@ -573,5 +579,67 @@ describe('AddonsIpcController', () => {
     });
     expect(updated.issueUrl).toBe('https://github.com/yumeshelf/addon-registry/issues/99');
     expect(await handlers.get('sent-requests:delete')!(event, 'req-1')).toEqual({ deleted: true });
+  });
+
+  it('validates addons:credentials-* IPC handlers, rejects > 8192 chars and NUL bytes, and never logs secret values', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness();
+    const { event } = createMockEvent();
+
+    // Valid status, set, delete
+    const status = await handlers.get('addons:credentials-status')!(event, 'sample-addon');
+    expect(status).toEqual({ persistenceMode: 'os-keychain', configured: { api_key: true } });
+
+    await handlers.get('addons:credentials-set')!(event, {
+      addonId: 'sample-addon',
+      key: 'api_key',
+      value: 'sk-valid-secret',
+    });
+    expect(addonHostService.setAddonCredential).toHaveBeenCalledWith(
+      'sample-addon',
+      'api_key',
+      'sk-valid-secret'
+    );
+
+    await handlers.get('addons:credentials-delete')!(event, {
+      addonId: 'sample-addon',
+      key: 'api_key',
+    });
+    expect(addonHostService.deleteAddonCredential).toHaveBeenCalledWith('sample-addon', 'api_key');
+
+    // Reject oversized value (> 8192 chars)
+    const oversizedSecret = 'S'.repeat(8193);
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: 'api_key',
+        value: oversizedSecret,
+      })
+    ).rejects.toThrow('invalid-credential-value');
+
+    // Reject NUL byte in value
+    const nulSecret = 'sk-secret-with-\0-nul';
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: 'api_key',
+        value: nulSecret,
+      })
+    ).rejects.toThrow('invalid-credential-value');
+
+    // Reject prototype pollution key
+    await expect(
+      handlers.get('addons:credentials-set')!(event, {
+        addonId: 'sample-addon',
+        key: '__proto__',
+        value: 'sk-proto-secret',
+      })
+    ).rejects.toThrow('invalid-credential-key');
+
+    // Ensure no secret value ever appeared in console.error logs
+    const errorLogText = JSON.stringify(errSpy.mock.calls);
+    expect(errorLogText).not.toContain(oversizedSecret);
+    expect(errorLogText).not.toContain('sk-secret-with-');
+    expect(errorLogText).not.toContain('sk-proto-secret');
   });
 });

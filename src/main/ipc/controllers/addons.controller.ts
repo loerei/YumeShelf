@@ -8,11 +8,13 @@ import type { GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type {
   AddonCatalogIpcResult,
+  AddonCredentialsStatusIpcResult,
   AddonDocType,
   AddonImportArchiveIpcResult,
   CreateSentRequestIpcResult,
   GameAddonCompatibilityIpcEntry,
 } from '../../../shared/types/ipc';
+import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import {
   validateHttpOrHttpsUrl,
   type CreateSentRequestInput,
@@ -437,6 +439,87 @@ export class AddonsIpcController {
           return { deleted };
         } catch (err: unknown) {
           this.logAndRethrow(channel, undefined, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:credentials-status',
+      async (event, rawArg: unknown): Promise<AddonCredentialsStatusIpcResult> => {
+        const channel = 'addons:credentials-status';
+        this.assertAllowedSenderFrame(event, channel);
+        const rawAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          const service = this.requireAddonHostService();
+          return await service.getAddonCredentialsStatus(validAddonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:credentials-set',
+      async (event, arg1: unknown, arg2?: unknown, arg3?: unknown): Promise<void> => {
+        const channel = 'addons:credentials-set';
+        this.assertAllowedSenderFrame(event, channel);
+        let rawAddonId: unknown;
+        let rawKey: unknown;
+        let rawValue: unknown;
+        if (arg2 !== undefined || arg3 !== undefined) {
+          rawAddonId = arg1;
+          rawKey = arg2;
+          rawValue = arg3;
+        } else if (isStrictPlainObject(arg1)) {
+          rawAddonId = arg1.addonId;
+          rawKey = arg1.key;
+          rawValue = arg1.value;
+        }
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          if (!isValidSafeNonEmptyKey(rawKey)) {
+            throw new Error('invalid-credential-key');
+          }
+          if (
+            typeof rawValue !== 'string' ||
+            rawValue.length > MAX_CREDENTIAL_VALUE_CHARS ||
+            rawValue.includes('\0')
+          ) {
+            throw new Error('invalid-credential-value');
+          }
+          const service = this.requireAddonHostService();
+          await service.setAddonCredential(validAddonId, rawKey, rawValue);
+        } catch (err: unknown) {
+          // Never log rawValue in error metadata
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:credentials-delete',
+      async (event, arg1: unknown, arg2?: unknown): Promise<void> => {
+        const channel = 'addons:credentials-delete';
+        this.assertAllowedSenderFrame(event, channel);
+        let rawAddonId: unknown;
+        let rawKey: unknown;
+        if (arg2 !== undefined) {
+          rawAddonId = arg1;
+          rawKey = arg2;
+        } else if (isStrictPlainObject(arg1)) {
+          rawAddonId = arg1.addonId;
+          rawKey = arg1.key;
+        }
+        try {
+          const validAddonId = this.assertValidAddonId(rawAddonId);
+          if (!isValidSafeNonEmptyKey(rawKey)) {
+            throw new Error('invalid-credential-key');
+          }
+          const service = this.requireAddonHostService();
+          await service.deleteAddonCredential(validAddonId, rawKey);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: rawAddonId }, err);
         }
       }
     );

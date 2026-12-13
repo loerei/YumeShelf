@@ -22,6 +22,7 @@ import {
   resolveRegistryUrlFromEnv,
   safeFetch,
   validateTaskActionInputs,
+  type AddonCredentialField,
   type AddonLogger,
   type AddonManifest,
   type AddonTaskEvent,
@@ -47,6 +48,10 @@ import type {
   SessionLaunchHookContext,
 } from '../playtime-session-manager';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+import {
+  AddonCredentialVault,
+  type AddonCredentialStatus,
+} from './addon-credential-vault';
 import {
   SentRequestsStore,
   type CreateSentRequestInput,
@@ -137,6 +142,7 @@ export interface AddonHostServiceOptions {
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
   readonly taskRunner?: TaskRunnerService;
+  readonly credentialVault?: AddonCredentialVault;
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
@@ -288,6 +294,7 @@ export class AddonHostService {
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly companionSupervisor: CompanionSupervisor;
   private readonly taskRunner: TaskRunnerService;
+  private readonly credentialVault: AddonCredentialVault;
 
   private readonly addonQueues = new Map<string, Promise<unknown>>();
   private readonly activeSessionGameDirs = new Map<string, string>();
@@ -386,6 +393,23 @@ export class AddonHostService {
         targetPlatform: this.targetPlatform,
         nowFn: this.nowFn,
         logger: this.logger,
+        redactOutput: (line) => sanitizeUserPaths(line),
+      });
+
+    this.credentialVault =
+      options.credentialVault ??
+      new AddonCredentialVault({
+        safeStorage: {
+          isEncryptionAvailable: () => false,
+          encryptString: () => {
+            throw new Error('SafeStorage encryption is unavailable');
+          },
+          decryptString: () => {
+            throw new Error('SafeStorage decryption is unavailable');
+          },
+        },
+        credentialsFilePath: `${normAddonsDir}/credentials.enc`,
+        nowProvider: this.nowFn,
       });
 
     if (typeof this.playtimeSessionManager.registerSessionLifecycleHook === 'function') {
@@ -580,13 +604,33 @@ export class AddonHostService {
         prepared = true;
 
         for (const comp of plan.companions) {
+          const compRecord = installedById.get(comp.addonId);
+          const compCredSchema = compRecord?.manifest?.credentialsSchema;
+          let companionCredEnv: Record<string, string> = {};
+          if (compCredSchema && compCredSchema.length > 0) {
+            const resolved = await this.credentialVault.resolveEnvForAddon(
+              comp.addonId,
+              compCredSchema
+            );
+            if (resolved.missingRequired.length > 0) {
+              this.logger.warn(
+                '[ADDONS][COMPANION] Launching companion with missing required credentials',
+                {
+                  addonId: sanitizeUserPaths(comp.addonId),
+                  missingKeys: resolved.missingRequired,
+                }
+              );
+            }
+            companionCredEnv = resolved.env;
+          }
+
           await this.companionSupervisor.launch(context.gameKey, {
             addonId: comp.addonId,
             addonDir: comp.addonDir,
             entryPoint: comp.entryPoint,
             args: comp.args,
             cwd: comp.addonDir,
-            env: { ...context.launchParams.env, ...plan.launchEnv },
+            env: { ...context.launchParams.env, ...plan.launchEnv, ...companionCredEnv },
           });
         }
 
@@ -1020,8 +1064,20 @@ export class AddonHostService {
           `Cannot uninstall add-on "${addonId}" while an active game session is using it`
         );
       }
+      await this.taskRunner.cancelByAddon(addonId);
       await this.installer.uninstall(addonId);
       await this.libraryState.pruneAddonFromAllGames(addonId);
+      try {
+        await this.credentialVault.clearAddonCredentials(addonId);
+      } catch (credErr) {
+        if (credErr instanceof Error && credErr.message === 'FUTURE_SCHEMA_VERSION') {
+          this.logger.warn('[ADDONS][UNINSTALL] Skipping credential clear in future-schema mode', {
+            addonId: sanitizeUserPaths(addonId),
+          });
+        } else {
+          throw credErr;
+        }
+      }
     });
   }
 
@@ -1660,6 +1716,22 @@ export class AddonHostService {
       inputSchema: action.inputSchema,
     });
 
+    const credSchema = record.manifest.credentialsSchema;
+    if (credSchema && credSchema.length > 0) {
+      const credStatus = await this.credentialVault.getStatus(params.addonId, credSchema);
+      this.assertNotDisposed();
+      const missingRequired = credSchema
+        .filter((field) => field.required === true && !credStatus.configured[field.key])
+        .map((field) => field.key);
+      if (missingRequired.length > 0) {
+        throw new AddonError(
+          'CREDENTIAL_MISSING',
+          `Missing required credentials for "${record.manifest.name}": ${missingRequired.join(', ')}`,
+          { addonId: params.addonId, missingKeys: missingRequired }
+        );
+      }
+    }
+
     // Synchronous re-check immediately before synchronous taskRunner.enqueue() with zero awaits between them
     const mutatesGameFiles = action.mutatesGameFiles !== false;
     if (
@@ -1689,7 +1761,89 @@ export class AddonHostService {
       ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
       mutatesGameFiles,
       cancellable: action.cancellable !== false,
+      ...(credSchema && credSchema.length > 0
+        ? {
+            resolveEnv: async () => {
+              const currentInstalled = (await this.installedStore.load()).addons.find(
+                (entry) => entry.id === params.addonId
+              );
+              if (!currentInstalled || !currentInstalled.manifest) {
+                throw new AddonError(
+                  'TASK_EXEC_BLOCKED',
+                  `Add-on "${params.addonId}" is no longer installed`,
+                  { addonId: params.addonId }
+                );
+              }
+              const currentSchema = currentInstalled.manifest.credentialsSchema ?? credSchema;
+              const resolved = await this.credentialVault.resolveEnvForAddon(
+                params.addonId,
+                currentSchema
+              );
+              if (resolved.missingRequired.length > 0) {
+                throw new AddonError(
+                  'CREDENTIAL_MISSING',
+                  `Missing required credentials for "${currentInstalled.manifest.name}": ${resolved.missingRequired.join(', ')}`,
+                  { addonId: params.addonId, missingKeys: resolved.missingRequired }
+                );
+              }
+              return { env: resolved.env, secretValues: resolved.secretValues };
+            },
+          }
+        : {}),
     });
+  }
+
+  private async requireInstalledCredentialsSchema(
+    addonId: string
+  ): Promise<readonly AddonCredentialField[]> {
+    const installed = (await this.installedStore.load()).addons.find(
+      (entry) => entry.id === addonId
+    );
+    if (
+      !installed ||
+      !installed.manifest ||
+      !Array.isArray(installed.manifest.credentialsSchema) ||
+      installed.manifest.credentialsSchema.length === 0
+    ) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Add-on "${addonId}" is not installed or does not declare credentialsSchema`,
+        { addonId }
+      );
+    }
+    return installed.manifest.credentialsSchema;
+  }
+
+  public async getAddonCredentialsStatus(addonId: string): Promise<AddonCredentialStatus> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    return this.credentialVault.getStatus(addonId, schema);
+  }
+
+  public async setAddonCredential(addonId: string, key: string, value: string): Promise<void> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    if (!schema.some((field) => field.key === key)) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Undeclared credential key "${key}" for add-on "${addonId}"`,
+        { addonId, key }
+      );
+    }
+    await this.credentialVault.setCredential(addonId, key, value);
+  }
+
+  public async deleteAddonCredential(addonId: string, key: string): Promise<void> {
+    assertValidAddonId(addonId);
+    const schema = await this.requireInstalledCredentialsSchema(addonId);
+    if (!schema.some((field) => field.key === key)) {
+      throw new AddonError(
+        'CREDENTIAL_INVALID_KEY',
+        `Undeclared credential key "${key}" for add-on "${addonId}"`,
+        { addonId, key }
+      );
+    }
+    await this.credentialVault.deleteCredential(addonId, key);
   }
 
   public async cancelAddonTask(taskId: string): Promise<boolean> {

@@ -28,6 +28,7 @@ import {
   createSanitizedAddonLogger,
   type AddonHostServiceOptions,
 } from './addon-host-service';
+import { AddonCredentialVault } from './addon-credential-vault';
 import {
   SENT_REQUESTS_SCHEMA_VERSION,
   SentRequestsStore,
@@ -2011,5 +2012,277 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
     expect(taskDisposeSpy).toHaveBeenCalledTimes(1);
     expect(companionDisposeSpy).toHaveBeenCalledTimes(1);
     expect(errSpy).toHaveBeenCalled();
+  });
+
+  it('rejects uninstalled addonId and undeclared keys, enforces fail-fast and lazy credential resolution, and purges credentials on uninstall', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/tool.exe', data: Buffer.from('v1') }]);
+    const manifest = makeTaskManifest(zipBuf, {
+      id: 'cred-task-addon',
+      credentialsSchema: [
+        { key: 'api_key', label: 'API Key', envVar: 'TRANSLATOR_API_KEY', required: true },
+        { key: 'org_id', label: 'Org ID' },
+      ],
+    });
+    const installedStore = await seedInstalledTaskAddon(memFs, manifest);
+
+    const credentialVault = new AddonCredentialVault({
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: () => Buffer.alloc(0),
+        decryptString: () => '',
+      },
+      credentialsFilePath: '/addons/credentials.enc',
+    });
+
+    const spawned: Array<{ child: ChildProcess & EventEmitter; env?: NodeJS.ProcessEnv }> = [];
+    const killTreeFn = vi.fn();
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: (_cmd, _args, opts) => {
+        const c = createMockTaskChild(8100 + spawned.length);
+        spawned.push({ child: c, env: opts.env });
+        return c;
+      },
+      killTreeFn,
+    });
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      credentialVault,
+      initialGames: {
+        'g-cred': { folderPath: '/games/rpg-cred', addons: [] },
+      },
+    });
+
+    // 1. Uninstalled addonId and undeclared key rejected
+    await expect(service.getAddonCredentialsStatus('not-installed')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+    await expect(service.setAddonCredential(manifest.id, 'undeclared_key', 'val')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+    await expect(service.deleteAddonCredential(manifest.id, 'undeclared_key')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY'
+    );
+
+    // 2. Fail-fast CREDENTIAL_MISSING when required key is not configured
+    await expect(
+      service.enqueueAddonTask({
+        gameKey: 'g-cred',
+        addonId: manifest.id,
+        actionId: 'pre-translate',
+        inputs: { targetLang: 'en' },
+      })
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_MISSING');
+
+    // 3. Configure credential and enqueue two tasks (t1 active, t2 queued)
+    await service.setAddonCredential(manifest.id, 'api_key', 'sk-live-secret-1234');
+    const status = await service.getAddonCredentialsStatus(manifest.id);
+    expect(status).toEqual({
+      persistenceMode: 'session-memory',
+      configured: { api_key: true, org_id: false },
+    });
+
+    const t1 = await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    const t2 = await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'ja' },
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0].env?.TRANSLATOR_API_KEY).toBe('sk-live-secret-1234');
+
+    // Delete credential while t2 is still queued -> t2 must fail with CREDENTIAL_MISSING without spawning!
+    await service.deleteAddonCredential(manifest.id, 'api_key');
+    spawned[0].child.emit('close', 0, null);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(spawned).toHaveLength(1); // t2 was NOT spawned
+    const recent = service.listAddonTasks().recent;
+    const t2Record = recent.find((r) => r.taskId === t2.taskId);
+    expect(t2Record?.status).toBe('failed');
+    if (t2Record?.status === 'failed') {
+      expect(t2Record.errorCode).toBe('CREDENTIAL_MISSING');
+    }
+    expect(t1.taskId).toBeTruthy();
+
+    // 4. Re-add credential, start a task, then uninstall -> cancels task and purges credentials
+    await service.setAddonCredential(manifest.id, 'api_key', 'sk-uninstall-secret');
+    await service.enqueueAddonTask({
+      gameKey: 'g-cred',
+      addonId: manifest.id,
+      actionId: 'pre-translate',
+      inputs: { targetLang: 'en' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(spawned).toHaveLength(2);
+
+    await service.uninstall(manifest.id);
+    expect(killTreeFn).toHaveBeenCalledTimes(1);
+    const resolvedAfterUninstall = await credentialVault.resolveEnvForAddon(
+      manifest.id,
+      manifest.credentialsSchema!
+    );
+    expect(resolvedAfterUninstall.env).toEqual({});
+    expect(resolvedAfterUninstall.missingRequired).toEqual(['api_key']);
+    await service.dispose();
+  });
+
+  it('injects companion credentials into companionSupervisor.launch without mutating plan.launchEnv and warns non-fatally when required credentials are missing', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'bin/companion.exe', data: Buffer.from('bin') }]);
+    const compWithSecret = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-secret',
+      name: 'Companion With Secret',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion with credentials',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-secret-1.0.0.zip',
+          sha256: sha256Hex(zipBuf),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+      credentialsSchema: [
+        { key: 'api_key', label: 'API Key', envVar: 'COMP_API_KEY', required: true },
+      ],
+    });
+    const compMissingSecret = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-missing',
+      name: 'Companion Missing Secret',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion with missing credentials',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-missing-1.0.0.zip',
+          sha256: sha256Hex(zipBuf),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+      credentialsSchema: [
+        { key: 'token', label: 'Token', envVar: 'MISSING_TOKEN', required: true },
+      ],
+    });
+
+    await memFs.mkdir('/addons/comp-secret/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-secret/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/addons/comp-missing/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-missing/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/games/rpg-comp', { recursive: true });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: compWithSecret.id,
+      version: compWithSecret.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-secret',
+      manifest: compWithSecret,
+    });
+    await installedStore.upsert({
+      id: compMissingSecret.id,
+      version: compMissingSecret.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-missing',
+      manifest: compMissingSecret,
+    });
+
+    const credentialVault = new AddonCredentialVault({
+      safeStorage: {
+        isEncryptionAvailable: () => false,
+        encryptString: () => Buffer.alloc(0),
+        decryptString: () => '',
+      },
+      credentialsFilePath: '/addons/credentials.enc',
+    });
+    await credentialVault.setCredential('comp-secret', 'api_key', 'comp-secret-val-999');
+
+    const launchedEnvs: Array<{ addonId: string; env?: NodeJS.ProcessEnv }> = [];
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 10,
+      killTreeFn: vi.fn(),
+      spawnFn: (_cmd, _args, opts) => {
+        launchedEnvs.push({ addonId: _cmd.includes('comp-secret') ? 'comp-secret' : 'comp-missing', env: opts.env });
+        return createFakeChildProcess(9500 + launchedEnvs.length);
+      },
+    });
+    const warnSpy = vi.fn();
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      companionSupervisor,
+      logger: { warn: warnSpy },
+      initialGames: {
+        'g-comp': {
+          folderPath: '/games/rpg-comp',
+          addons: [
+            { addonId: 'comp-secret', enabled: true },
+            { addonId: 'comp-missing', enabled: true },
+          ],
+        },
+      },
+    });
+
+    const result = await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-comp',
+      exePath: '/games/rpg-comp/Game.exe',
+      launchParams: {
+        command: '/games/rpg-comp/Game.exe',
+        args: [],
+        cwd: '/games/rpg-comp',
+        env: { BASE_VAR: '1' },
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    // Game launch succeeded and plan.launchEnv was NOT polluted with companion secrets
+    expect(result).toBeDefined();
+    expect(result?.launchEnv?.COMP_API_KEY).toBeUndefined();
+
+    // Only comp-secret received COMP_API_KEY; comp-missing did not
+    expect(launchedEnvs).toHaveLength(2);
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-secret')?.env?.COMP_API_KEY).toBe(
+      'comp-secret-val-999'
+    );
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-missing')?.env?.COMP_API_KEY).toBeUndefined();
+    expect(launchedEnvs.find((e) => e.addonId === 'comp-missing')?.env?.MISSING_TOKEN).toBeUndefined();
+
+    // Structured warning emitted for comp-missing listing key name only, never secret value
+    expect(warnSpy).toHaveBeenCalled();
+    const warnSerialized = JSON.stringify(warnSpy.mock.calls);
+    expect(warnSerialized).toContain('token');
+    expect(warnSerialized).not.toContain('comp-secret-val-999');
+
+    await harness.service.dispose();
   });
 });

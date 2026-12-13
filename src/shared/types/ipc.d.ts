@@ -322,6 +322,9 @@ export interface ElectronAPI {
     createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult>;
     updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord>;
     deleteSentAddonRequest: (id: string) => Promise<{ deleted: boolean }>;
+    getAddonCredentialsStatus: (addonId: string) => Promise<AddonCredentialsStatusIpcResult>;
+    setAddonCredential: (addonId: string, key: string, value: string) => Promise<void>;
+    deleteAddonCredential: (addonId: string, key: string) => Promise<void>;
     
     // Event Listeners (Callbacks)
     onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
@@ -383,6 +386,11 @@ export interface BergamotRuntimeStatus {
 }
 
 export type AddonDocType = 'readme' | 'changelog';
+
+export interface AddonCredentialsStatusIpcResult {
+    readonly persistenceMode: 'os-keychain' | 'session-memory';
+    readonly configured: Record<string, boolean>;
+}
 
 export interface AddonCatalogIpcResult {
     readonly addons: readonly AddonManifest[];

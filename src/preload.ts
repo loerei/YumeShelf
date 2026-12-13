@@ -202,7 +202,13 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('sent-requests:create', input),
     updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) =>
         ipcRenderer.invoke('sent-requests:update-issue-url', { id, issueUrl }),
-    deleteSentAddonRequest: (id: string) => ipcRenderer.invoke('sent-requests:delete', id)
+    deleteSentAddonRequest: (id: string) => ipcRenderer.invoke('sent-requests:delete', id),
+    getAddonCredentialsStatus: (addonId: string) =>
+        ipcRenderer.invoke('addons:credentials-status', addonId),
+    setAddonCredential: (addonId: string, key: string, value: string) =>
+        ipcRenderer.invoke('addons:credentials-set', { addonId, key, value }),
+    deleteAddonCredential: (addonId: string, key: string) =>
+        ipcRenderer.invoke('addons:credentials-delete', { addonId, key })
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

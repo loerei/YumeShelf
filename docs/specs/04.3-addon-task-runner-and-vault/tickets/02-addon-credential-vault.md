@@ -4,7 +4,7 @@
 PRD: Add-on Task Runner, Floating Drawer & Credential Vault (Epic 04.3)
 
 ## Status
-planned
+done
 
 ## Blocked by
 - `01` - Task Manifest Extension, Parameter/Stream Parser & FIFO Task Queue
@@ -71,7 +71,7 @@ planned
   - Expose `getStatus(addonId, schema): Promise<{ persistenceMode: SecretPersistenceMode; configured: Record<string, boolean> }>`, `setCredential(addonId, key, value)`, `deleteCredential(addonId, key)`, `clearAddonCredentials(addonId)`, and internal main-only `resolveEnvForAddon(addonId, schema): Promise<{ env: Record<string, string>; secretValues: string[]; missingRequired: string[] }>`.
   - Include unit tests in `src/main/addons/addon-credential-vault.test.ts` covering future-schema guard, corrupt-file quarantine, transient `readFile` failure recovery (where the initial `readFile` rejects once with `EBUSY` with existing encrypted credentials on disk, asserting that the initial call rejects, a subsequent `setCredential` retries `readFile`, and previously persisted credentials for other add-ons are preserved rather than overwritten), blocked env-var defense-in-depth (`DYLD_LIBRARY_PATH`, `LD_AUDIT`, `PATHEXT`, mixed-case `Path`), oversized `value > 8192` chars, and `value` containing `\0`.
 
-- [ ] 3. **Env-Only Secret Injection (`TaskRunner` + `CompanionSupervisor`) & Credential IPC**:
+- [x] 3. **Env-Only Secret Injection (`TaskRunner` + `CompanionSupervisor`) & Credential IPC**:
   - **Files:** **[MODIFY]** [addon-host-service.ts](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts), **[MODIFY]** [addon-host-service.test.ts](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.test.ts), **[MODIFY]** [addons.controller.ts](file:///d:/Projects/YumeShelf/src/main/ipc/controllers/addons.controller.ts), **[MODIFY]** [addons.controller.test.ts](file:///d:/Projects/YumeShelf/src/main/ipc/controllers/addons.controller.test.ts), **[MODIFY]** [preload.ts](file:///d:/Projects/YumeShelf/src/preload.ts), **[MODIFY]** [ipc.d.ts](file:///d:/Projects/YumeShelf/src/shared/types/ipc.d.ts), **[MODIFY]** [main.ts](file:///d:/Projects/YumeShelf/src/main.ts)
   - Wire `AddonCredentialVault` into `AddonHostService` (defaulting to `path.join(app.getPath('userData'), 'credentials.enc')` in `src/main.ts`, injectable in tests).
   - In `AddonHostService` (`setAddonCredential` / `deleteAddonCredential` / `getAddonCredentialsStatus`), require `addonId` to resolve to an installed add-on record with a `manifest.credentialsSchema`, and require `key` to be explicitly declared in `manifest.credentialsSchema` (otherwise throw `AddonError('CREDENTIAL_INVALID_KEY', ...)`).
@@ -87,13 +87,13 @@ planned
   - Expose `getAddonCredentialsStatus`, `setAddonCredential`, `deleteAddonCredential` on `window.electronAPI` in `src/preload.ts` and `src/shared/types/ipc.d.ts`.
 
 ## Acceptance Criteria
-- [ ] Plaintext credentials are never written to disk (even when `safeStorage.isEncryptionAvailable()` is false), never retained in queued task records, never passed in CLI argv, and never returned over IPC.
+- [x] Plaintext credentials are never written to disk (even when `safeStorage.isEncryptionAvailable()` is false), never retained in queued task records, never passed in CLI argv, and never returned over IPC.
 - [x] Blocked system env vars (`DYLD_*`/`LD_*` prefixes, `PATH`, `PATHEXT`, `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS`, etc.) and duplicate effective env vars are rejected at manifest parse time and symmetrically enforced case-insensitively in `AddonCredentialVault.resolveEnvForAddon()`.
-- [ ] `AddonHostService` and `AddonsIpcController` reject uninstalled `addonId`, undeclared `key`, oversized values (`> 8192`), and NUL bytes (`\0`).
-- [ ] Both `task` and `companion` child processes receive configured credentials exclusively via environment variables (lazily resolved at spawn time for tasks), and task stdout/stderr/error/logger messages scrub configured secret values to `[REDACTED]`.
+- [x] `AddonHostService` and `AddonsIpcController` reject uninstalled `addonId`, undeclared `key`, oversized values (`> 8192`), and NUL bytes (`\0`).
+- [x] Both `task` and `companion` child processes receive configured credentials exclusively via environment variables (lazily resolved at spawn time for tasks), and task stdout/stderr/error/logger messages scrub configured secret values to `[REDACTED]`.
 - [x] Transient non-`ENOENT` `readFile` errors (`EBUSY`, `EACCES`, `EIO`) in `AddonCredentialVault.#ensureLoaded()` do not mark the vault loaded or cause subsequent writes to overwrite existing credentials.
-- [ ] Uninstalling an add-on cancels its queued/active tasks via `cancelByAddon(addonId)` and purges its stored credentials from `AddonCredentialVault`.
-- [ ] Execute automated verification command: `pnpm run build:addons && pnpm --filter @yumeshelf/addons run typecheck && pnpm --filter @yumeshelf/addons run test:run && pnpm run typecheck && pnpm exec vitest run src/main/addons/addon-credential-vault.test.ts src/main/addons/addon-host-service.test.ts src/main/ipc/controllers/addons.controller.test.ts src/main/save-editor/translation-secret-store.test.ts src/main/save-editor/fs-utils.test.ts && pnpm run build:main && pnpm run build:preload`.
+- [x] Uninstalling an add-on cancels its queued/active tasks via `cancelByAddon(addonId)` and purges its stored credentials from `AddonCredentialVault`.
+- [x] Execute automated verification command: `pnpm run build:addons && pnpm --filter @yumeshelf/addons run typecheck && pnpm --filter @yumeshelf/addons run test:run && pnpm run typecheck && pnpm exec vitest run src/main/addons/addon-credential-vault.test.ts src/main/addons/addon-host-service.test.ts src/main/ipc/controllers/addons.controller.test.ts src/main/save-editor/translation-secret-store.test.ts src/main/save-editor/fs-utils.test.ts && pnpm run build:main && pnpm run build:preload`.
 
 ## Verification Command
 ```bash

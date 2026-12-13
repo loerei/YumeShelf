@@ -1,8 +1,8 @@
 import { YumeEngine } from '@yumeshelf/engine';
 
 class RpgMakerMzFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'rpg-maker-mz';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'rpg-maker-mz';
     }
 
     async decode(rawData: Buffer): Promise<any> {

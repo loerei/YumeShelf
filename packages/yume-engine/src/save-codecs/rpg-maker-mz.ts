@@ -10,6 +10,32 @@ import type { SaveCodecContext } from '../types.js';
 import { safeLog } from './schema/index.js';
 
 export class RpgMakerMzSaveCodec {
+  static sniff(rawData?: Buffer): boolean {
+    if (!rawData || rawData.length < 2) {
+      return false;
+    }
+    const isValidZlibHeader = (cmf: number, flg: number): boolean =>
+      cmf === 0x78 && flg >= 0 && flg <= 0xff && (cmf * 256 + flg) % 31 === 0;
+
+    // 1. Direct raw binary zlib header (or pako-string with ASCII FLG such as 0x78 0x01 / 0x78 0x5e)
+    if (isValidZlibHeader(rawData[0], rawData[1])) {
+      return true;
+    }
+
+    // 2. RPG Maker MZ pako-string UTF-8 header where FLG >= 0x80 (e.g. 0x9c -> c2 9c, 0xda -> c3 9a)
+    if (rawData[0] === 0x78) {
+      const head = rawData.subarray(0, Math.min(rawData.length, 4)).toString('utf8');
+      if (head.length >= 2) {
+        const flg = head.codePointAt(1);
+        if (flg !== undefined && isValidZlibHeader(0x78, flg)) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   static decode(rawData: Buffer, context?: SaveCodecContext): any {
     if (!rawData || rawData.length === 0) {
       throw new SaveCodecError('RPG Maker MZ save file is empty', 'PARSE_FAILED');

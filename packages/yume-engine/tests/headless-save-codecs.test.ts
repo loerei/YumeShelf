@@ -807,6 +807,28 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
         }
       );
     });
+
+    it('routes MZ zlib-encoded .rpgsave files (e.g. drill_global.rpgsave) to rpg-maker-mz without misclassifying MV LZ-String saves', async () => {
+      const payload = { GVa: { global_switchTank: [null, true] } };
+      // 1. Standard MZ pako-string UTF-8 encoding (level 1 -> 0x78 0x01; default level -> 0x78 0x9c -> 0x78 0xc2 0x9c)
+      const mzLevel1Buf = await YumeEngine.encodeSaveFile('rpg-maker-mz', payload);
+      const rawDeflateDefault = zlib.deflateSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+      let pakoDefaultStr = '';
+      for (const byte of rawDeflateDefault) {
+        pakoDefaultStr += String.fromCodePoint(byte);
+      }
+      const mzDefaultBuf = Buffer.from(pakoDefaultStr, 'utf8');
+
+      assert.equal(detectSaveStrategy('drill_global.rpgsave', mzLevel1Buf), 'rpg-maker-mz');
+      assert.equal(detectSaveStrategy('drill_global.rpgsave', mzDefaultBuf), 'rpg-maker-mz');
+      assert.equal(detectSaveStrategy('drill_global.rpgsave', rawDeflateDefault), 'rpg-maker-mz');
+
+      // 2. Authentic MV LZ-String Base64 .rpgsave (including strings starting with 'x' = 0x78) stay rpg-maker-mv
+      const mvBuf = await YumeEngine.encodeSaveFile('rpg-maker-mv', { party: { _gold: 100 } });
+      assert.equal(detectSaveStrategy('file1.rpgsave', mvBuf), 'rpg-maker-mv');
+      assert.equal(detectSaveStrategy('file1.rpgsave', Buffer.from('xAbCdEf12345==', 'utf8')), 'rpg-maker-mv');
+      assert.equal(detectSaveStrategy('file1.rpgsave'), 'rpg-maker-mv');
+    });
   });
 
   describe('Wolf RPG Save Codec (wolf-sav)', () => {

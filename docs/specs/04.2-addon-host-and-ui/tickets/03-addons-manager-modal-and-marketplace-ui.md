@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Sanitized External-Link Guard Verification on `MarkdownLite`**:
+- [x] 1. **Sanitized External-Link Guard Verification on `MarkdownLite`**:
   - **Files:**
     - **[MODIFY]** [MarkdownLite.tsx](file:///d:/Projects/YumeShelf/src/renderer/components/MarkdownLite.tsx) (verify/extend if needed for third-party README/Changelog markdown blocks without raw HTML injection)
     - **[MODIFY]** [MarkdownLite.test.tsx](file:///d:/Projects/YumeShelf/src/renderer/components/MarkdownLite.test.tsx)

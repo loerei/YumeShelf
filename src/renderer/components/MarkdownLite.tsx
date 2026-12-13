@@ -8,7 +8,11 @@ export interface MarkdownLiteProps {
 
 function sanitizeHttpUrl(rawUrl: string): string | null {
   try {
-    const parsed = new URL(rawUrl);
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return parsed.href;
     }

@@ -63,4 +63,41 @@ describe('MarkdownLite', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(container.textContent).toContain('<script>alert(1)</script>');
   });
+
+  it('blocks file:, shell:, javascript:, data:, and case/whitespace-variant URIs without calling onOpenExternalUrl', () => {
+    const onOpenExternalUrl = vi.fn();
+    const { container } = render(
+      <MarkdownLite
+        markdown={[
+          '- [file link](file:///C:/Windows/System32/calc.exe)',
+          '- [shell link](shell:cmd.exe)',
+          '- [js mixed](JaVaScRiPt:alert(1))',
+          '- [data upper](DATA:text/html,<script>alert(1)</script>)',
+          '- [ws js](  javascript:alert(1)  )',
+          '- [tab js](java\tscript:alert(1))',
+          '- [file upper](FILE:///etc/passwd)',
+          '- [shell upper](SHELL:open)',
+          '- [safe http](http://example.com/readme)',
+          '- [safe https](https://example.com/changelog)',
+        ].join('\n')}
+        onOpenExternalUrl={onOpenExternalUrl}
+      />
+    );
+
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute('href', 'http://example.com/readme');
+    expect(links[1]).toHaveAttribute('href', 'https://example.com/changelog');
+
+    // Clicking any non-link list item must never trigger onOpenExternalUrl
+    const listItems = container.querySelectorAll('li');
+    for (let i = 0; i < 8; i++) {
+      fireEvent.click(listItems[i]);
+    }
+    expect(onOpenExternalUrl).not.toHaveBeenCalled();
+
+    fireEvent.click(links[1]);
+    expect(onOpenExternalUrl).toHaveBeenCalledTimes(1);
+    expect(onOpenExternalUrl).toHaveBeenCalledWith('https://example.com/changelog');
+  });
 });

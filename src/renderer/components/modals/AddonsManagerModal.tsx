@@ -1,8 +1,17 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { AddonManifest, InstalledAddonRecord } from '@yumeshelf/addons';
 import type { ElectronAPI } from '../../../shared/types/ipc';
 import { LibraryStoreContext } from '../../context/LibraryStateContext';
 import { useLocaleStrings } from '../../i18n/locale-strings';
+import type { GameEntry } from '../../types/game';
 import {
   hasNewerCatalogVersion,
   isAppVersionTooOld,
@@ -10,6 +19,7 @@ import {
   type UseAddonsManagerResult,
 } from '../../hooks/useAddonsManager';
 import { AddonRequestView } from './AddonRequestView';
+import { AddonsGameTab } from './AddonsGameTab';
 import { Modal } from './Modal';
 
 export type AddonsManagerTab =
@@ -42,6 +52,7 @@ export interface AddonsManagerModalProps {
   }) => React.ReactNode;
 }
 
+const EMPTY_GAMES: readonly GameEntry[] = [];
 const INTERACTIVE_ROW_SELECTOR =
   'button, a, input, select, textarea, [role="button"], [data-interactive]';
 const EMPTY_RESET_GRACE_MS = 50;
@@ -92,6 +103,15 @@ export function AddonsManagerModal({
 }: AddonsManagerModalProps): React.ReactElement | null {
   const strings = useLocaleStrings();
   const store = useContext(LibraryStoreContext);
+  const subscribeStore = useCallback(
+    (onStoreChange: () => void) => (store ? store.subscribe(onStoreChange) : () => {}),
+    [store]
+  );
+  const getGamesSnapshot = useCallback(
+    () => (store ? store.getSnapshot().allGames : EMPTY_GAMES),
+    [store]
+  );
+  const allGames = useSyncExternalStore(subscribeStore, getGamesSnapshot, () => EMPTY_GAMES);
 
   const api: Partial<ElectronAPI> | undefined =
     electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
@@ -106,8 +126,8 @@ export function AddonsManagerModal({
 
   const resolvedGame = useMemo(() => {
     if (!gameKey) return null;
-    const allGames = store?.getSnapshot().allGames ?? [];
-    for (const g of allGames) {
+    const sourceGames = allGames.length > 0 ? allGames : store?.getSnapshot().allGames ?? [];
+    for (const g of sourceGames) {
       if (g.gameKey === gameKey || g.gameId === gameKey || `game:${g.gameId}` === gameKey) {
         return g;
       }
@@ -117,7 +137,7 @@ export function AddonsManagerModal({
       if (inst) return inst;
     }
     return null;
-  }, [gameKey, store, isOpen]);
+  }, [gameKey, allGames, store, isOpen]);
 
   const gameDisplayName = resolvedGame?.title || resolvedGame?.name || gameKey || '';
   const detectedGameEngine = resolvedGame?.engine?.trim() || '';
@@ -884,18 +904,36 @@ export function AddonsManagerModal({
           )}
 
           {activeTab === 'game' && gameKey && (
-            <div className="addons-list" data-testid="addons-game-tab-view">
-              {renderGameTab ? (
-                renderGameTab({
+            renderGameTab ? (
+              <div className="addons-list" data-testid="addons-game-tab-view">
+                {renderGameTab({
                   gameKey,
                   gameName: gameDisplayName,
                   manager,
                   onSelectAddon: handleSelectAddon,
-                })
-              ) : (
-                <div className="addons-empty-state">{strings.addons_game_tab_empty}</div>
-              )}
-            </div>
+                })}
+              </div>
+            ) : (
+              <AddonsGameTab
+                gameKey={gameKey}
+                gameName={gameDisplayName}
+                isGameRunning={Boolean(resolvedGame?.isRunning)}
+                gameAddons={resolvedGame?.addons ?? []}
+                gameAddonsState={manager.gameAddonsState}
+                catalogById={catalogById}
+                appVersion={manager.appVersion}
+                pendingById={manager.pendingById}
+                strings={strings}
+                onSelectAddon={handleSelectAddon}
+                onToggleEnabled={(gk, addonId, nextEnabled) =>
+                  manager.setGameAddonConfig(gk, { addonId, enabled: nextEnabled })
+                }
+                onTogglePin={handleTogglePin}
+                onUpdateAddon={(addonId) => handleInstallOrUpdate(addonId, 'update')}
+                onUninstallAddon={(addonId) => handleUninstallWithFocus(addonId)}
+                onRetry={() => manager.refreshForGame(gameKey)}
+              />
+            )
           )}
 
           {activeTab === 'detail' && selectedAddonId && (

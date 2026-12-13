@@ -56,6 +56,11 @@ export interface UseAddonsManagerResult {
   readonly setPinned: (addonId: string, pinned: boolean) => Promise<boolean>;
   readonly setAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<boolean>;
   readonly setGameAddonConfig: (targetGameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[] | null>;
+  readonly saveGameAddonSettings: (
+    targetGameKey: string,
+    addonId: string,
+    settings: Readonly<Record<string, string | number | boolean>>
+  ) => Promise<GameAddonConfig[] | null>;
   readonly removeGameAddonConfig: (targetGameKey: string, addonId: string) => Promise<GameAddonConfig[] | null>;
   readonly createSentRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult | null>;
   readonly updateSentRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord | null>;
@@ -624,6 +629,47 @@ export function useAddonsManager({
     [api, reportError, runSerializedGameAddonMutation, store, strings]
   );
 
+  const saveGameAddonSettings = useCallback(
+    async (
+      targetGameKey: string,
+      addonId: string,
+      settings: Readonly<Record<string, string | number | boolean>>
+    ): Promise<GameAddonConfig[] | null> => {
+      if (!api?.setGameAddonConfig) return null;
+      return runSerializedGameAddonMutation(targetGameKey, addonId, async () => {
+        setLastError(null);
+        try {
+          const latestGames = store?.getSnapshot().allGames ?? [];
+          const existingGame = latestGames.find(
+            (g) =>
+              g.gameKey === targetGameKey ||
+              g.gameId === targetGameKey ||
+              `game:${g.gameId}` === targetGameKey ||
+              g.instances?.some((inst) => inst.gameKey === targetGameKey)
+          );
+          const existingEntry = existingGame?.addons?.find((a) => a.addonId === addonId);
+          const nextConfig: GameAddonConfig = {
+            addonId,
+            enabled: existingEntry?.enabled ?? false,
+            settings,
+          };
+          const updatedAddons = await api.setGameAddonConfig!(targetGameKey, nextConfig);
+          store?.updateGame(targetGameKey, { addons: updatedAddons });
+          return updatedAddons;
+        } catch (err) {
+          reportError(
+            `Failed to save game add-on settings for ${targetGameKey}/${addonId}`,
+            err,
+            strings?.addons_toast_config_failed,
+            'Failed to update add-on configuration: {error}'
+          );
+          return null;
+        }
+      });
+    },
+    [api, reportError, runSerializedGameAddonMutation, store, strings]
+  );
+
   const removeGameAddonConfig = useCallback(
     async (targetGameKey: string, addonId: string): Promise<GameAddonConfig[] | null> => {
       if (!api?.removeGameAddonConfig) return null;
@@ -744,6 +790,7 @@ export function useAddonsManager({
     setPinned,
     setAutoUpdate,
     setGameAddonConfig,
+    saveGameAddonSettings,
     removeGameAddonConfig,
     createSentRequest,
     updateSentRequestIssueUrl,

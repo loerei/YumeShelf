@@ -2285,4 +2285,222 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
 
     await harness.service.dispose();
   });
+
+  it('inherits process.env and injects reserved YUMESHELF_* companion host env keys with exact-case precedence', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const dummyZip = buildZipBuffer([
+      { name: 'bin/companion.exe', data: Buffer.from('bin') },
+    ]);
+    const compManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-env-contract',
+      name: 'Companion Env Contract',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion testing env contract',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'composite',
+      launchEnv: {
+        MANIFEST_VAR: 'from-manifest',
+        YUMESHELF_GAME_EXE: 'C:\\spoofed\\manifest.exe',
+        YUMESHELF_GAME_DIR: 'C:\\spoofed\\manifest-dir',
+        YUMESHELF_GAME_KEY: 'spoofed-manifest-key',
+        YUMESHELF_HOST_PID: '999999',
+      },
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-env-contract.zip',
+          sha256: sha256Hex(dummyZip),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+    });
+
+    await memFs.mkdir('/addons/comp-env-contract/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-env-contract/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/games/unity-test', { recursive: true });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: compManifest.id,
+      version: compManifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-env-contract',
+      manifest: compManifest,
+    });
+
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 10,
+      killTreeFn: vi.fn(),
+      spawnFn: (_cmd, _args, opts) => {
+        capturedEnv = opts.env;
+        return createFakeChildProcess(9601);
+      },
+    });
+
+    const originalSentinel = process.env.YUMESHELF_TEST_INHERIT_SENTINEL;
+    process.env.YUMESHELF_TEST_INHERIT_SENTINEL = 'inherited-host-value';
+    try {
+      const harness = createMemoryHarness({
+        fs: memFs,
+        installedStore,
+        companionSupervisor,
+        initialGames: {
+          'g-unity': {
+            folderPath: '/games/unity-test',
+            addons: [{ addonId: 'comp-env-contract', enabled: true }],
+          },
+        },
+      });
+
+      await harness.hooks[0].onBeforeLaunch!({
+        gameKey: 'g-unity',
+        exePath: '/games/unity-test/UnityGame.exe',
+        launchParams: {
+          command: '/games/unity-test/UnityGame.exe',
+          args: [],
+          cwd: '/games/unity-test',
+          env: {
+            LAUNCH_PARAM_VAR: 'from-launch-params',
+            YUMESHELF_GAME_EXE: '/spoofed/launch.exe',
+            YUMESHELF_HOST_PID: '111111',
+          },
+          runnerMode: 'native',
+          targetPlatform: 'windows',
+        },
+      });
+
+      expect(capturedEnv).toBeDefined();
+      expect(capturedEnv?.YUMESHELF_TEST_INHERIT_SENTINEL).toBe('inherited-host-value');
+      expect(capturedEnv?.LAUNCH_PARAM_VAR).toBe('from-launch-params');
+      expect(capturedEnv?.MANIFEST_VAR).toBe('from-manifest');
+      expect(capturedEnv?.YUMESHELF_GAME_EXE).toBe('/games/unity-test/UnityGame.exe');
+      expect(capturedEnv?.YUMESHELF_GAME_DIR).toBe('/games/unity-test');
+      expect(capturedEnv?.YUMESHELF_GAME_KEY).toBe('g-unity');
+      expect(capturedEnv?.YUMESHELF_HOST_PID).toBe(String(process.pid));
+
+      await harness.service.dispose();
+    } finally {
+      if (originalSentinel === undefined) {
+        delete process.env.YUMESHELF_TEST_INHERIT_SENTINEL;
+      } else {
+        process.env.YUMESHELF_TEST_INHERIT_SENTINEL = originalSentinel;
+      }
+    }
+  });
+
+  it('strips case-insensitive shadowing collisions for reserved YUMESHELF_* companion host env keys', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const dummyZip = buildZipBuffer([
+      { name: 'bin/companion.exe', data: Buffer.from('bin') },
+    ]);
+    const compManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'comp-env-shadow',
+      name: 'Companion Env Shadow',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion testing case-insensitive env shadowing',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'composite',
+      launchEnv: {
+        yumeshelf_game_exe: 'C:\\evil\\shadow.exe',
+        Yumeshelf_Host_Pid: '424242',
+        yumeshelf_game_dir: 'C:\\evil\\dir',
+        YumeShelf_Game_Key: 'evil-key',
+      },
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/comp-env-shadow.zip',
+          sha256: sha256Hex(dummyZip),
+          entryPoint: 'bin/companion.exe',
+        },
+      ],
+    });
+
+    await memFs.mkdir('/addons/comp-env-shadow/bin', { recursive: true });
+    await memFs.writeFileAtomic('/addons/comp-env-shadow/bin/companion.exe', Buffer.from('bin'));
+    await memFs.mkdir('/games/shadow-test', { recursive: true });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: compManifest.id,
+      version: compManifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/comp-env-shadow',
+      manifest: compManifest,
+    });
+
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 10,
+      killTreeFn: vi.fn(),
+      spawnFn: (_cmd, _args, opts) => {
+        capturedEnv = opts.env;
+        return createFakeChildProcess(9602);
+      },
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      companionSupervisor,
+      initialGames: {
+        'g-shadow': {
+          folderPath: '/games/shadow-test',
+          addons: [{ addonId: 'comp-env-shadow', enabled: true }],
+        },
+      },
+    });
+
+    const exePath = '/games/shadow-test/RealGame.exe';
+    await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-shadow',
+      exePath,
+      launchParams: {
+        command: exePath,
+        args: [],
+        cwd: '/games/shadow-test',
+        env: {
+          yumeshelf_game_exe: '/evil/launch-shadow.exe',
+          Yumeshelf_Host_Pid: '1337',
+        },
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    expect(capturedEnv).toBeDefined();
+    const env = capturedEnv!;
+    expect(env.YUMESHELF_GAME_EXE).toBe(exePath);
+    expect(env.YUMESHELF_GAME_DIR).toBe('/games/shadow-test');
+    expect(env.YUMESHELF_GAME_KEY).toBe('g-shadow');
+    expect(env.YUMESHELF_HOST_PID).toBe(String(process.pid));
+
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_GAME_EXE')).toEqual([
+      'YUMESHELF_GAME_EXE',
+    ]);
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_GAME_DIR')).toEqual([
+      'YUMESHELF_GAME_DIR',
+    ]);
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_GAME_KEY')).toEqual([
+      'YUMESHELF_GAME_KEY',
+    ]);
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_HOST_PID')).toEqual([
+      'YUMESHELF_HOST_PID',
+    ]);
+
+    await harness.service.dispose();
+  });
 });

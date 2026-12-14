@@ -164,7 +164,7 @@ export function AddonsManagerModal({
 
   const [searchInput, setSearchInput] = useState('');
   const [committedSearch, setCommittedSearch] = useState('');
-  const [selectedEngine, setSelectedEngine] = useState('');
+  const [selectedEngine, setSelectedEngine] = useState(gameKey ? detectedGameEngine : '');
   const [useGamePreFilter, setUseGamePreFilter] = useState(Boolean(gameKey));
 
   const latestSearchInputRef = useRef('');
@@ -210,7 +210,7 @@ export function AddonsManagerModal({
       setDetailInitialSubTab(undefined);
     }
     setUseGamePreFilter(Boolean(gameKey));
-    setSelectedEngine('');
+    setSelectedEngine(gameKey ? detectedGameEngine : '');
     setSearchInput('');
     latestSearchInputRef.current = '';
     setCommittedSearch('');
@@ -220,6 +220,7 @@ export function AddonsManagerModal({
     isOpen,
     defaultTab,
     gameKey,
+    detectedGameEngine,
     focusAddonId,
     initialDetailSubTab,
     clearEmptyGrace,
@@ -461,13 +462,6 @@ export function AddonsManagerModal({
     await manager.importLocalArchive();
   };
 
-  const showPreFilterChip = Boolean(
-    useGamePreFilter && gameKey && (detectedGameEngine || catalogCompatibility)
-  );
-  const preFilterChipLabel = detectedGameEngine
-    ? formatTemplate(strings.addons_engine_prefilter_chip, { engine: detectedGameEngine })
-    : gameDisplayName;
-
   return (
     <Modal
       modalType="addons-manager"
@@ -609,7 +603,10 @@ export function AddonsManagerModal({
                   className="addons-engine-select"
                   aria-label={strings.addons_engine_filter_aria}
                   value={selectedEngine}
-                  onChange={(e) => setSelectedEngine(e.target.value)}
+                  onChange={(e) => {
+                    setUseGamePreFilter(false);
+                    setSelectedEngine(e.target.value);
+                  }}
                 >
                   <option value="">{strings.addons_engine_filter_all}</option>
                   {availableEngines.map((engine) => (
@@ -630,22 +627,6 @@ export function AddonsManagerModal({
                     : strings.addons_import_local_archive}
                 </button>
               </div>
-
-              {showPreFilterChip && (
-                <div className="addons-chip-row">
-                  <span className="addons-filter-chip" data-testid="addons-engine-prefilter-chip">
-                    <span>{preFilterChipLabel}</span>
-                    <button
-                      type="button"
-                      className="addons-filter-chip-clear"
-                      aria-label={strings.addons_engine_prefilter_clear}
-                      onClick={() => setUseGamePreFilter(false)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                </div>
-              )}
 
               {manager.catalogState.status === 'ready' && manager.catalogState.data.offline && (
                 <div className="addons-banner" role="status" data-testid="addons-offline-banner">

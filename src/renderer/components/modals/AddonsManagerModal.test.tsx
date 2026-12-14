@@ -293,8 +293,10 @@ describe('AddonsManagerModal', () => {
     // Offline banner visible
     expect(screen.getByTestId('addons-offline-banner')).toBeInTheDocument();
 
-    // Engine pre-filter active: Alpha and Future shown, Beta hidden
-    expect(screen.getByTestId('addons-engine-prefilter-chip')).toHaveTextContent('Engine: Unity');
+    // Engine dropdown pre-selected to Unity (no separate chip): Alpha and Future shown, Beta hidden
+    const engineSelect = screen.getByRole('combobox', { name: 'Filter by game engine' });
+    expect(engineSelect).toHaveValue('Unity');
+    expect(screen.queryByTestId('addons-engine-prefilter-chip')).toBeNull();
     expect(screen.getByTestId('marketplace-row-addon-alpha')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-row-addon-future')).toBeInTheDocument();
     expect(screen.queryByTestId('marketplace-row-addon-beta')).toBeNull();
@@ -311,9 +313,14 @@ describe('AddonsManagerModal', () => {
     fireEvent.click(futureInstallBtn);
     expect(api.installAddon).not.toHaveBeenCalled();
 
-    // Clear engine pre-filter chip -> Beta appears
-    fireEvent.click(screen.getByRole('button', { name: 'Clear engine filter' }));
-    expect(screen.queryByTestId('addons-engine-prefilter-chip')).toBeNull();
+    // Switching engine dropdown to RPGM clears game pre-filter -> Beta shown, Unity-only Alpha hidden
+    fireEvent.change(engineSelect, { target: { value: 'RPGM' } });
+    expect(screen.getByTestId('marketplace-row-addon-beta')).toBeInTheDocument();
+    expect(screen.queryByTestId('marketplace-row-addon-alpha')).toBeNull();
+
+    // Switching engine dropdown to All Engines -> both Alpha and Beta appear
+    fireEvent.change(engineSelect, { target: { value: '' } });
+    expect(screen.getByTestId('marketplace-row-addon-alpha')).toBeInTheDocument();
     expect(screen.getByTestId('marketplace-row-addon-beta')).toBeInTheDocument();
 
     // Search by author (debounced)

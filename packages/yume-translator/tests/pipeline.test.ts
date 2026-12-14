@@ -369,4 +369,62 @@ describe('TranslationPipeline', () => {
       /UI callback exploded/
     );
   });
+
+  it('separates mixed-script inputs into homogeneous script chunks before provider dispatch', async () => {
+    const receivedChunks: string[][] = [];
+    const provider: TranslationProvider = {
+      id: 'google-gtx',
+      limits: DEFAULT_LIMITS,
+      async translateChunk(texts) {
+        receivedChunks.push([...texts]);
+        return texts.map((t) => `tr:${t}`);
+      },
+      async testConnection() {
+        return { ok: true, latencyMs: 1 };
+      },
+    };
+
+    const pipeline = new TranslationPipeline({ provider });
+    const inputs = ['Switch 310', 'Switch 401', '鸡腿肉', '大块兽肉', 'ローカル1', 'Variable 1'];
+    const res = await pipeline.translateBatch(inputs, { targetLang: 'en' });
+
+    assert.deepEqual(receivedChunks, [
+      ['Switch 310', 'Switch 401', 'Variable 1'],
+      ['鸡腿肉', '大块兽肉'],
+      ['ローカル1'],
+    ]);
+    assert.equal(res['鸡腿肉'], 'tr:鸡腿肉');
+    assert.equal(res['大块兽肉'], 'tr:大块兽肉');
+    assert.equal(res['ローカル1'], 'tr:ローカル1');
+  });
+
+  it('does not cache suspicious non-target-script identity responses while preserving legitimate identity entries', async () => {
+    const { cache, store } = createMemoryCache();
+    const provider: TranslationProvider = {
+      id: 'google-gtx',
+      limits: DEFAULT_LIMITS,
+      async translateChunk(texts) {
+        return texts.map((t) => (t === '小块兽肉' ? 'small pieces of animal meat' : t));
+      },
+      async testConnection() {
+        return { ok: true, latencyMs: 1 };
+      },
+    };
+
+    const pipeline = new TranslationPipeline({ provider, cache });
+    await pipeline.translateBatch(['Switch 310', '鸡腿肉', '小块兽肉', 'ローカル1'], {
+      targetLang: 'en',
+    });
+
+    const cachedEn = store.get('en');
+    assert.ok(cachedEn);
+    assert.equal(cachedEn.get('Switch 310'), 'Switch 310');
+    assert.equal(cachedEn.get('小块兽肉'), 'small pieces of animal meat');
+    assert.equal(cachedEn.has('鸡腿肉'), false);
+    assert.equal(cachedEn.has('ローカル1'), false);
+
+    // Same Han text targeting zh-CN is a legitimate identity and should be cached
+    await pipeline.translateBatch(['鸡腿肉'], { targetLang: 'zh-CN' });
+    assert.equal(store.get('zh-CN')?.get('鸡腿肉'), '鸡腿肉');
+  });
 });

@@ -731,3 +731,63 @@ test('unmatched quarantine, adversarial path traversal containment, EBUSY retry,
         await fs.rm(userDataDir, { recursive: true, force: true });
     }
 });
+
+test('launchTrackedGame merges background-chromium onBeforeLaunch launchArgs into SessionJournal.runnerArgs in order', async () => {
+    const userDataDir = await makeTempUserData();
+    const app = { getPath: () => userDataDir };
+    const BrowserWindow = { getAllWindows: () => [] };
+    const libraryState = {
+        getDbFilePath: () => path.join(userDataDir, 'library_db.json')
+    };
+
+    const backgroundChromiumArgs = [
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows'
+    ];
+    const writtenJournals = [];
+
+    const manager = createPlaytimeSessionManager({
+        app,
+        BrowserWindow,
+        libraryState,
+        spawnHelper: () => process.pid,
+        writeSessionJournal: async (filePath, journal) => {
+            writtenJournals.push(journal);
+            await fs.writeFile(filePath, JSON.stringify(journal, null, 2));
+            return journal;
+        }
+    });
+
+    const unregister = manager.registerSessionLifecycleHook({
+        onBeforeLaunch: async () => ({
+            launchArgs: backgroundChromiumArgs
+        })
+    });
+
+    try {
+        await manager.initialize();
+        await manager.launchTrackedGame('game-nwjs', 'C:\\Games\\NWJS\\Game.exe', false, {
+            command: 'C:\\Games\\NWJS\\Game.exe',
+            args: ['--base-flag', '--lang=en'],
+            cwd: 'C:\\Games\\NWJS',
+            env: {},
+            runnerMode: 'native',
+            targetPlatform: 'windows'
+        });
+
+        assert.ok(writtenJournals.length >= 1, 'Expected at least one SessionJournal write');
+        const finalJournal = writtenJournals[writtenJournals.length - 1];
+        assert.deepEqual(finalJournal.runnerArgs, [
+            '--base-flag',
+            '--lang=en',
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows'
+        ]);
+    } finally {
+        unregister();
+        manager.dispose();
+        await fs.rm(userDataDir, { recursive: true, force: true });
+    }
+});

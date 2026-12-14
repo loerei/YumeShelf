@@ -9,6 +9,11 @@ export {
   type CreateTranslationProviderDeps,
 } from './factory.js';
 export { DEFAULT_BATCH_TIMEOUT_MS, TranslationPipeline } from './pipeline.js';
+export {
+  classifyScriptBucket,
+  isSuspiciousIdentityTranslation,
+  type ScriptBucket,
+} from './script-classification.js';
 export { AzureTranslatorProvider, type AzureProviderOptions } from './providers/azure.js';
 export { DeepLProvider, type DeepLProviderOptions } from './providers/deepl.js';
 export { GoogleGtxProvider, type GoogleGtxProviderOptions } from './providers/google-gtx.js';

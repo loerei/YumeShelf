@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isSuspiciousIdentityTranslation } from '@yumeshelf/translator';
 import type { TranslationCache } from '@yumeshelf/translator/types';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { resilientRename } from './fs-utils';
@@ -261,6 +262,10 @@ export class FileTranslationCache implements TranslationCache {
           if (DANGEROUS_KEYS.has(k)) continue;
           if (!isPlainObject(rawEntry)) continue;
           if (typeof rawEntry.v !== 'string') continue;
+          if (isSuspiciousIdentityTranslation(k, rawEntry.v, cleanLang)) {
+            needsMigrationPersist = true;
+            continue;
+          }
           const entryTs = typeof rawEntry.t === 'number' && Number.isFinite(rawEntry.t) ? rawEntry.t : ts;
           loadedEntries.push([k, { v: rawEntry.v, t: entryTs }]);
         }
@@ -329,6 +334,7 @@ export class FileTranslationCache implements TranslationCache {
       for (const [k, v] of iterable) {
         if (DANGEROUS_KEYS.has(k)) continue;
         if (typeof v !== 'string') continue;
+        if (isSuspiciousIdentityTranslation(k, v, cleanLang)) continue;
         map.delete(k);
         map.set(k, { v, t: ts });
         mutated = true;

@@ -1,5 +1,10 @@
 import { TranslationError } from './errors.js';
 import { cancellableSleep } from './retry.js';
+import {
+  classifyScriptBucket,
+  isSuspiciousIdentityTranslation,
+  type ScriptBucket,
+} from './script-classification.js';
 import type {
   ProviderBatchLimits,
   TranslateBatchOptions,
@@ -65,39 +70,53 @@ function assignTranslatedEntry(
 }
 
 function partitionIntoChunks(items: readonly string[], limits: ProviderBatchLimits): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let currentChars = 0;
-  let currentEncodedBytes = 0;
-  const maxEncodedBytes = limits.maxEncodedBytesPerBatch;
-
+  const buckets = new Map<ScriptBucket, string[]>();
   for (const item of items) {
-    const itemChars = item.length;
-    const itemEncodedBytes = maxEncodedBytes !== undefined ? encodeURIComponent(item).length : 0;
-    const sepChars = current.length > 0 ? 1 : 0;
-    const sepEncodedBytes = current.length > 0 ? 3 : 0; // encodeURIComponent('\n') === '%0A' (3 bytes)
-
-    const exceedsItems = current.length >= limits.maxItemsPerBatch;
-    const exceedsChars = current.length > 0 && currentChars + sepChars + itemChars > limits.maxCharsPerBatch;
-    const exceedsBytes =
-      maxEncodedBytes !== undefined &&
-      current.length > 0 &&
-      currentEncodedBytes + sepEncodedBytes + itemEncodedBytes > maxEncodedBytes;
-
-    if (exceedsItems || exceedsChars || exceedsBytes) {
-      chunks.push(current);
-      current = [item];
-      currentChars = itemChars;
-      currentEncodedBytes = itemEncodedBytes;
-    } else {
-      current.push(item);
-      currentChars += sepChars + itemChars;
-      currentEncodedBytes += sepEncodedBytes + itemEncodedBytes;
+    const bucket = classifyScriptBucket(item);
+    let list = buckets.get(bucket);
+    if (!list) {
+      list = [];
+      buckets.set(bucket, list);
     }
+    list.push(item);
   }
 
-  if (current.length > 0) {
-    chunks.push(current);
+  const chunks: string[][] = [];
+  const maxEncodedBytes = limits.maxEncodedBytesPerBatch;
+
+  for (const bucketItems of buckets.values()) {
+    let current: string[] = [];
+    let currentChars = 0;
+    let currentEncodedBytes = 0;
+
+    for (const item of bucketItems) {
+      const itemChars = item.length;
+      const itemEncodedBytes = maxEncodedBytes !== undefined ? encodeURIComponent(item).length : 0;
+      const sepChars = current.length > 0 ? 1 : 0;
+      const sepEncodedBytes = current.length > 0 ? 3 : 0; // encodeURIComponent('\n') === '%0A' (3 bytes)
+
+      const exceedsItems = current.length >= limits.maxItemsPerBatch;
+      const exceedsChars = current.length > 0 && currentChars + sepChars + itemChars > limits.maxCharsPerBatch;
+      const exceedsBytes =
+        maxEncodedBytes !== undefined &&
+        current.length > 0 &&
+        currentEncodedBytes + sepEncodedBytes + itemEncodedBytes > maxEncodedBytes;
+
+      if (exceedsItems || exceedsChars || exceedsBytes) {
+        chunks.push(current);
+        current = [item];
+        currentChars = itemChars;
+        currentEncodedBytes = itemEncodedBytes;
+      } else {
+        current.push(item);
+        currentChars += sepChars + itemChars;
+        currentEncodedBytes += sepEncodedBytes + itemEncodedBytes;
+      }
+    }
+
+    if (current.length > 0) {
+      chunks.push(current);
+    }
   }
 
   return chunks;
@@ -320,7 +339,9 @@ export class TranslationPipeline {
           for (let i = 0; i < chunk.length; i += 1) {
             const sanitized = chunk[i];
             const value = translated[i];
-            cacheEntries.set(sanitized, value);
+            if (!isSuspiciousIdentityTranslation(sanitized, value, options.targetLang)) {
+              cacheEntries.set(sanitized, value);
+            }
             assignTranslatedEntry(results, sanitized, value, rawVariantsBySanitized);
             assignTranslatedEntry(partial, sanitized, value, rawVariantsBySanitized);
           }

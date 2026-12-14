@@ -479,7 +479,7 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     assert.equal(installed.selectedVariant, undefined);
     assert.equal(installed.installDir, '/addons/background-chromium');
     assert.equal(await fs.exists('/addons/background-chromium/manifest.json'), true);
-    const savedV1 = JSON.parse(await fs.readFile('/addons/background-chromium/manifest.json', 'utf8')) as AddonManifest;
+    const savedV1 = JSON.parse(String(await fs.readFile('/addons/background-chromium/manifest.json', 'utf8'))) as AddonManifest;
     assert.equal(savedV1.version, '1.0.0');
     assert.equal((await store.load()).addons.find((a) => a.id === 'background-chromium')?.version, '1.0.0');
 

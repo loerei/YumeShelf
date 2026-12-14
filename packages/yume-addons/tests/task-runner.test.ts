@@ -613,4 +613,42 @@ describe('TaskRunnerService', () => {
       assert.ok(!serialized.includes('alice'));
     }
   });
+
+  it('resolves Windows drive-letter addonDir entryPoint without cwd corruption', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('C:/Users/Alice/addons/task-win32', { recursive: true });
+    await fs.writeFile('C:/Users/Alice/addons/task-win32/worker.exe', 'exe');
+
+    const spawned: string[] = [];
+    let child!: MockChild;
+    const runner = new TaskRunnerService({
+      fs,
+      spawnFn: (cmd) => {
+        spawned.push(cmd);
+        child = createMockChild(9191);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const events: AddonTaskEvent[] = [];
+    runner.onTaskEvent((ev) => events.push(ev));
+
+    runner.enqueue(
+      makeRequest({
+        addonId: 'task-win32',
+        addonDir: 'C:\\Users\\Alice\\addons\\task-win32',
+        entryPoint: 'worker.exe',
+      })
+    );
+    await flushMicrotasks();
+
+    assert.deepEqual(spawned, ['C:/Users/Alice/addons/task-win32/worker.exe']);
+    child.exitCode = 0;
+    child.emit('close', 0, null);
+    await flushMicrotasks();
+
+    const terminal = events[events.length - 1].task;
+    assert.equal(terminal.status, 'completed');
+    await runner.dispose();
+  });
 });

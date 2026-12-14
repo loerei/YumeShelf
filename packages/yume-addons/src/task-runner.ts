@@ -1,13 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import * as path from 'node:path';
 import {
   DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
   type KillTreeFn,
 } from './companion-supervisor.js';
 import { AddonError, isAddonError, type AddonErrorCode } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
-import { isStrictlyContained } from './lifecycle-engine.js';
+import { isStrictlyContained, resolveCrossPlatformPath, toPosixPath } from './path-utils.js';
 import {
   LineBufferedProgressParser,
   MAX_TASK_STEP_CHARS,
@@ -116,11 +115,6 @@ interface ActiveEntry {
   lastProgressEmitAt: number;
   pendingProgressEmit: boolean;
   redactSecrets: (text: string) => string;
-}
-
-function toPosix(p: string): string {
-  const normalized = p.replace(/\\/g, '/');
-  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
 
 function getErrCode(err: unknown): string | undefined {
@@ -655,11 +649,9 @@ export class TaskRunnerService implements AsyncDisposable {
     let addonDirReal: string;
     let entryReal: string;
     try {
-      addonDirReal = toPosix(await this.fs.realpath(request.addonDir));
-      const candidate = toPosix(
-        path.posix.resolve(addonDirReal, request.entryPoint.replace(/\\/g, '/'))
-      );
-      entryReal = toPosix(await this.fs.realpath(candidate));
+      addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+      const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+      entryReal = toPosixPath(await this.fs.realpath(candidate));
     } catch (err) {
       if (entry.cancelling || this.isDisposed) {
         finalize({ status: 'cancelled' });

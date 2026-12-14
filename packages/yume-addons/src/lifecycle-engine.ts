@@ -1,7 +1,15 @@
 import * as path from 'node:path';
 import { AddonError, ShimFileCollisionError, isAddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
+import {
+  dirnameCrossPlatform,
+  isStrictlyContained,
+  resolveCrossPlatformPath,
+  toPosixPath,
+} from './path-utils.js';
 import { NOOP_LOGGER, safeLog, type AddonLogger, type AddonManifest } from './types.js';
+
+export { isStrictlyContained };
 
 export const SESSION_FILE_NAME = '.yumeshelf-session.json';
 export const BACKUP_FILE_SUFFIX = '.yumeshelf-bak';
@@ -42,22 +50,10 @@ interface SessionJournal {
   readonly createdDirs: readonly string[];
 }
 
-function toPosix(p: string): string {
-  const normalized = p.replace(/\\/g, '/');
-  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
-}
-
 function getErrCode(err: unknown): string | undefined {
   return typeof err === 'object' && err !== null && 'code' in err
     ? String((err as { code?: unknown }).code)
     : undefined;
-}
-
-export function isStrictlyContained(rootReal: string, targetReal: string): boolean {
-  const normRoot = toPosix(rootReal);
-  const normTarget = toPosix(targetReal);
-  const rel = path.posix.relative(normRoot, normTarget);
-  return rel !== '' && !rel.startsWith('..') && !path.posix.isAbsolute(rel);
 }
 
 async function assertTargetContainment(
@@ -66,8 +62,8 @@ async function assertTargetContainment(
   targetPath: string,
   operation: string
 ): Promise<void> {
-  const normGameDir = toPosix(gameDirReal);
-  const normTarget = toPosix(path.posix.resolve(normGameDir, targetPath.replace(/\\/g, '/')));
+  const normGameDir = toPosixPath(gameDirReal);
+  const normTarget = resolveCrossPlatformPath(normGameDir, targetPath);
   const gameDirBasename = path.posix.basename(normGameDir);
 
   if (!isStrictlyContained(normGameDir, normTarget)) {
@@ -87,7 +83,7 @@ async function assertTargetContainment(
           gameDirBasename,
         });
       }
-      const currReal = toPosix(await fs.realpath(curr));
+      const currReal = toPosixPath(await fs.realpath(curr));
       if (currReal !== normGameDir && !isStrictlyContained(normGameDir, currReal)) {
         throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Resolved ancestor escapes gameDir: "${curr}"`, {
           operation,
@@ -105,7 +101,7 @@ async function assertTargetContainment(
           { cause: err }
         );
       }
-      const parent = path.posix.dirname(curr);
+      const parent = dirnameCrossPlatform(curr);
       if (parent === curr) break;
       curr = parent;
     }
@@ -137,8 +133,8 @@ export class AddonLifecycleEngine {
     gameDir: string,
     enabledAddons: readonly EnabledAddonInput[]
   ): Promise<PreparedLaunchPlan> {
-    const normGameDir = toPosix(gameDir);
-    const sessionPath = `${normGameDir}/${SESSION_FILE_NAME}`;
+    const normGameDir = toPosixPath(gameDir);
+    const sessionPath = resolveCrossPlatformPath(normGameDir, SESSION_FILE_NAME);
 
     // Phase 1: Stale Recovery
     if (await this.fs.exists(sessionPath)) {
@@ -150,7 +146,7 @@ export class AddonLifecycleEngine {
     }
 
     // Phase 2: Zero-Mutation Pre-Flight Validation
-    const gameDirReal = toPosix(await this.fs.realpath(normGameDir));
+    const gameDirReal = toPosixPath(await this.fs.realpath(normGameDir));
     const launchArgs: string[] = [];
     const launchEnv: Record<string, string> = {};
     const companions: CompanionLaunchSpec[] = [];
@@ -179,14 +175,14 @@ export class AddonLifecycleEngine {
       if ((manifest.strategy === 'companion' || manifest.strategy === 'composite') && variant?.entryPoint) {
         companions.push({
           addonId: manifest.id,
-          addonDir: toPosix(installDir),
+          addonDir: toPosixPath(installDir),
           entryPoint: variant.entryPoint,
           args: variant.companionArgs ?? [],
         });
       }
 
       if ((manifest.strategy === 'shim' || manifest.strategy === 'composite') && variant?.shimFiles) {
-        const addonDirReal = toPosix(await this.fs.realpath(installDir));
+        const addonDirReal = toPosixPath(await this.fs.realpath(installDir));
 
         for (const relShim of variant.shimFiles) {
           const { nfc, key } = this.normalizeCollisionKey(relShim);
@@ -196,7 +192,7 @@ export class AddonLifecycleEngine {
           }
           seenTargets.set(key, manifest.id);
 
-          const srcPath = `${toPosix(installDir)}/${nfc}`;
+          const srcPath = resolveCrossPlatformPath(installDir, nfc);
           try {
             const srcLstat = await this.fs.lstat(srcPath);
             if (srcLstat.isSymbolicLink()) {
@@ -205,7 +201,7 @@ export class AddonLifecycleEngine {
                 gameDirBasename: path.posix.basename(gameDirReal),
               });
             }
-            const srcReal = toPosix(await this.fs.realpath(srcPath));
+            const srcReal = toPosixPath(await this.fs.realpath(srcPath));
             if (!isStrictlyContained(addonDirReal, srcReal)) {
               throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim source "${relShim}" escapes addonDir`, {
                 operation: 'lifecycle.validateSource',
@@ -222,7 +218,7 @@ export class AddonLifecycleEngine {
             );
           }
 
-          const targetPath = `${gameDirReal}/${nfc}`;
+          const targetPath = resolveCrossPlatformPath(gameDirReal, nfc);
           await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
           copyPlan.push({ addonId: manifest.id, srcPath, targetPath, relPath: nfc });
         }
@@ -241,12 +237,12 @@ export class AddonLifecycleEngine {
       }
 
       // Walk up parent directories that do not yet exist
-      let dir = path.posix.dirname(item.targetPath);
+      let dir = dirnameCrossPlatform(item.targetPath);
       const missingAncestors: string[] = [];
       while (dir !== gameDirReal && isStrictlyContained(gameDirReal, dir)) {
         if (await this.fs.exists(dir)) break;
         missingAncestors.push(dir);
-        dir = path.posix.dirname(dir);
+        dir = dirnameCrossPlatform(dir);
       }
       for (let i = missingAncestors.length - 1; i >= 0; i--) {
         createdDirsSet.add(missingAncestors[i]);
@@ -317,9 +313,9 @@ export class AddonLifecycleEngine {
   }
 
   async cleanupSession(gameDir: string): Promise<void> {
-    const normGameDir = toPosix(gameDir);
-    const gameDirReal = toPosix(await this.fs.realpath(normGameDir));
-    const sessionPath = `${gameDirReal}/${SESSION_FILE_NAME}`;
+    const normGameDir = toPosixPath(gameDir);
+    const gameDirReal = toPosixPath(await this.fs.realpath(normGameDir));
+    const sessionPath = resolveCrossPlatformPath(gameDirReal, SESSION_FILE_NAME);
 
     let rawText: string;
     try {
@@ -399,12 +395,12 @@ export class AddonLifecycleEngine {
       await assertTargetContainment(this.fs, gameDirReal, p, 'lifecycle.cleanupContainment');
     }
 
-    const backedUpSet = new Set(backedUpFiles.map((p) => toPosix(path.posix.resolve(gameDirReal, p))));
+    const backedUpSet = new Set(backedUpFiles.map((p) => resolveCrossPlatformPath(gameDirReal, p)));
 
     // Crash-safe colliding-path rollback invariant:
     // For backedUpFiles: restore from .yumeshelf-bak if present; if ENOENT, leave target untouched!
     for (const p of backedUpFiles) {
-      const target = toPosix(path.posix.resolve(gameDirReal, p));
+      const target = resolveCrossPlatformPath(gameDirReal, p);
       const bakPath = `${target}${BACKUP_FILE_SUFFIX}`;
       await assertTargetContainment(this.fs, gameDirReal, bakPath, 'lifecycle.restoreBackup');
       try {
@@ -417,7 +413,7 @@ export class AddonLifecycleEngine {
 
     // Only unlink deployedFiles that are NOT in backedUpFiles
     for (const p of deployedFiles) {
-      const target = toPosix(path.posix.resolve(gameDirReal, p));
+      const target = resolveCrossPlatformPath(gameDirReal, p);
       if (backedUpSet.has(target)) continue;
       try {
         await this.fs.unlink(target);
@@ -428,7 +424,7 @@ export class AddonLifecycleEngine {
 
     // Remove empty createdDirs in reverse depth-first order
     const sortedDirs = [...createdDirs]
-      .map((d) => toPosix(path.posix.resolve(gameDirReal, d)))
+      .map((d) => resolveCrossPlatformPath(gameDirReal, d))
       .sort((a, b) => b.split('/').length - a.split('/').length);
     for (const dir of sortedDirs) {
       try {
@@ -513,8 +509,8 @@ export class AddonLifecycleEngine {
 
   async recoverCrashedSessions(targetDirs: readonly string[]): Promise<void> {
     for (const dir of targetDirs) {
-      const normDir = toPosix(dir);
-      const sessionPath = `${normDir}/${SESSION_FILE_NAME}`;
+      const normDir = toPosixPath(dir);
+      const sessionPath = resolveCrossPlatformPath(normDir, SESSION_FILE_NAME);
       if (await this.fs.exists(sessionPath)) {
         await this.cleanupSession(normDir);
       }

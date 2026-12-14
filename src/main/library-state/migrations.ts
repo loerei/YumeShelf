@@ -15,12 +15,22 @@ import {
   getFolderBaseName
 } from '../../shared/path-subsumption';
 import { buildLogicalGameId, mergeGameAddons, normalizeGameAddons } from './continuity';
-import { resolveBundleRoot } from '@yumeshelf/engine';
-import type { GameAddonConfig } from '@yumeshelf/addons';
+import {
+  mapStoredEngineToCompatibilityInput,
+  matchesEngineCompatibility,
+  resolveBundleRoot
+} from '@yumeshelf/engine';
+import type { EngineCompatibilityRules, GameAddonConfig } from '@yumeshelf/addons';
 import type { LibraryContext } from './index';
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 export const MAX_COMMITTED_SESSION_IDS = 200;
+
+const CHROMIUM_BACKGROUND_ADDON_ID = 'background-chromium';
+const CHROMIUM_BACKGROUND_COMPATIBILITY: EngineCompatibilityRules = [
+  { tag: 'RPGM', variants: ['mv', 'mz'] },
+  'HTML'
+];
 
 export type ArchivedGameReason =
   | 'missing-on-scan'
@@ -40,7 +50,6 @@ export interface StoredGameRecord {
   favorite?: boolean;
   playtime?: number;
   lastPlayed?: number;
-  runInBackground?: boolean;
   autoTranslate?: boolean;
   addons?: GameAddonConfig[];
   dateAdded?: number;
@@ -117,7 +126,6 @@ function mergeCanonicalGameRecord(
     favorite: !!(existing.favorite || record.favorite),
     manual: !!(existing.manual || record.manual),
     autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
-    runInBackground: !!(existing.runInBackground || record.runInBackground),
     engine: existing.engine || record.engine || null,
     platform: existing.platform || record.platform,
     exePath: existing.manual
@@ -153,6 +161,11 @@ function mergeCanonicalGameRecord(
       record.dateAdded || Date.now()
     )
   };
+  if (Boolean(existing.runInBackground || record.runInBackground)) {
+    merged.runInBackground = true;
+  } else {
+    delete merged.runInBackground;
+  }
   const mergedAddons = mergeGameAddons(existing.addons, record.addons);
   if (mergedAddons) {
     merged.addons = mergedAddons;
@@ -432,7 +445,6 @@ export async function canonicalizeStoredGames(
           lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
           favorite: !!(existing.favorite || record.favorite),
           autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
-          runInBackground: !!(existing.runInBackground || record.runInBackground),
           customName: !!(existing.customName || record.customName),
           name: existing.customName
             ? existing.name
@@ -449,6 +461,11 @@ export async function canonicalizeStoredGames(
             record.dateAdded || Date.now()
           )
         };
+        if (Boolean(existing.runInBackground || record.runInBackground)) {
+          mergedUncontained.runInBackground = true;
+        } else {
+          delete mergedUncontained.runInBackground;
+        }
         const mergedUncontainedAddons = mergeGameAddons(existing.addons, record.addons);
         if (mergedUncontainedAddons) {
           mergedUncontained.addons = mergedUncontainedAddons;
@@ -563,7 +580,6 @@ export async function canonicalizeStoredGames(
           favorite: !!(existing.favorite || record.favorite),
           manual: !!(existing.manual || record.manual),
           autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
-          runInBackground: !!(existing.runInBackground || record.runInBackground),
           customName: !!(existing.customName || record.customName),
           name: existing.customName
             ? existing.name
@@ -575,6 +591,11 @@ export async function canonicalizeStoredGames(
           saveFolderOverride: existing.saveFolderOverride || record.saveFolderOverride,
           dateAdded: Math.min(existing.dateAdded || now, record.dateAdded || now)
         };
+        if (Boolean(existing.runInBackground || record.runInBackground)) {
+          mergedArchived.runInBackground = true;
+        } else {
+          delete mergedArchived.runInBackground;
+        }
         const mergedArchivedAddons = mergeGameAddons(existing.addons, record.addons);
         if (mergedArchivedAddons) {
           mergedArchived.addons = mergedArchivedAddons;
@@ -808,9 +829,6 @@ export const migrationM0to1: StorageMigrationFunction = async (
           favorite: Boolean(existingRecord.favorite || record.favorite),
           manual: Boolean(existingRecord.manual || record.manual),
           autoTranslate: Boolean(existingRecord.autoTranslate || record.autoTranslate),
-          runInBackground: Boolean(
-            existingRecord.runInBackground || record.runInBackground
-          ),
           engine: existingRecord.engine || record.engine || null,
           platform: existingRecord.platform || record.platform,
           exePath: existingRecord.manual
@@ -841,6 +859,11 @@ export const migrationM0to1: StorageMigrationFunction = async (
             record.dateAdded || Date.now()
           )
         };
+        if (Boolean(existingRecord.runInBackground || record.runInBackground)) {
+          mergedM0.runInBackground = true;
+        } else {
+          delete mergedM0.runInBackground;
+        }
         const mergedM0Addons = mergeGameAddons(existingRecord.addons, record.addons);
         if (mergedM0Addons) {
           mergedM0.addons = mergedM0Addons;
@@ -943,10 +966,58 @@ export const migrationM2to3: StorageMigrationFunction = async (db: any) => {
   return db;
 };
 
+function migrateRecordRunInBackgroundToAddon(record: Record<string, any>): void {
+  if (
+    record.runInBackground === true &&
+    matchesEngineCompatibility(
+      mapStoredEngineToCompatibilityInput(record.engine),
+      CHROMIUM_BACKGROUND_COMPATIBILITY
+    )
+  ) {
+    const normalizedExisting = normalizeGameAddons(record.addons) ?? [];
+    const alreadyConfigured = normalizedExisting.some(
+      (entry) => entry.addonId === CHROMIUM_BACKGROUND_ADDON_ID
+    );
+    const nextAddons = alreadyConfigured
+      ? normalizedExisting
+      : normalizeGameAddons([
+          ...normalizedExisting,
+          { addonId: CHROMIUM_BACKGROUND_ADDON_ID, enabled: true }
+        ]);
+    if (nextAddons) {
+      record.addons = nextAddons;
+    }
+  }
+  delete record.runInBackground;
+}
+
+export const migrationM3to4: StorageMigrationFunction = async (db: any) => {
+  if (isPlainObject(db.games)) {
+    for (const [key, record] of Object.entries(db.games)) {
+      if (!isSafeRecordKey(key) || !isPlainObject(record)) {
+        continue;
+      }
+      migrateRecordRunInBackgroundToAddon(record as Record<string, any>);
+    }
+  }
+
+  if (isPlainObject(db.archivedGames)) {
+    for (const [key, record] of Object.entries(db.archivedGames)) {
+      if (!isSafeRecordKey(key) || !isPlainObject(record)) {
+        continue;
+      }
+      migrateRecordRunInBackgroundToAddon(record as Record<string, any>);
+    }
+  }
+
+  return db;
+};
+
 const BASELINE_MIGRATIONS: Record<number, StorageMigrationFunction> = {
   1: migrationM0to1,
   2: migrationM1to2,
-  3: migrationM2to3
+  3: migrationM2to3,
+  4: migrationM3to4
 };
 
 const MIGRATIONS: Record<number, StorageMigrationFunction> = {

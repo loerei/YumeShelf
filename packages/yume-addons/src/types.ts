@@ -180,6 +180,8 @@ export interface AddonManifestBase {
   readonly name: string;
   readonly version: string;
   readonly author: string;
+  readonly authorUrl?: string;
+  readonly repositoryUrl?: string;
   readonly description: string;
   readonly engineCompatibility: EngineCompatibilityRules;
   readonly category: AddonCategory;

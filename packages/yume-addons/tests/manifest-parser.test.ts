@@ -560,4 +560,38 @@ describe('parseAddonManifest', () => {
       (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
     );
   });
+
+  it('validates optional authorUrl and repositoryUrl as strict https: URLs', () => {
+    const withLinks = parseAddonManifest(
+      makeBaseManifest({
+        authorUrl: 'https://github.com/loerei',
+        repositoryUrl: 'https://github.com/yumeshelf/addon-background-win32',
+      })
+    );
+    assert.equal(withLinks.authorUrl, 'https://github.com/loerei');
+    assert.equal(withLinks.repositoryUrl, 'https://github.com/yumeshelf/addon-background-win32');
+
+    const withoutLinks = parseAddonManifest(makeBaseManifest());
+    assert.equal(withoutLinks.authorUrl, undefined);
+    assert.equal(withoutLinks.repositoryUrl, undefined);
+
+    for (const field of ['authorUrl', 'repositoryUrl'] as const) {
+      for (const bad of [
+        'http://github.com/loerei',
+        'javascript:alert(1)',
+        'file:///C:/Windows/System32/calc.exe',
+        'data:text/html,hi',
+        '',
+        '   ',
+        'not-a-url',
+        123,
+      ]) {
+        assert.throws(
+          () => parseAddonManifest(makeBaseManifest({ [field]: bad })),
+          (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+          `Expected ${field}=${String(bad)} to be rejected`
+        );
+      }
+    }
+  });
 });

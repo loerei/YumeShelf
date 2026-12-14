@@ -846,6 +846,9 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
     }
   }
 
+  const authorUrl = obj.authorUrl !== undefined ? assertHttpsUrl(obj.authorUrl, 'authorUrl') : undefined;
+  const repositoryUrl =
+    obj.repositoryUrl !== undefined ? assertHttpsUrl(obj.repositoryUrl, 'repositoryUrl') : undefined;
   const readmeUrl = obj.readmeUrl !== undefined ? assertHttpsUrl(obj.readmeUrl, 'readmeUrl') : undefined;
   const changelogUrl = obj.changelogUrl !== undefined ? assertHttpsUrl(obj.changelogUrl, 'changelogUrl') : undefined;
   const engineCompatibility = parseEngineCompatibility(obj.engineCompatibility);
@@ -870,6 +873,8 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
     name,
     version,
     author,
+    ...(authorUrl !== undefined ? { authorUrl } : {}),
+    ...(repositoryUrl !== undefined ? { repositoryUrl } : {}),
     description,
     engineCompatibility,
     category,

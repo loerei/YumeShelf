@@ -29,6 +29,18 @@ export function getSafeAddonIconDataUrl(raw?: string | null): string | null {
   return SAFE_RASTER_DATA_URI_RE.test(trimmed) ? trimmed : null;
 }
 
+function getSafeHttpsUrl(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface AddonDetailViewProps {
   readonly addonId: string;
   readonly gameKey?: string;
@@ -99,6 +111,12 @@ export function AddonDetailView({
   const displayVersion = installedRecord?.version || catalogManifest?.version || '';
   const author = manifest?.author || '';
   const safeIconUrl = getSafeAddonIconDataUrl(iconDataUrl);
+  const safeAuthorUrl = getSafeHttpsUrl(
+    installedRecord?.manifest?.authorUrl ?? catalogManifest?.authorUrl
+  );
+  const safeRepositoryUrl = getSafeHttpsUrl(
+    installedRecord?.manifest?.repositoryUrl ?? catalogManifest?.repositoryUrl
+  );
   const safeReadmeUrl =
     manifest?.readmeUrl && isValidHttpOrHttpsUrl(manifest.readmeUrl)
       ? manifest.readmeUrl.trim()
@@ -189,13 +207,44 @@ export function AddonDetailView({
 
           <div className="addons-row-meta">
             <div className="addons-row-header">
-              <span className="addons-row-title">{displayName}</span>
-              {displayVersion && <span className="addons-row-version">v{displayVersion}</span>}
-              {author && (
-                <span className="addons-row-author">
-                  {formatTemplate(strings.addons_by_author, { author })}
-                </span>
+              {safeRepositoryUrl ? (
+                <a
+                  href={safeRepositoryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="addons-row-title addons-row-link"
+                  data-testid="addon-detail-repo-link"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void handleOpenExternalUrl(safeRepositoryUrl);
+                  }}
+                >
+                  {displayName}
+                </a>
+              ) : (
+                <span className="addons-row-title">{displayName}</span>
               )}
+              {displayVersion && <span className="addons-row-version">v{displayVersion}</span>}
+              {author &&
+                (safeAuthorUrl ? (
+                  <a
+                    href={safeAuthorUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="addons-row-author addons-row-link"
+                    data-testid="addon-detail-author-link"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleOpenExternalUrl(safeAuthorUrl);
+                    }}
+                  >
+                    {formatTemplate(strings.addons_by_author, { author })}
+                  </a>
+                ) : (
+                  <span className="addons-row-author">
+                    {formatTemplate(strings.addons_by_author, { author })}
+                  </span>
+                ))}
             </div>
             {safeReadmeUrl && (
               <a

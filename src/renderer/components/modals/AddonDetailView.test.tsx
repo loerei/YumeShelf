@@ -163,6 +163,79 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     }
   });
 
+  it('renders clickable https: links for title (repositoryUrl) and author (authorUrl), falls back to catalogManifest, and rejects unsafe schemes', () => {
+    const openExternalUrl = vi.fn(async () => ({ ok: true }));
+    const api: Pick<ElectronAPI, 'openExternalUrl' | 'getAddonDoc'> = {
+      openExternalUrl,
+      getAddonDoc: vi.fn(async () => null),
+    };
+
+    const { rerender } = render(
+      <AddonDetailView
+        addonId="addon-alpha"
+        installedRecord={makeInstalled({ manifest: makeManifest({ author: 'loerei' }) })}
+        catalogManifest={makeManifest({
+          author: 'loerei',
+          authorUrl: 'https://github.com/loerei',
+          repositoryUrl: 'https://github.com/yumeshelf/addon-background-win32',
+        })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    const repoLink = screen.getByTestId('addon-detail-repo-link');
+    expect(repoLink).toHaveAttribute('href', 'https://github.com/yumeshelf/addon-background-win32');
+    expect(repoLink).toHaveTextContent('Alpha Translator');
+    fireEvent.click(repoLink);
+    expect(openExternalUrl).toHaveBeenCalledWith(
+      'https://github.com/yumeshelf/addon-background-win32'
+    );
+
+    const authorLink = screen.getByTestId('addon-detail-author-link');
+    expect(authorLink).toHaveAttribute('href', 'https://github.com/loerei');
+    expect(authorLink).toHaveTextContent('by loerei');
+    fireEvent.click(authorLink);
+    expect(openExternalUrl).toHaveBeenCalledWith('https://github.com/loerei');
+
+    // Non-https and unsafe schemes fall back to plain spans without links
+    for (const badUrl of [
+      'http://github.com/loerei',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,hi',
+    ]) {
+      rerender(
+        <AddonDetailView
+          addonId="addon-alpha"
+          catalogManifest={makeManifest({
+            author: 'loerei',
+            authorUrl: badUrl,
+            repositoryUrl: badUrl,
+          })}
+          appVersion="2.10.0"
+          electronAPI={api}
+          strings={STRINGS}
+          onInstall={vi.fn(async () => null)}
+          onUninstall={vi.fn(async () => true)}
+          onTogglePin={vi.fn(async () => true)}
+          onToggleAutoUpdate={vi.fn(async () => true)}
+          onSaveSettings={vi.fn(async () => true)}
+        />
+      );
+      expect(screen.queryByTestId('addon-detail-repo-link')).toBeNull();
+      expect(screen.queryByTestId('addon-detail-author-link')).toBeNull();
+      expect(screen.getByText('Alpha Translator')).toBeInTheDocument();
+      expect(screen.getByText('by loerei')).toBeInTheDocument();
+    }
+  });
+
   it('guards against out-of-order getAddonDoc responses, logs sanitized console.error on rejection, and retains focus on Retry with aria-disabled', async () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const docADeferred = createDeferred<string | null>();

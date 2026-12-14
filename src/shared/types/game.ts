@@ -24,7 +24,6 @@ export interface GameEntry {
   isRunning?: boolean;
   engine?: string | null;
   addons?: GameAddonConfig[];
-  runInBackground?: boolean;
   autoTranslate?: boolean;
   saveFolderOverride?: string | null;
   duplicateCount?: number;

@@ -22,7 +22,6 @@ const api = {
   getSaveFolder: (gameKey) => import_electron.ipcRenderer.invoke("get-save-folder", gameKey),
   setSaveFolderOverride: (data) => import_electron.ipcRenderer.invoke("set-save-folder-override", data),
   toggleFavorite: (gameKey) => import_electron.ipcRenderer.invoke("toggle-favorite", gameKey),
-  toggleRunInBackground: (gameKey) => import_electron.ipcRenderer.invoke("toggle-run-in-background", gameKey),
   openFolder: () => import_electron.ipcRenderer.send("open-folder"),
   getDefaultPath: () => import_electron.ipcRenderer.invoke("get-default-path"),
   getIcon: (path) => import_electron.ipcRenderer.invoke("get-icon", path),

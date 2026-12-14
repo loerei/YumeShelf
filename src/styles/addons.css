@@ -310,6 +310,17 @@
   color: var(--text-sub);
 }
 
+.addons-detail-doc-link {
+  flex-shrink: 0;
+}
+
+.addons-detail-desc {
+  font-size: 12px;
+  color: var(--text-sub);
+  line-height: 1.4;
+  margin: 0;
+}
+
 .addons-row-notice {
   font-size: 12px;
   color: var(--text-sub);

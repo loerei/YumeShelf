@@ -110,6 +110,7 @@ export function AddonDetailView({
   const displayName = manifest?.name || addonId;
   const displayVersion = installedRecord?.version || catalogManifest?.version || '';
   const author = manifest?.author || '';
+  const description = manifest?.description || catalogManifest?.description || '';
   const safeIconUrl = getSafeAddonIconDataUrl(iconDataUrl);
   const safeAuthorUrl = getSafeHttpsUrl(
     installedRecord?.manifest?.authorUrl ?? catalogManifest?.authorUrl
@@ -245,21 +246,26 @@ export function AddonDetailView({
                     {formatTemplate(strings.addons_by_author, { author })}
                   </span>
                 ))}
+              {safeReadmeUrl && (
+                <a
+                  href={safeReadmeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="addons-row-url addons-detail-doc-link"
+                  data-testid="addon-detail-readme-link"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void handleOpenExternalUrl(safeReadmeUrl);
+                  }}
+                >
+                  {strings.addons_detail_readme_link}
+                </a>
+              )}
             </div>
-            {safeReadmeUrl && (
-              <a
-                href={safeReadmeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="addons-row-url"
-                data-testid="addon-detail-readme-link"
-                onClick={(e) => {
-                  e.preventDefault();
-                  void handleOpenExternalUrl(safeReadmeUrl);
-                }}
-              >
-                {strings.addons_detail_readme_link}
-              </a>
+            {description && (
+              <p className="addons-detail-desc" data-testid="addon-detail-description">
+                {description}
+              </p>
             )}
           </div>
         </div>

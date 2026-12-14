@@ -204,6 +204,12 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     fireEvent.click(authorLink);
     expect(openExternalUrl).toHaveBeenCalledWith('https://github.com/loerei');
 
+    expect(screen.getByTestId('addon-detail-description')).toHaveTextContent(
+      'Translates Unity games.'
+    );
+    const readmeLink = screen.getByTestId('addon-detail-readme-link');
+    expect(readmeLink.closest('.addons-row-header')).not.toBeNull();
+
     // Non-https and unsafe schemes fall back to plain spans without links
     for (const badUrl of [
       'http://github.com/loerei',

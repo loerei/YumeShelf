@@ -6,7 +6,6 @@ const path = require('path');
 
 const { createPlaytimeSessionManager } = require('../dist/main/playtime-session-manager');
 const { isTransientSessionReadError, normalizeSessionJournal } = require('../dist/main/playtime-session-manager/journal');
-const { injectRunInBackgroundDll } = require('../dist/main/playtime-session-manager/injector');
 const { createLibraryState } = require('../dist/main/library-state');
 
 async function makeTempUserData() {
@@ -432,25 +431,13 @@ test('failure retention, loop isolation, failed-with-accrued vs failed-zero, and
     }
 });
 
-test('isTransientSessionReadError and injectRunInBackgroundDll pending_commit early exit', async (t) => {
+test('isTransientSessionReadError and normalizeSessionJournal env prototype filtering', async () => {
     assert.equal(isTransientSessionReadError({ code: 'EBUSY' }), true);
     assert.equal(isTransientSessionReadError({ code: 'EPERM' }), true);
     assert.equal(isTransientSessionReadError({ code: 'EACCES' }), true);
     assert.equal(isTransientSessionReadError({ code: 'ENOENT' }), true);
     assert.equal(isTransientSessionReadError(new SyntaxError('Unexpected end of JSON')), true);
     assert.equal(isTransientSessionReadError({ code: 'EIO' }), false);
-
-    let delayCalls = 0;
-    await injectRunInBackgroundDll(
-        {
-            app: { getAppPath: () => os.tmpdir() },
-            log: () => {},
-            readSessionJournal: async () => ({ status: 'pending_commit', rootPid: 0 }),
-            delay: async () => { delayCalls++; }
-        },
-        'dummy-journal.json'
-    );
-    assert.equal(delayCalls, 1);
 
     // Verify normalizeSessionJournal filters __proto__ from env
     const parsed = normalizeSessionJournal(
@@ -767,7 +754,7 @@ test('launchTrackedGame merges background-chromium onBeforeLaunch launchArgs int
 
     try {
         await manager.initialize();
-        await manager.launchTrackedGame('game-nwjs', 'C:\\Games\\NWJS\\Game.exe', false, {
+        await manager.launchTrackedGame('game-nwjs', 'C:\\Games\\NWJS\\Game.exe', {
             command: 'C:\\Games\\NWJS\\Game.exe',
             args: ['--base-flag', '--lang=en'],
             cwd: 'C:\\Games\\NWJS',

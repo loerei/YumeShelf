@@ -76,7 +76,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     selectSaveFolder: vi.fn(),
     setSaveFolderOverride: vi.fn(),
     toggleFavorite: vi.fn(),
-    toggleRunInBackground: vi.fn(),
     toggleAutoTranslate: vi.fn(),
     checkTranslationSupport: vi.fn(),
     startTranslationSync: vi.fn(),

@@ -192,7 +192,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
     });
 
     describe('createLibraryState addon actions, serialization & rollback', () => {
-        it('persists setGameAddonConfig and removeGameAddonConfig across logical groups, returns updated GameAddonConfig[], deletes addons property on last removal, and preserves autoTranslate/runInBackground', async () => {
+        it('persists setGameAddonConfig and removeGameAddonConfig across logical groups, returns updated GameAddonConfig[], deletes addons property on last removal, and preserves autoTranslate', async () => {
             const dbState: any = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
                 config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
@@ -200,14 +200,12 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                     'DupA/RJ999888': {
                         folderPath: 'D:/Games/DupA/RJ999888',
                         exePath: 'D:/Games/DupA/RJ999888/Game.exe',
-                        autoTranslate: true,
-                        runInBackground: true
+                        autoTranslate: true
                     },
                     'DupB/RJ999888': {
                         folderPath: 'D:/Games/DupB/RJ999888',
                         exePath: 'D:/Games/DupB/RJ999888/Game.exe',
-                        autoTranslate: true,
-                        runInBackground: true
+                        autoTranslate: true
                     }
                 },
                 archivedGames: {},
@@ -278,9 +276,7 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
 
             // Legacy flags must remain strictly untouched
             expect(dbState.games['DupA/RJ999888'].autoTranslate).toBe(true);
-            expect(dbState.games['DupA/RJ999888'].runInBackground).toBe(true);
             expect(dbState.games['DupB/RJ999888'].autoTranslate).toBe(true);
-            expect(dbState.games['DupB/RJ999888'].runInBackground).toBe(true);
         });
 
         it('rejects polluted keys, whitespace-only addonIds, array settings, and NaN/Infinity write payloads without invoking persistFn', async () => {
@@ -426,7 +422,6 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
                             folderPath: 'D:/Games/GameSingle',
                             exePath: 'D:/Games/GameSingle/Game.exe',
                             autoTranslate: true,
-                            runInBackground: false,
                             addons: [{ addonId: 'uninstalled-addon', enabled: true }]
                         },
                         GameMulti: {

@@ -44,7 +44,6 @@ function makeGame(overrides: Partial<GameEntry> = {}): GameEntry {
     favorite: overrides.favorite ?? false,
     playtime: overrides.playtime ?? 0,
     isRunning: overrides.isRunning ?? false,
-    runInBackground: overrides.runInBackground ?? false,
     autoTranslate: overrides.autoTranslate ?? false,
     ...overrides,
   };
@@ -81,7 +80,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true }),
     toggleAutoTranslate: vi.fn().mockResolvedValue(true),
     startTranslationSync: vi.fn().mockResolvedValue(undefined),
-    toggleRunInBackground: vi.fn().mockResolvedValue(true),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
     onGameStarted: vi.fn().mockReturnValue(() => {}),
@@ -428,7 +426,7 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     expect(screen.getAllByRole('dialog').length).toBe(1);
   });
 
-  it('executes card context menu actions (rename true/false/reject, reveal, open/set/reset save folder with AC 23 path sanitization, toggle-live-tl, tl-sync BCP-47 fallback & rejection, toggle-bg, launch, save-editor)', async () => {
+  it('executes card context menu actions (rename true/false/reject, reveal, open/set/reset save folder with AC 23 path sanitization, toggle-live-tl, tl-sync BCP-47 fallback & rejection, launch, save-editor)', async () => {
     const store = createUiRuntimeState();
     const storage = createMemoryStorage({
       yumeshelf_lang: 'invalid_lang_$$',
@@ -444,7 +442,6 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
             gameKey: 'g1',
             name: 'Alpha',
             exePath: 'C:\\Games\\g1\\Alpha.exe',
-            runInBackground: true,
             saveFolderOverride: 'C:\\CustomSaves\\g1',
           }),
         ],
@@ -577,12 +574,6 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
     expect(store.getSnapshot().allGames[0]?.autoTranslate).toBe(true);
 
-    openCardMenu();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Run in Background' }));
-    });
-    expect(store.getSnapshot().allGames[0]?.runInBackground).toBe(true);
-
     // 9. Sync Translations / Pre-Translate Game (BCP-47 invalid stored lang -> falls back to 'en', then second call rejects -> toast)
     openCardMenu();
     await act(async () => {
@@ -606,13 +597,12 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     expect(saveEditorToast).toContain('<USER_DIR>');
     expect(saveEditorToast).not.toContain('Bob');
 
-    // 11. Card double-click launches game with runInBackground preference
+    // 11. Card double-click launches game
     const cardEl = screen.getByRole('article');
     fireEvent.doubleClick(cardEl);
     expect(api.launchYume).toHaveBeenCalledWith({
       gameKey: 'g1',
       exePath: 'C:\\Games\\g1\\Alpha.exe',
-      runInBackground: true,
     });
   });
 

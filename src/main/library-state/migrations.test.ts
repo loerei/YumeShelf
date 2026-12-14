@@ -58,8 +58,8 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
   });
 
   describe('schema version register & test seams', () => {
-    it('declares CURRENT_SCHEMA_VERSION as 3', () => {
-      expect(CURRENT_SCHEMA_VERSION).toBe(3);
+    it('declares CURRENT_SCHEMA_VERSION as 4', () => {
+      expect(CURRENT_SCHEMA_VERSION).toBe(4);
     });
 
     it('registerMigrationForTest registers a migration and returns an unregister callback', async () => {
@@ -67,15 +67,17 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       const unregister = registerMigrationForTest(1, async (db: any) => ({ ...db, migrated: true }));
       const unregister2 = registerMigrationForTest(2, async (db: any) => db);
       const unregister3 = registerMigrationForTest(3, async (db: any) => db);
+      const unregister4 = registerMigrationForTest(4, async (db: any) => db);
 
       const initialDb = { schemaVersion: 0 };
       const migrated = await runStorageMigrations(initialDb, mockContext, 'win32');
-      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect((migrated as any).migrated).toBe(true);
 
       unregister();
       unregister2();
       unregister3();
+      unregister4();
 
       // After unregistering, running on v0 should fail fast
       await expect(runStorageMigrations({ schemaVersion: 0 }, mockContext, 'win32')).rejects.toThrow(
@@ -87,12 +89,12 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       const mockContext: any = {};
       registerMigrationForTest(1, async (db: any) => ({ ...db, test: 1 }));
       registerMigrationForTest(2, async (db: any) => ({ ...db, test: 2 }));
-      registerMigrationForTest(4, async (db: any) => ({ ...db, test: 4 }));
+      registerMigrationForTest(5, async (db: any) => ({ ...db, test: 5 }));
 
       resetMigrationsForTest();
 
-      await expect(runStorageMigrations({ schemaVersion: 3 }, mockContext, 'win32', 4)).rejects.toThrow(
-        'Missing migration step for schema version 4'
+      await expect(runStorageMigrations({ schemaVersion: 4 }, mockContext, 'win32', 5)).rejects.toThrow(
+        'Missing migration step for schema version 5'
       );
 
       const res = await runStorageMigrations({ schemaVersion: 0, config: { libraryPaths: [] } }, mockContext, 'win32', 1);
@@ -102,7 +104,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
   });
 
   describe('runStorageMigrations sequential runner', () => {
-    it('upgrades unversioned database (undefined or schemaVersion 0) to schemaVersion 3 with mock migration', async () => {
+    it('upgrades unversioned database (undefined or schemaVersion 0) to CURRENT_SCHEMA_VERSION with mock migration', async () => {
       const mockContext: any = {};
       registerMigrationForTest(1, async (db: any) => {
         return {
@@ -114,18 +116,18 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       // Test with undefined schemaVersion
       const dbUnversioned: any = { config: { libraryPaths: [] } };
       const res1 = await runStorageMigrations(dbUnversioned, mockContext, 'win32');
-      expect(res1.schemaVersion).toBe(3);
+      expect(res1.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(res1.games.gameA.name).toBe('Game A');
 
       // Test with schemaVersion 0
       const dbV0: any = { schemaVersion: 0, config: { libraryPaths: [] } };
       const res2 = await runStorageMigrations(dbV0, mockContext, 'win32');
-      expect(res2.schemaVersion).toBe(3);
+      expect(res2.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(res2.games.gameA.name).toBe('Game A');
 
       expect(logInfoSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Starting storage migrations:',
-        expect.objectContaining({ initialVersion: 0, targetVersion: 3 })
+        expect.objectContaining({ initialVersion: 0, targetVersion: CURRENT_SCHEMA_VERSION })
       );
       expect(logInfoSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Applied migration step:',
@@ -157,17 +159,17 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
     it('throws structured error if intermediate migration step is missing', async () => {
       const mockContext: any = {};
-      // Register step 1, omit step 4
+      // Register step 1, omit step 5
       registerMigrationForTest(1, async (db: any) => ({ ...db, step1: true }));
 
       const initialDb = { schemaVersion: 0 };
-      await expect(runStorageMigrations(initialDb, mockContext, 'win32', 4)).rejects.toThrow(
-        'Missing migration step for schema version 4'
+      await expect(runStorageMigrations(initialDb, mockContext, 'win32', 5)).rejects.toThrow(
+        'Missing migration step for schema version 5'
       );
 
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Missing migration function for schema version:',
-        expect.objectContaining({ currentVersion: 3, nextVersion: 4, targetVersion: 4 })
+        expect.objectContaining({ currentVersion: 4, nextVersion: 5, targetVersion: 5 })
       );
     });
 
@@ -182,7 +184,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       expect(logErrorSpy).toHaveBeenCalledWith(
         '[STORAGE_MIGRATIONS] Missing migration function for schema version:',
-        expect.objectContaining({ currentVersion: 0, nextVersion: 1, targetVersion: 3 })
+        expect.objectContaining({ currentVersion: 0, nextVersion: 1, targetVersion: CURRENT_SCHEMA_VERSION })
       );
     });
 
@@ -298,7 +300,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
       });
 
       const db = await state.loadDB();
-      expect(db.schemaVersion).toBe(3);
+      expect(db.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(db.games).toEqual({});
       expect(db.archivedGames).toEqual({});
       expect(db.committedSessionIds).toEqual([]);
@@ -455,7 +457,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       // Restore canonical database
       const canonicalDb = {
-        schemaVersion: 3,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         config: { libraryPaths: [], folderAliases: {} },
         games: { restored: { name: 'Restored' } },
         archivedGames: {},
@@ -465,7 +467,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       const recovered = await state.loadDB();
       expect(state.isDegraded()).toBe(false);
-      expect(recovered.schemaVersion).toBe(3);
+      expect(recovered.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect((recovered.games as any).restored.name).toBe('Restored');
 
       // Writes succeed
@@ -508,15 +510,15 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
         games: { ...db.games, migrated: true }
       }));
 
-      // 3. Load again -> migration executes, persists schemaVersion: 3 to disk, recovers
+      // 3. Load again -> migration executes, persists CURRENT_SCHEMA_VERSION to disk, recovers
       const recovered = await state.loadDB();
       expect(state.isDegraded()).toBe(false);
-      expect(recovered.schemaVersion).toBe(3);
+      expect(recovered.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect((recovered.games as any).migrated).toBe(true);
 
-      // Verify file on disk was persisted with schemaVersion 3
+      // Verify file on disk was persisted with CURRENT_SCHEMA_VERSION
       const fileOnDisk = JSON.parse(await fs.readFile(dbPath, 'utf8'));
-      expect(fileOnDisk.schemaVersion).toBe(3);
+      expect(fileOnDisk.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
 
       // Subsequent saveDB succeeds
       await state.saveDB({ ...recovered, savedAgain: true });
@@ -558,7 +560,7 @@ describe('Storage Schema Versioning & Migration Runner (Ticket 01.4.3.1.1)', () 
 
       expect(migrationCount).toBe(1);
       for (const res of results) {
-        expect(res.schemaVersion).toBe(3);
+        expect(res.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
         expect((res as any).migrated).toBe(true);
       }
       expect(state.isDegraded()).toBe(false);
@@ -1485,7 +1487,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect.objectContaining({
         dbFilePath: sanitizeUserPaths(dbPath),
         initialVersion: 0,
-        targetVersion: 3,
+        targetVersion: CURRENT_SCHEMA_VERSION,
         errorChain: expect.any(Array)
       })
     );
@@ -1504,7 +1506,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       };
 
       const migrated = await runStorageMigrations(v1Db, {} as any, 'win32');
-      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(migrated.games.omitted.es3Password).toBeUndefined();
       expect('es3Password' in migrated.games.omitted).toBe(false);
       expect(migrated.games.whitespace.es3Password).toBeUndefined();
@@ -1649,7 +1651,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
     it('options.loadDB ENOENT returns cold-start v3 on first load and enters degraded mode if ENOENT occurs after prior load', async () => {
       let mode: 'enoent' | 'loaded' = 'enoent';
       const loadedDb = {
-        schemaVersion: 3,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
         config: { libraryPaths: ['D:/Games'], folderAliases: {} },
         games: { g1: { folderPath: 'D:/Games/G1', exePath: 'D:/Games/G1/Game.exe', name: 'G1' } },
         archivedGames: {},
@@ -1675,7 +1677,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       });
 
       const cold = await state.loadDB();
-      expect(cold.schemaVersion).toBe(3);
+      expect(cold.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(cold.games).toEqual({});
       expect(cold.archivedGames).toEqual({});
       expect(cold.committedSessionIds).toEqual([]);
@@ -1724,7 +1726,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       };
 
       const migrated = await runStorageMigrations(v2Db, {} as any, 'win32');
-      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(migrated.games.active.playtime).toBe(500);
       expect(Object.keys(migrated.archivedGames)).toEqual(['valid:game']);
       expect(migrated.archivedGames['valid:game'].name).toBe('Archived');
@@ -1757,7 +1759,7 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       };
 
       const migrated = await runStorageMigrations(v0Db, { categoryState: null } as any, 'win32');
-      expect(migrated.schemaVersion).toBe(3);
+      expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
       expect(migrated.archivedGames.old.archiveReason).toBe('library-path-removed');
       expect(migrated.committedSessionIds).toEqual(['s1', 's2']);
     });
@@ -2061,6 +2063,186 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
         { addonId: 'm0-shared', enabled: false },
         { addonId: 'm0-legacy', enabled: true }
       ]);
+    });
+  });
+
+  describe('Schema v3 -> v4 (migrationM3to4: runInBackground -> background-chromium)', () => {
+    it('migrates runInBackground: true on RPG Maker MV, RPG Maker MZ, and HTML / WebGL to background-chromium and deletes runInBackground', async () => {
+      const v3Db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          mvGame: {
+            folderPath: 'D:/Games/MV',
+            exePath: 'D:/Games/MV/Game.exe',
+            engine: 'RPG Maker MV',
+            runInBackground: true
+          },
+          mzGame: {
+            folderPath: 'D:/Games/MZ',
+            exePath: 'D:/Games/MZ/Game.exe',
+            engine: 'RPG Maker MZ',
+            runInBackground: true
+          },
+          htmlGame: {
+            folderPath: 'D:/Games/HTML',
+            exePath: 'D:/Games/HTML/Game.exe',
+            engine: 'HTML / WebGL',
+            runInBackground: true
+          },
+          mvDisabled: {
+            folderPath: 'D:/Games/MVOff',
+            exePath: 'D:/Games/MVOff/Game.exe',
+            engine: 'RPG Maker MV',
+            runInBackground: false
+          }
+        },
+        archivedGames: {},
+        committedSessionIds: []
+      };
+
+      const migrated = await runStorageMigrations(v3Db, {} as any, 'win32');
+      expect(migrated.schemaVersion).toBe(4);
+
+      for (const key of ['mvGame', 'mzGame', 'htmlGame']) {
+        expect(migrated.games[key].addons).toEqual([
+          { addonId: 'background-chromium', enabled: true }
+        ]);
+        expect('runInBackground' in migrated.games[key]).toBe(false);
+      }
+
+      expect(migrated.games.mvDisabled.addons).toBeUndefined();
+      expect('runInBackground' in migrated.games.mvDisabled).toBe(false);
+    });
+
+    it('strips runInBackground without adding background-chromium for Unity, RPG Maker VX Ace, and Unknown engines', async () => {
+      const v3Db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          unityGame: {
+            folderPath: 'D:/Games/Unity',
+            exePath: 'D:/Games/Unity/Game.exe',
+            engine: 'Unity',
+            runInBackground: true
+          },
+          vxAceGame: {
+            folderPath: 'D:/Games/VXAce',
+            exePath: 'D:/Games/VXAce/Game.exe',
+            engine: 'RPG Maker VX Ace',
+            runInBackground: true
+          },
+          unknownGame: {
+            folderPath: 'D:/Games/Unknown',
+            exePath: 'D:/Games/Unknown/Game.exe',
+            engine: 'Unknown',
+            runInBackground: true
+          }
+        },
+        archivedGames: {},
+        committedSessionIds: []
+      };
+
+      const migrated = await runStorageMigrations(v3Db, {} as any, 'win32');
+      expect(migrated.schemaVersion).toBe(4);
+
+      for (const key of ['unityGame', 'vxAceGame', 'unknownGame']) {
+        expect(migrated.games[key].addons).toBeUndefined();
+        expect('runInBackground' in migrated.games[key]).toBe(false);
+      }
+    });
+
+    it('preserves existing background-chromium addon entry without duplication', async () => {
+      const v3Db: any = {
+        schemaVersion: 3,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          alreadyConfigured: {
+            folderPath: 'D:/Games/Configured',
+            exePath: 'D:/Games/Configured/Game.exe',
+            engine: 'RPG Maker MZ',
+            runInBackground: true,
+            addons: [
+              { addonId: 'background-chromium', enabled: false },
+              { addonId: 'other-addon', enabled: true }
+            ]
+          }
+        },
+        archivedGames: {},
+        committedSessionIds: []
+      };
+
+      const migrated = await runStorageMigrations(v3Db, {} as any, 'win32');
+      expect(migrated.schemaVersion).toBe(4);
+      expect(migrated.games.alreadyConfigured.addons).toEqual([
+        { addonId: 'background-chromium', enabled: false },
+        { addonId: 'other-addon', enabled: true }
+      ]);
+      expect('runInBackground' in migrated.games.alreadyConfigured).toBe(false);
+    });
+
+    it('migrates archivedGames identically and carries runInBackground: true through v1 -> v4 canonicalization', async () => {
+      const v1Db: any = {
+        schemaVersion: 1,
+        config: { libraryPaths: ['D:/Games'], folderAliases: {} },
+        games: {
+          legacyDupA: {
+            folderPath: 'D:/Games/MVGame',
+            exePath: 'D:/Games/MVGame/Game.exe',
+            engine: 'RPG Maker MV',
+            runInBackground: true
+          },
+          legacyDupB: {
+            folderPath: 'D:/Games/MVGame',
+            exePath: 'D:/Games/MVGame/Game.exe',
+            engine: 'RPG Maker MV',
+            runInBackground: false
+          }
+        },
+        archivedGames: {
+          archivedMv: {
+            folderPath: 'D:/Games/ArchivedMV',
+            exePath: 'D:/Games/ArchivedMV/Game.exe',
+            engine: 'RPG Maker MV',
+            runInBackground: true,
+            archivedAt: 100,
+            archiveReason: 'missing-on-scan',
+            archivedFromKey: 'archivedMv'
+          },
+          archivedUnity: {
+            folderPath: 'D:/Games/ArchivedUnity',
+            exePath: 'D:/Games/ArchivedUnity/Game.exe',
+            engine: 'Unity',
+            runInBackground: true,
+            archivedAt: 100,
+            archiveReason: 'missing-on-scan',
+            archivedFromKey: 'archivedUnity'
+          }
+        },
+        committedSessionIds: []
+      };
+
+      await canonicalizeStoredGames(v1Db, null, ['D:/Games'], 'win32');
+      expect(v1Db.games['MVGame'].runInBackground).toBe(true);
+
+      const migrated = await runStorageMigrations(v1Db, {} as any, 'win32');
+      expect(migrated.schemaVersion).toBe(4);
+      expect(migrated.games['MVGame'].addons).toEqual([
+        { addonId: 'background-chromium', enabled: true }
+      ]);
+      expect('runInBackground' in migrated.games['MVGame']).toBe(false);
+
+      expect(migrated.archivedGames.archivedMv.addons).toEqual([
+        { addonId: 'background-chromium', enabled: true }
+      ]);
+      expect('runInBackground' in migrated.archivedGames.archivedMv).toBe(false);
+
+      expect(migrated.archivedGames.archivedUnity.addons).toBeUndefined();
+      expect('runInBackground' in migrated.archivedGames.archivedUnity).toBe(false);
+
+      // Post-v4 canonicalization must not re-introduce runInBackground
+      await canonicalizeStoredGames(migrated, null, ['D:/Games'], 'win32');
+      expect('runInBackground' in migrated.games['MVGame']).toBe(false);
     });
   });
 });

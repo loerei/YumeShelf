@@ -81,7 +81,7 @@ export class LibraryIpcController {
         ipcMain.handle('set-runner-settings', async (_event, updates = {}) => this.gameRunnerService.updateSettings(updates));
         ipcMain.handle('detect-installed-runners', async (_event, forceRefresh = false) => this.gameRunnerService.getDetectedRunners(Boolean(forceRefresh)));
 
-        ipcMain.on('launch-yume', async (_event, { gameKey, exePath, runInBackground }) => {
+        ipcMain.on('launch-yume', async (_event, { gameKey, exePath }) => {
             try {
                 const record = await libraryState?.getGameRecord(gameKey);
                 const trustedExe = record?.exePath ?? exePath;
@@ -99,7 +99,7 @@ export class LibraryIpcController {
                         record?.runnerConfig
                     );
 
-                    await playtimeSessionManager?.launchTrackedGame(gameKey, safeExe, runInBackground, launchParams);
+                    await playtimeSessionManager?.launchTrackedGame(gameKey, safeExe, launchParams);
                 }
             } catch (error) {
                 console.error(`[PLAYTIME][SESSIONS] failed to launch tracked game ${gameKey}:`, error);
@@ -118,7 +118,6 @@ export class LibraryIpcController {
 
         ipcMain.handle('rename-game', async (_event, { gameKey, newName }) => libraryState?.renameGame(gameKey, newName));
         ipcMain.handle('toggle-favorite', async (_event, gameKey, targetFavorite) => libraryState?.toggleFavorite(gameKey, targetFavorite));
-        ipcMain.handle('toggle-run-in-background', async (_event, gameKey) => libraryState?.toggleRunInBackground(gameKey));
         ipcMain.handle('toggle-auto-translate', async (_event, gameKey) => libraryState?.toggleAutoTranslate(gameKey));
 
         ipcMain.on('reveal-game', async (_event, targetPath) => {

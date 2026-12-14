@@ -302,7 +302,6 @@ export async function loadGamesForConfig(
                 customName: Boolean(existingRecord?.customName),
                 relativePath: gameKey,
                 playtime: existingRecord?.playtime || 0,
-                runInBackground: existingRecord?.runInBackground || false,
                 autoTranslate: existingRecord?.autoTranslate || false,
                 saveFolderOverride: existingRecord?.saveFolderOverride || undefined,
                 ...(typeof existingRecord?.es3Password === 'string' && existingRecord.es3Password.trim()
@@ -429,7 +428,6 @@ export async function loadGamesForConfig(
                 if (typeof latest.favorite === 'boolean') scannedRecord.favorite = latest.favorite;
                 if (typeof latest.playtime === 'number') scannedRecord.playtime = latest.playtime;
                 if (typeof latest.lastPlayed === 'number') scannedRecord.lastPlayed = latest.lastPlayed;
-                if (typeof latest.runInBackground === 'boolean') scannedRecord.runInBackground = latest.runInBackground;
                 if (typeof latest.autoTranslate === 'boolean') scannedRecord.autoTranslate = latest.autoTranslate;
                 if (latest.dateAdded !== undefined) scannedRecord.dateAdded = latest.dateAdded;
                 if (latest.saveFolderOverride !== undefined) scannedRecord.saveFolderOverride = latest.saveFolderOverride;

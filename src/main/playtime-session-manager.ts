@@ -15,8 +15,7 @@ import {
 } from './playtime-session-manager/journal';
 import {
     isPidAlive,
-    spawnHelper,
-    injectRunInBackgroundDll
+    spawnHelper
 } from './playtime-session-manager/injector';
 import { createSerializedQueue } from './core/shared-io';
 import { isSafeRecordKey } from './library-state/scanner';
@@ -63,7 +62,6 @@ export interface PlaytimeSessionManager {
     launchTrackedGame(
         gameKey: string,
         exePath: string,
-        runInBackground?: boolean,
         launchParams?: ResolvedLaunchParameters
     ): Promise<string>;
     overlayGames(games: any[]): any[];
@@ -386,7 +384,6 @@ export function createPlaytimeSessionManager({
     async function launchTrackedGame(
         gameKey: string,
         exePath: string,
-        runInBackground = false,
         launchParams?: ResolvedLaunchParameters
     ): Promise<string> {
         if (launchingGameKeys.has(gameKey)) {
@@ -502,18 +499,6 @@ export function createPlaytimeSessionManager({
                                 ...initialJournal,
                                 helperPid
                             });
-
-                            if (runInBackground) {
-                                injectRunInBackgroundDll(
-                                    { app, log, readSessionJournal, delay },
-                                    journalPath
-                                ).catch((err) => {
-                                    console.error('[PLAYTIME][SESSIONS] Failed to inject background DLL:', {
-                                        sessionId: nextSessionId,
-                                        errorChain: extractSanitizedCauseChain(err)
-                                    });
-                                });
-                            }
                         }
                     } catch (error: any) {
                         try {

@@ -343,7 +343,6 @@ export function buildLogicalGames(records: any[], assignments: Record<string, st
             engine: typeof primaryRecord.engine === 'string' ? primaryRecord.engine : (primaryRecord.engine === null ? null : undefined),
             exePath: primaryRecord.exePath,
             favorite: orderedRecords.some((record) => !!record.favorite),
-            runInBackground: primaryRecord.runInBackground || false,
             autoTranslate: primaryRecord.autoTranslate || false,
             folderName: primaryRecord.folderName,
             folderPath: primaryRecord.folderPath,

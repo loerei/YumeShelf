@@ -233,7 +233,7 @@ export interface ElectronAPI {
     removeGameCategory: (payload: { gameId: string; categoryId: string }) => Promise<IpcCategoryMutationResult>;
     
     // Game Actions
-    launchYume: (data: { gameKey: string; exePath?: string; runInBackground?: boolean }) => void;
+    launchYume: (data: { gameKey: string; exePath?: string }) => void;
     renameGame: (data: { gameKey: string; newName: string }) => Promise<IpcOkResult>;
     revealGame: (path: string) => void;
     openPath: (path: string) => void;
@@ -252,7 +252,6 @@ export interface ElectronAPI {
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;
-    toggleRunInBackground: (gameKey: string) => Promise<boolean>;
     toggleAutoTranslate: (gameKey: string) => Promise<boolean>;
     checkTranslationSupport: (gameKey: string) => Promise<IpcTranslationSupportResult>;
     startTranslationSync: (data: { gameKey: string; targetLang: string }) => Promise<IpcTranslationSyncResult | void>;

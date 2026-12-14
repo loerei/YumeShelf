@@ -23,7 +23,7 @@ describe('finalizeTrackedSession', () => {
             return `sess-${num}`;
         });
         const db: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: {
                 'game-1': {
                     gameKey: 'game-1',
@@ -57,7 +57,7 @@ describe('finalizeTrackedSession', () => {
 
     it('sanitizes non-finite, zero, and negative durationMs and endedAt boundaries', async () => {
         const db: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: {
                 'game-1': {
                     gameKey: 'game-1',
@@ -92,7 +92,7 @@ describe('finalizeTrackedSession', () => {
         const games = JSON.parse('{"__proto__":{"playtime":100},"constructor":{"playtime":100},"prototype":{"playtime":100},"safe":{"name":"Safe","exePath":"C:\\\\Games\\\\Safe\\\\game.exe","playtime":500,"lastPlayed":100}}');
         const archivedGames = JSON.parse('{"__proto__":{"playtime":100},"constructor":{"playtime":100},"prototype":{"playtime":100}}');
         const db: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games,
             archivedGames,
             committedSessionIds: [],
@@ -111,7 +111,7 @@ describe('finalizeTrackedSession', () => {
 
     it('rolls back playtime, lastPlayed, and committedSessionIds when persistence fails', async () => {
         const db: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: {
                 'game-1': {
                     gameKey: 'game-1',
@@ -144,7 +144,7 @@ describe('finalizeTrackedSession', () => {
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const persistSpy = vi.fn(async () => {});
         const loadSpy = vi.fn(async () => ({
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: { 'game-1': { playtime: 100, lastPlayed: 100 } },
             archivedGames: {},
             committedSessionIds: [],
@@ -164,7 +164,7 @@ describe('finalizeTrackedSession', () => {
         // Post-loadDB degraded (loadDB flips degraded to true)
         let degraded = false;
         const dbAfterLoad = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: { 'game-1': { playtime: 100, lastPlayed: 100 } },
             archivedGames: {},
             committedSessionIds: [],
@@ -205,7 +205,7 @@ describe('finalizeTrackedSession', () => {
         const logicalId = buildLogicalGameId(winLogicalRecordB);
 
         const winDb: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: {
                 'C:\\Games\\ExactGame': {
                     gameKey: 'C:\\Games\\ExactGame',
@@ -283,7 +283,7 @@ describe('finalizeTrackedSession', () => {
 
         // Linux: case-sensitive key and exePath matching
         const linuxDb: Record<string, any> = {
-            schemaVersion: 3,
+            schemaVersion: 4,
             games: {
                 '/home/user/Games/MyGame': {
                     gameKey: '/home/user/Games/MyGame',

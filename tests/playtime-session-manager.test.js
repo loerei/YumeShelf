@@ -6,7 +6,6 @@ const path = require('path');
 
 const { createPlaytimeSessionManager } = require('../dist/main/playtime-session-manager');
 const { isTransientSessionReadError, normalizeSessionJournal } = require('../dist/main/playtime-session-manager/journal');
-const { injectRunInBackgroundDll } = require('../dist/main/playtime-session-manager/injector');
 const { createLibraryState } = require('../dist/main/library-state');
 
 async function makeTempUserData() {
@@ -432,25 +431,13 @@ test('failure retention, loop isolation, failed-with-accrued vs failed-zero, and
     }
 });
 
-test('isTransientSessionReadError and injectRunInBackgroundDll pending_commit early exit', async (t) => {
+test('isTransientSessionReadError and normalizeSessionJournal env prototype filtering', async () => {
     assert.equal(isTransientSessionReadError({ code: 'EBUSY' }), true);
     assert.equal(isTransientSessionReadError({ code: 'EPERM' }), true);
     assert.equal(isTransientSessionReadError({ code: 'EACCES' }), true);
     assert.equal(isTransientSessionReadError({ code: 'ENOENT' }), true);
     assert.equal(isTransientSessionReadError(new SyntaxError('Unexpected end of JSON')), true);
     assert.equal(isTransientSessionReadError({ code: 'EIO' }), false);
-
-    let delayCalls = 0;
-    await injectRunInBackgroundDll(
-        {
-            app: { getAppPath: () => os.tmpdir() },
-            log: () => {},
-            readSessionJournal: async () => ({ status: 'pending_commit', rootPid: 0 }),
-            delay: async () => { delayCalls++; }
-        },
-        'dummy-journal.json'
-    );
-    assert.equal(delayCalls, 1);
 
     // Verify normalizeSessionJournal filters __proto__ from env
     const parsed = normalizeSessionJournal(
@@ -727,6 +714,66 @@ test('unmatched quarantine, adversarial path traversal containment, EBUSY retry,
     } finally {
         errMock.mock.restore();
         logMock.mock.restore();
+        manager.dispose();
+        await fs.rm(userDataDir, { recursive: true, force: true });
+    }
+});
+
+test('launchTrackedGame merges background-chromium onBeforeLaunch launchArgs into SessionJournal.runnerArgs in order', async () => {
+    const userDataDir = await makeTempUserData();
+    const app = { getPath: () => userDataDir };
+    const BrowserWindow = { getAllWindows: () => [] };
+    const libraryState = {
+        getDbFilePath: () => path.join(userDataDir, 'library_db.json')
+    };
+
+    const backgroundChromiumArgs = [
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows'
+    ];
+    const writtenJournals = [];
+
+    const manager = createPlaytimeSessionManager({
+        app,
+        BrowserWindow,
+        libraryState,
+        spawnHelper: () => process.pid,
+        writeSessionJournal: async (filePath, journal) => {
+            writtenJournals.push(journal);
+            await fs.writeFile(filePath, JSON.stringify(journal, null, 2));
+            return journal;
+        }
+    });
+
+    const unregister = manager.registerSessionLifecycleHook({
+        onBeforeLaunch: async () => ({
+            launchArgs: backgroundChromiumArgs
+        })
+    });
+
+    try {
+        await manager.initialize();
+        await manager.launchTrackedGame('game-nwjs', 'C:\\Games\\NWJS\\Game.exe', {
+            command: 'C:\\Games\\NWJS\\Game.exe',
+            args: ['--base-flag', '--lang=en'],
+            cwd: 'C:\\Games\\NWJS',
+            env: {},
+            runnerMode: 'native',
+            targetPlatform: 'windows'
+        });
+
+        assert.ok(writtenJournals.length >= 1, 'Expected at least one SessionJournal write');
+        const finalJournal = writtenJournals[writtenJournals.length - 1];
+        assert.deepEqual(finalJournal.runnerArgs, [
+            '--base-flag',
+            '--lang=en',
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows'
+        ]);
+    } finally {
+        unregister();
         manager.dispose();
         await fs.rm(userDataDir, { recursive: true, force: true });
     }

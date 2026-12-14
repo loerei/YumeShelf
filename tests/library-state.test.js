@@ -503,7 +503,7 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     // Cold start (missing file) is NOT degraded
     assert.equal(state.isDegraded(), false);
     const initial = await state.loadDB();
-    assert.equal(initial.schemaVersion, 3);
+    assert.equal(initial.schemaVersion, 4);
     assert.deepEqual(initial.games, {});
     assert.equal(state.isDegraded(), false);
 
@@ -524,14 +524,14 @@ test('library-state: degraded state protects 0-byte or corrupted files from dest
     // Verify primary file was NOT rewritten while degraded
     await assert.rejects(() => fs.stat(dbFilePath), { code: 'ENOENT' });
 
-    // Simulate restoring valid database (v2 migrates to v3)
+    // Simulate restoring valid database (v2 migrates to v4)
     const validDb = { schemaVersion: 2, config: { libraryPaths: [], folderAliases: {} }, games: { myGame: { name: 'Valid' } } };
     await fs.writeFile(dbFilePath, JSON.stringify(validDb));
 
     const recovered = await state.loadDB();
     assert.deepEqual(recovered, {
         ...validDb,
-        schemaVersion: 3,
+        schemaVersion: 4,
         archivedGames: {},
         committedSessionIds: []
     });
@@ -619,13 +619,13 @@ test('library-state: quarantines corrupt primary, restores from .bak, rejects co
     // Calling loadDB twice on fresh install remains cold-start (not degraded)
     const cold1 = await state.loadDB();
     const cold2 = await state.loadDB();
-    assert.equal(cold1.schemaVersion, 3);
-    assert.equal(cold2.schemaVersion, 3);
+    assert.equal(cold1.schemaVersion, 4);
+    assert.equal(cold2.schemaVersion, 4);
     assert.equal(state.isDegraded(), false);
 
-    // Persist valid v3 DB (creates primary + .bak)
+    // Persist valid v4 DB (creates primary + .bak)
     const validDb = {
-        schemaVersion: 3,
+        schemaVersion: 4,
         config: { libraryPaths: [], folderAliases: {} },
         games: { g1: { name: 'Surviving Game', folderPath: 'D:/Games/G1', exePath: 'D:/Games/G1/Game.exe' } },
         archivedGames: {},

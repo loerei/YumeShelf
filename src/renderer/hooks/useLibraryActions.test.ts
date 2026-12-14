@@ -39,7 +39,6 @@ function makeGame(overrides: Partial<GameEntry> = {}): GameEntry {
     favorite: overrides.favorite ?? false,
     playtime: overrides.playtime ?? 0,
     isRunning: overrides.isRunning ?? false,
-    runInBackground: overrides.runInBackground ?? false,
     autoTranslate: overrides.autoTranslate ?? false,
     ...overrides,
   };
@@ -70,7 +69,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
       installed: [{ code: 'ja', name: 'Japanese' }],
     }),
     startTranslationSync: vi.fn().mockResolvedValue(undefined),
-    toggleRunInBackground: vi.fn().mockResolvedValue(true),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
     clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),

@@ -48,7 +48,6 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:set-save-folder-override', params),
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>
         ipcRenderer.invoke('toggle-favorite', gameKey, targetFavorite),
-    toggleRunInBackground: (gameKey: string) => ipcRenderer.invoke('toggle-run-in-background', gameKey),
     toggleAutoTranslate: (gameKey: string) => ipcRenderer.invoke('toggle-auto-translate', gameKey),
     checkTranslationSupport: (gameKey: string) => ipcRenderer.invoke('translation:check-support', gameKey),
     startTranslationSync: (data: { gameKey: string, targetLang: string }) => ipcRenderer.invoke('translation:start-sync', data),

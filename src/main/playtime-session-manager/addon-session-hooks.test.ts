@@ -168,7 +168,6 @@ describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Tic
         const sessionId = await manager.launchTrackedGame(
             'game-fifo',
             'D:/Games/Test/Game.exe',
-            false,
             callerLaunchParams
         );
 

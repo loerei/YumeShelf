@@ -76,7 +76,6 @@ export const {
 export const {
     renameGame,
     toggleFavorite,
-    toggleRunInBackground,
     toggleAutoTranslate,
     setGameAddonConfig,
     removeGameAddonConfig,
@@ -365,7 +364,6 @@ export function createLibraryState(options: LibraryContext) {
         removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(context, path, targetPlatform),
         changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
-        toggleRunInBackground: (gameKey: string) => serializedQueue(() => toggleRunInBackground(context, gameKey)),
         toggleAutoTranslate: (gameKey: string) => serializedQueue(() => toggleAutoTranslate(context, gameKey)),
         setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
             serializedQueue(() => setGameAddonConfig(context, gameKey, config)),

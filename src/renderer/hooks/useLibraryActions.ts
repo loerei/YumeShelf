@@ -285,7 +285,6 @@ export function useLibraryActions({
       if (!game) return;
       const resolvedKey = game.primaryInstance?.gameKey || game.gameKey;
       const resolvedExe = game.primaryInstance?.exePath || game.exePath;
-      const resolvedRunInBg = game.primaryInstance?.runInBackground ?? game.runInBackground;
       const conflictMessage =
         taskPlayConflictMessage || 'Cannot launch while an add-on task is modifying this game.';
 
@@ -311,7 +310,6 @@ export function useLibraryActions({
         const launchResult: unknown = api?.launchYume?.({
           gameKey: resolvedKey,
           exePath: resolvedExe,
-          runInBackground: resolvedRunInBg,
         });
         if (
           launchResult &&
@@ -606,12 +604,6 @@ export function useLibraryActions({
               console.error('[AppShell] Failed to start translation sync:', formatErr(err));
               showToast('Failed to start translation sync');
             }
-            break;
-          }
-          case 'toggle-bg': {
-            if (!key || !api?.toggleRunInBackground) return;
-            const nextRunInBg = await api.toggleRunInBackground(key);
-            store.updateGame(key, { runInBackground: Boolean(nextRunInBg) });
             break;
           }
           case 'delete': {

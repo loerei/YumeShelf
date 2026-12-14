@@ -352,6 +352,63 @@ describe('FileTranslationCache & SaveEditorService Translation Persistence', () 
       const afterStats = await freshCache.getStats();
       expect(afterStats).toEqual({ totalEntries: 0, totalBytes: 0, languages: {} });
     });
+
+    it('self-heals poisoned non-target-script identity entries on v2 load and skips them in setMany', async () => {
+      const enPath = path.join(translationsDir, 'save_editor_translations_en.json');
+      const zhPath = path.join(translationsDir, 'save_editor_translations_zh.json');
+      const { files, promises } = createMockTranslationFs({
+        [enPath]: JSON.stringify({
+          schemaVersion: 2,
+          entries: {
+            HP: { v: 'HP', t: 1 },
+            '鸡腿肉': { v: '鸡腿肉', t: 2 },
+            'ローカル1': { v: 'ローカル1', t: 3 },
+            '小块兽肉': { v: 'small pieces of animal meat', t: 4 },
+          },
+        }),
+        [zhPath]: JSON.stringify({
+          schemaVersion: 2,
+          entries: {
+            '鸡腿肉': { v: '鸡腿肉', t: 1 },
+          },
+        }),
+      });
+
+      const cache = new FileTranslationCache({
+        translationsDir,
+        fsPromises: promises,
+        nowProvider: fixedNow,
+      });
+
+      const enLoaded = await cache.getAll('en');
+      expect(enLoaded).toEqual({
+        HP: 'HP',
+        '小块兽肉': 'small pieces of animal meat',
+      });
+
+      // Disk file should be persisted without the poisoned entries
+      const persistedEn = JSON.parse(files.get(path.resolve(enPath))!);
+      expect(Object.keys(persistedEn.entries).sort()).toEqual(['HP', '小块兽肉']);
+
+      // Target-script identity for zh is preserved
+      expect(await cache.getAll('zh')).toEqual({ '鸡腿肉': '鸡腿肉' });
+
+      // setMany must also ignore poisoned non-target-script identity entries
+      await cache.setMany(
+        'en',
+        new Map([
+          ['大块兽肉', '大块兽肉'],
+          ['Gold', 'Gold'],
+          ['鸡腿肉', 'Chicken thigh'],
+        ])
+      );
+      expect(await cache.getAll('en')).toEqual({
+        HP: 'HP',
+        '小块兽肉': 'small pieces of animal meat',
+        Gold: 'Gold',
+        '鸡腿肉': 'Chicken thigh',
+      });
+    });
   });
 
   describe('createSaveEditorService translation lifecycle', () => {

@@ -6,6 +6,18 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [2.11.1] - 2026-12-14 — released
+
+### What Changed
+- Fixed some Save Editor labels staying untranslated in mixed-language saves.
+- Automatically clears previously untranslated cache entries on load.
+
+### For the Nerds
+- [translator] Grouped translation batch items by Unicode script bucket (`classifyScriptBucket`) before chunking in `TranslationPipeline` so Latin labels do not share chunks with CJK, Kana, Hangul, or other scripts and mislead provider auto-detection.
+- [save-editor] Added `isSuspiciousIdentityTranslation` guard in `TranslationPipeline` and `FileTranslationCache` to avoid caching untranslated non-target-script identity responses (`source === translated`) and to self-heal poisoned v2 cache files on load.
+
+---
+
 ## [2.11.0] - 2026-12-13 — released
 
 ### What Changed

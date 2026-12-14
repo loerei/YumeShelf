@@ -446,4 +446,50 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     assert.ok(warnings.some((w) => w.includes('rollback failed')));
     fs.rm = origRm;
   });
+
+  it('installs, upgrades, and uninstalls manifest-only launch-args add-on without variants or network calls', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const store = new InstalledAddonStore('/addons/installed.json', fs);
+    let fetchCalls = 0;
+    const installer = new AddonInstaller('/addons', fs, new ZipExtractor(fs), store, {
+      fetchFn: (async () => {
+        fetchCalls++;
+        throw new Error('fetch should not be called for manifest-only launch-args add-on');
+      }) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+    });
+
+    const manifestV1: AddonManifest = {
+      manifestVersion: 1,
+      id: 'background-chromium',
+      name: 'Background Runner (Chromium / NW.js)',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Prevents Chromium games from pausing when unfocused.',
+      category: 'utility',
+      engineCompatibility: ['HTML', { tag: 'RPGM', variants: ['mv', 'mz'] }],
+      strategy: 'launch-args',
+      launchArgs: ['--disable-background-timer-throttling'],
+    };
+
+    const installed = await installer.install(manifestV1, { currentAppVersion: '2.11.0' });
+    assert.equal(fetchCalls, 0);
+    assert.equal(installed.id, 'background-chromium');
+    assert.equal(installed.version, '1.0.0');
+    assert.equal(installed.selectedVariant, undefined);
+    assert.equal(installed.installDir, '/addons/background-chromium');
+    assert.equal(await fs.exists('/addons/background-chromium/manifest.json'), true);
+    const savedV1 = JSON.parse(await fs.readFile('/addons/background-chromium/manifest.json', 'utf8')) as AddonManifest;
+    assert.equal(savedV1.version, '1.0.0');
+    assert.equal((await store.load()).addons.find((a) => a.id === 'background-chromium')?.version, '1.0.0');
+
+    const upgraded = await installer.install({ ...manifestV1, version: '1.1.0' }, { currentAppVersion: '2.11.0' });
+    assert.equal(fetchCalls, 0);
+    assert.equal(upgraded.version, '1.1.0');
+    assert.equal((await store.load()).addons.find((a) => a.id === 'background-chromium')?.version, '1.1.0');
+
+    await installer.uninstall('background-chromium');
+    assert.equal(await fs.exists('/addons/background-chromium'), false);
+    assert.equal((await store.load()).addons.find((a) => a.id === 'background-chromium'), undefined);
+  });
 });

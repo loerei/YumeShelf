@@ -6,6 +6,8 @@ If you want to work together, request a feature, or discuss something directly w
 
 You do not need to follow a 10-step corporate process here. Just keep things simple and follow the practical rules below.
 
+Looking to build or publish a YumeShelf add-on instead of editing the core app? See the [Add-on Developer Guide](https://github.com/yumeshelf/addon-registry/blob/main/DEVELOPER_GUIDE.md) in `yumeshelf/addon-registry`.
+
 ---
 
 ## Opening Pull Requests

@@ -4,7 +4,7 @@
 PRD: Chromium/NW.js Background Runner Add-on & Legacy C++ Injector Cleanup (Epic 19)
 
 ## Status
-planned
+done
 
 ## Blocked by
 None — can start immediately
@@ -12,7 +12,7 @@ None — can start immediately
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Staged `background-chromium` Add-on Artifacts (`strategy: 'launch-args'`)**:
+- [x] 1. **Staged `background-chromium` Add-on Artifacts (`strategy: 'launch-args'`)**:
   - **Files:**
     - **[NEW]** [`docs/addons/background-chromium/manifest.json`](file:///d:/Projects/YumeShelf/docs/addons/background-chromium/manifest.json)
     - **[NEW]** [`docs/addons/background-chromium/README.md`](file:///d:/Projects/YumeShelf/docs/addons/background-chromium/README.md)
@@ -44,7 +44,7 @@ None — can start immediately
   - `registry-entry.json` contains the exact same `AddonManifest` object so it can be appended verbatim into `registry.json`'s `addons` array.
   - `README.md` documents supported engines (RPG Maker MV, RPG Maker MZ, HTML/NW.js), injected flags, and MultiOS support (Windows, Linux, macOS) with zero native binaries.
 
-- [ ] 2. **Manifest, Compatibility & Lifecycle Integration Tests**:
+- [x] 2. **Manifest, Compatibility & Lifecycle Integration Tests**:
   - **Files:**
     - **[NEW]** [`packages/yume-addons/tests/background-chromium-manifest.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-addons/tests/background-chromium-manifest.test.ts)
     - **[MODIFY]** [`tests/playtime-session-manager.test.js`](file:///d:/Projects/YumeShelf/tests/playtime-session-manager.test.js)
@@ -56,11 +56,11 @@ None — can start immediately
     - Verify that when an `onBeforeLaunch` hook returns `background-chromium`'s 3 `launchArgs`, `PlaytimeSessionManager.launchTrackedGame` merges all 3 flags in order into `SessionJournal.runnerArgs` alongside any base `launchParams.args`.
 
 ## Acceptance Criteria
-- [ ] `docs/addons/background-chromium/manifest.json` and `registry-entry.json` pass `parseAddonManifest` without errors and match the exact `engineCompatibility` and `launchArgs` contract.
-- [ ] `matchesEngineCompatibility` accepts RPG Maker MV/MZ and HTML/WebGL and rejects Unity, RPG Maker VX Ace, Wolf RPG, Godot, and Unknown.
-- [ ] `AddonLifecycleEngine.prepareLaunch` merges all 3 flags in order with zero filesystem mutations across `win32`, `linux`, and `darwin`.
-- [ ] `PlaytimeSessionManager.launchTrackedGame` propagates `onBeforeLaunch` `launchArgs` into `SessionJournal.runnerArgs`.
-- [ ] Execute automated verification command: `pnpm run build:main && pnpm run typecheck && pnpm run test:addons && pnpm run test:node`.
+- [x] `docs/addons/background-chromium/manifest.json` and `registry-entry.json` pass `parseAddonManifest` without errors and match the exact `engineCompatibility` and `launchArgs` contract.
+- [x] `matchesEngineCompatibility` accepts RPG Maker MV/MZ and HTML/WebGL and rejects Unity, RPG Maker VX Ace, Wolf RPG, Godot, and Unknown.
+- [x] `AddonLifecycleEngine.prepareLaunch` merges all 3 flags in order with zero filesystem mutations across `win32`, `linux`, and `darwin`.
+- [x] `PlaytimeSessionManager.launchTrackedGame` propagates `onBeforeLaunch` `launchArgs` into `SessionJournal.runnerArgs`.
+- [x] Execute automated verification command: `pnpm run build:main && pnpm run typecheck && pnpm run test:addons && pnpm run test:node`.
 
 ## Verification Command
 ```bash

@@ -738,4 +738,66 @@ describe('GameCard', () => {
       });
     }
   });
+
+  it('flips Saves, Add-ons, and nested Pinned Add-ons submenus to open-left when near the right viewport edge', () => {
+    const store = createUiRuntimeState();
+    const originalInnerWidth = window.innerWidth;
+    const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 800 });
+
+      render(
+        <LibraryStateProvider store={store}>
+          <GameCard game={BASE_GAME} />
+        </LibraryStateProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
+
+      const savesGroup = document.querySelector('.action-saves-group') as HTMLElement;
+      const addonsGroup = document.querySelector('.action-addons-group') as HTMLElement;
+      const pinnedGroup = document.querySelector('.action-pinned-addons-group') as HTMLElement;
+      const savesSubmenu = savesGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
+      const addonsSubmenu = addonsGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
+      const pinnedSubmenu = pinnedGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
+
+      // Simulate card near the right viewport edge (left=600, right=760, viewport=800 -> only 40px on right)
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('dropdown-submenu')) {
+          return { left: 0, right: 180, top: 0, bottom: 100, width: 180, height: 100, x: 0, y: 0, toJSON: () => ({}) };
+        }
+        return { left: 600, right: 760, top: 100, bottom: 132, width: 160, height: 32, x: 600, y: 100, toJSON: () => ({}) };
+      });
+
+      fireEvent.mouseEnter(savesGroup);
+      expect(savesSubmenu.classList.contains('open-left')).toBe(true);
+
+      fireEvent.mouseEnter(addonsGroup);
+      expect(addonsSubmenu.classList.contains('open-left')).toBe(true);
+
+      fireEvent.mouseEnter(pinnedGroup);
+      expect(pinnedSubmenu.classList.contains('open-left')).toBe(true);
+
+      // Simulate card near the left viewport edge (left=40, right=200, viewport=800 -> plenty of space on right)
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('dropdown-submenu')) {
+          return { left: 0, right: 180, top: 0, bottom: 100, width: 180, height: 100, x: 0, y: 0, toJSON: () => ({}) };
+        }
+        return { left: 40, right: 200, top: 100, bottom: 132, width: 160, height: 32, x: 40, y: 100, toJSON: () => ({}) };
+      });
+
+      fireEvent.mouseLeave(addonsGroup);
+      fireEvent.mouseEnter(addonsGroup);
+      expect(addonsSubmenu.classList.contains('open-left')).toBe(false);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+      vi.restoreAllMocks();
+    }
+  });
 });

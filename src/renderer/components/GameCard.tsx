@@ -5,6 +5,7 @@ import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import { buildDuplicateChipLabel, buildPathSubtitle } from '../game-annotations';
 import { useCardMenu } from '../hooks/useCardMenu';
+import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { GameEntry } from '../types/game';
 import { formatBytes, formatPlaytime, timeSince } from '../utils/formatting';
@@ -109,6 +110,12 @@ export const GameCard = React.memo(
     const [draftName, setDraftName] = useState(displayName);
 
     const cardRef = useRef<HTMLDivElement | null>(null);
+    const savesTriggerRef = useRef<HTMLDivElement | null>(null);
+    const savesSubmenuRef = useRef<HTMLDivElement | null>(null);
+    const addonsTriggerRef = useRef<HTMLDivElement | null>(null);
+    const addonsSubmenuRef = useRef<HTMLDivElement | null>(null);
+    const savesOpenLeft = useSubmenuDirection(openSubmenu === 'saves', savesTriggerRef, savesSubmenuRef);
+    const addonsOpenLeft = useSubmenuDirection(openSubmenu === 'addons', addonsTriggerRef, addonsSubmenuRef);
     const {
       isMenuOpen,
       setIsMenuOpen,
@@ -400,6 +407,7 @@ export const GameCard = React.memo(
             </button>
 
             <div
+              ref={savesTriggerRef}
               role="menuitem"
               tabIndex={0}
               aria-haspopup="menu"
@@ -414,10 +422,12 @@ export const GameCard = React.memo(
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+                const openKey = savesOpenLeft ? 'ArrowLeft' : 'ArrowRight';
+                const closeKey = savesOpenLeft ? 'ArrowRight' : 'ArrowLeft';
+                if (e.key === 'Enter' || e.key === ' ' || e.key === openKey) {
                   e.preventDefault();
                   setOpenSubmenu('saves');
-                } else if (e.key === 'ArrowLeft') {
+                } else if (e.key === closeKey) {
                   e.preventDefault();
                   setOpenSubmenu(null);
                 }
@@ -436,7 +446,12 @@ export const GameCard = React.memo(
                 <polyline points="7 3 7 8 15 8" />
               </svg>
               <span>{strings.action_saves_group || 'Saves'}</span>
-              <div className={`dropdown-submenu${openSubmenu === 'saves' ? ' show' : ''}`} role="menu" aria-label="Saves">
+              <div
+                ref={savesSubmenuRef}
+                className={`dropdown-submenu${openSubmenu === 'saves' ? ' show' : ''}${savesOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+                aria-label="Saves"
+              >
                 <button
                   type="button"
                   role="menuitem"
@@ -536,6 +551,7 @@ export const GameCard = React.memo(
             </div>
 
             <div
+              ref={addonsTriggerRef}
               role="menuitem"
               tabIndex={0}
               aria-haspopup="menu"
@@ -550,10 +566,12 @@ export const GameCard = React.memo(
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+                const openKey = addonsOpenLeft ? 'ArrowLeft' : 'ArrowRight';
+                const closeKey = addonsOpenLeft ? 'ArrowRight' : 'ArrowLeft';
+                if (e.key === 'Enter' || e.key === ' ' || e.key === openKey) {
                   e.preventDefault();
                   setOpenSubmenu('addons');
-                } else if (e.key === 'ArrowLeft') {
+                } else if (e.key === closeKey) {
                   e.preventDefault();
                   setOpenSubmenu(null);
                 }
@@ -573,12 +591,18 @@ export const GameCard = React.memo(
                 <line x1="12" y1="22.08" x2="12" y2="12" />
               </svg>
               <span>{strings.action_addons_group || 'Add-ons'}</span>
-              <div className={`dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}`} role="menu" aria-label="Add-ons">
+              <div
+                ref={addonsSubmenuRef}
+                className={`dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}${addonsOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+                aria-label="Add-ons"
+              >
                 <GameCardAddonsSubmenu
                   isGameRunning={Boolean(game.isRunning)}
                   gameAddons={game.addons ?? []}
                   pinnedAddons={pinnedAddons}
                   isLoadingPinnedAddons={isLoadingPinnedAddons}
+                  parentOpenLeft={addonsOpenLeft}
                   strings={strings}
                   onManageAddons={() => handleMenuSelect('manage-addons')}
                   onToggleAddon={(addonId, enabled) =>

@@ -341,6 +341,14 @@ export class AddonInstaller {
       ? undefined
       : resolveAddonVariant(manifest, targetOs, targetArch, params.engineVariant);
 
+    if (variant && (!variant.downloadUrl || !variant.sha256)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Add-on "${manifest.id}" variant is missing downloadUrl or sha256 required for remote installation`,
+        { operation: 'installer.validateVariant', addonId: manifest.id, version: manifest.version }
+      );
+    }
+
     await this.fs.mkdir(this.addonsDir, { recursive: true });
     const ts = this.nowFn();
     const stagingArchivePath = `${this.addonsDir}/.staging_${manifest.id}_${ts}.zip`;

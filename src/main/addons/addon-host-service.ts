@@ -1037,7 +1037,7 @@ export class AddonHostService {
         );
       }
 
-      manifest = parseAddonManifest(parsedJson);
+      manifest = parseAddonManifest(parsedJson, { source: 'local' });
     } finally {
       await this.fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     }

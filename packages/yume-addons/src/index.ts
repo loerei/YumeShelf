@@ -25,6 +25,7 @@ export {
   parseAddonManifest,
   parseSemver,
   resolveCredentialEnvVarName,
+  type ParseAddonManifestOptions,
   type ParsedSemver,
 } from './manifest-parser.js';
 

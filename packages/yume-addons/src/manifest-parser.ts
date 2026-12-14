@@ -354,11 +354,24 @@ function parseEngineCompatibility(value: unknown): EngineCompatibilityRules {
   return rules;
 }
 
-function parseVariantAsset(raw: unknown, field: string): AddonVariantAsset {
+export interface ParseAddonManifestOptions {
+  readonly source?: 'registry' | 'local';
+}
+
+function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): AddonVariantAsset {
   const obj = assertPlainObject(raw, field);
-  const downloadUrl = assertHttpsUrl(obj.downloadUrl, `${field}.downloadUrl`);
-  if (typeof obj.sha256 !== 'string' || !SHA256_PATTERN.test(obj.sha256)) {
-    throw new AddonError('MANIFEST_INVALID', `Field "${field}.sha256" must be a 64-character hex SHA-256 digest`);
+  const downloadUrl =
+    isLocal && obj.downloadUrl === undefined
+      ? ''
+      : assertHttpsUrl(obj.downloadUrl, `${field}.downloadUrl`);
+  let sha256: string;
+  if (isLocal && obj.sha256 === undefined) {
+    sha256 = '';
+  } else {
+    if (typeof obj.sha256 !== 'string' || !SHA256_PATTERN.test(obj.sha256)) {
+      throw new AddonError('MANIFEST_INVALID', `Field "${field}.sha256" must be a 64-character hex SHA-256 digest`);
+    }
+    sha256 = obj.sha256.toLowerCase();
   }
 
   const asset: {
@@ -373,7 +386,7 @@ function parseVariantAsset(raw: unknown, field: string): AddonVariantAsset {
     companionArgs?: readonly string[];
   } = {
     downloadUrl,
-    sha256: obj.sha256.toLowerCase(),
+    sha256,
   };
 
   if (obj.id !== undefined) {
@@ -812,7 +825,11 @@ function parseCredentialsSchema(value: unknown): readonly AddonCredentialField[]
   });
 }
 
-export function parseAddonManifest(raw: unknown): AddonManifest {
+export function parseAddonManifest(
+  raw: unknown,
+  options?: ParseAddonManifestOptions
+): AddonManifest {
+  const isLocal = options?.source === 'local';
   const obj = assertPlainObject(raw, 'manifest');
   assertNoPrototypePollution(obj);
 
@@ -885,10 +902,13 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
     ...(credentialsSchema !== undefined ? { credentialsSchema } : {}),
   };
 
-  const hasTopLevelAsset = obj.downloadUrl !== undefined || obj.sha256 !== undefined;
   const hasVariants = obj.variants !== undefined;
+  const hasExplicitTopLevelAsset = obj.downloadUrl !== undefined || obj.sha256 !== undefined;
+  const hasTopLevelAsset =
+    hasExplicitTopLevelAsset ||
+    (isLocal && !hasVariants && (obj.shimFiles !== undefined || obj.entryPoint !== undefined));
 
-  if (hasTopLevelAsset && hasVariants) {
+  if (hasExplicitTopLevelAsset && hasVariants) {
     throw new AddonError(
       'MANIFEST_INVALID',
       'Manifest cannot specify both top-level downloadUrl/sha256 and variants[] simultaneously'
@@ -906,14 +926,15 @@ export function parseAddonManifest(raw: unknown): AddonManifest {
           entryPoint: obj.entryPoint,
           companionArgs: obj.companionArgs,
         },
-        'manifest'
+        'manifest',
+        isLocal
       ),
     ];
   } else if (hasVariants) {
     if (!Array.isArray(obj.variants) || obj.variants.length === 0) {
       throw new AddonError('MANIFEST_INVALID', 'Field "variants" must be a non-empty array');
     }
-    normalizedVariants = obj.variants.map((v, i) => parseVariantAsset(v, `variants[${i}]`));
+    normalizedVariants = obj.variants.map((v, i) => parseVariantAsset(v, `variants[${i}]`, isLocal));
   }
 
   const launchArgs = obj.launchArgs !== undefined ? parseStringArray(obj.launchArgs, 'launchArgs') : undefined;

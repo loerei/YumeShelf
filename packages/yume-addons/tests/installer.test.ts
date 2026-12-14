@@ -492,4 +492,39 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     assert.equal(await fs.exists('/addons/background-chromium'), false);
     assert.equal((await store.load()).addons.find((a) => a.id === 'background-chromium'), undefined);
   });
+
+  it('rejects remote install when a locally-parsed variant omits downloadUrl or sha256', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const store = new InstalledAddonStore('/addons/installed.json', fs);
+    const installer = new AddonInstaller('/addons', fs, new ZipExtractor(fs), store, {
+      fetchFn: (async () => {
+        throw new Error('fetch should not be called');
+      }) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+    });
+
+    const localOnlyManifest: AddonManifest = {
+      manifestVersion: 1,
+      id: 'local-only-companion',
+      name: 'Local Only Companion',
+      version: '1.0.0',
+      author: 'loerei',
+      description: 'Parsed in local mode',
+      category: 'utility',
+      engineCompatibility: ['Unity'],
+      strategy: 'companion',
+      variants: [
+        {
+          downloadUrl: '',
+          sha256: '',
+          entryPoint: 'helper.exe',
+        },
+      ],
+    };
+
+    await assert.rejects(
+      () => installer.install(localOnlyManifest, { targetOs: 'win32', targetArch: 'x64' }),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
 });

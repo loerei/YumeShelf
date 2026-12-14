@@ -594,4 +594,81 @@ describe('parseAddonManifest', () => {
       }
     }
   });
+
+  it('allows omitting downloadUrl and sha256 only when source is "local"', () => {
+    const rawVariantManifest = {
+      manifestVersion: 1,
+      id: 'local-companion',
+      name: 'Local Companion',
+      version: '1.0.0',
+      author: 'loerei',
+      description: 'Local test companion',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'companion',
+      variants: [
+        {
+          id: 'win32-x64',
+          os: ['win32'],
+          arch: ['x64'],
+          entryPoint: 'helper.exe',
+        },
+      ],
+    };
+
+    assert.throws(
+      () => parseAddonManifest(rawVariantManifest),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    const parsedLocal = parseAddonManifest(rawVariantManifest, { source: 'local' });
+    assert.equal(parsedLocal.strategy, 'companion');
+    assert.equal(parsedLocal.variants[0].downloadUrl, '');
+    assert.equal(parsedLocal.variants[0].sha256, '');
+    assert.equal(parsedLocal.variants[0].entryPoint, 'helper.exe');
+
+    const parsedFlatLocal = parseAddonManifest(
+      {
+        manifestVersion: 1,
+        id: 'local-flat',
+        name: 'Local Flat',
+        version: '1.0.0',
+        author: 'loerei',
+        description: 'Local flat companion',
+        engineCompatibility: ['Unity'],
+        category: 'utility',
+        strategy: 'companion',
+        entryPoint: 'helper.exe',
+      },
+      { source: 'local' }
+    );
+    assert.equal(parsedFlatLocal.strategy, 'companion');
+    assert.equal(parsedFlatLocal.variants[0].downloadUrl, '');
+    assert.equal(parsedFlatLocal.variants[0].sha256, '');
+    assert.equal(parsedFlatLocal.variants[0].entryPoint, 'helper.exe');
+
+    // Invalid explicit downloadUrl or sha256 is still rejected in local mode
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          {
+            ...rawVariantManifest,
+            variants: [{ entryPoint: 'helper.exe', downloadUrl: 'http://example.com/a.zip' }],
+          },
+          { source: 'local' }
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          {
+            ...rawVariantManifest,
+            variants: [{ entryPoint: 'helper.exe', sha256: 'not-a-sha256' }],
+          },
+          { source: 'local' }
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
 });

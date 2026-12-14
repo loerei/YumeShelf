@@ -63,6 +63,13 @@ export const MAX_RECOVERY_CONCURRENCY = 16;
 export const MAX_AUTO_UPDATE_CONCURRENCY = 3;
 export const MAX_ADDON_DOC_BYTES = 1_048_576;
 
+const RESERVED_COMPANION_HOST_ENV_KEYS = new Set([
+  'YUMESHELF_GAME_EXE',
+  'YUMESHELF_GAME_DIR',
+  'YUMESHELF_GAME_KEY',
+  'YUMESHELF_HOST_PID',
+]);
+
 const SENSITIVE_LOG_KEYS = new Set([
   'apikey',
   'key',
@@ -624,13 +631,32 @@ export class AddonHostService {
             companionCredEnv = resolved.env;
           }
 
+          const mergedEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            ...context.launchParams.env,
+            ...plan.launchEnv,
+            ...companionCredEnv,
+          };
+          for (const key of Object.keys(mergedEnv)) {
+            if (RESERVED_COMPANION_HOST_ENV_KEYS.has(key.toUpperCase())) {
+              delete mergedEnv[key];
+            }
+          }
+          const companionEnv: NodeJS.ProcessEnv = {
+            ...mergedEnv,
+            YUMESHELF_GAME_EXE: context.exePath,
+            YUMESHELF_GAME_DIR: gameDir,
+            YUMESHELF_GAME_KEY: context.gameKey,
+            YUMESHELF_HOST_PID: String(process.pid),
+          };
+
           await this.companionSupervisor.launch(context.gameKey, {
             addonId: comp.addonId,
             addonDir: comp.addonDir,
             entryPoint: comp.entryPoint,
             args: comp.args,
             cwd: comp.addonDir,
-            env: { ...context.launchParams.env, ...plan.launchEnv, ...companionCredEnv },
+            env: companionEnv,
           });
         }
 

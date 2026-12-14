@@ -218,4 +218,34 @@ describe('AddonLifecycleEngine', () => {
     assert.equal(await fs.exists('/outside/ext.dll'), false);
     assert.equal(await fs.exists(`/game/${SESSION_FILE_NAME}`), false);
   });
+
+  it('deploys and cleans up shim files on Windows drive-letter paths without containment false positives', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('C:/Games/TestGame', { recursive: true });
+    await fs.writeFile('C:/Games/TestGame/version.dll', 'vanilla-dll');
+    await fs.mkdir('C:/Users/Alice/addons/shim-a/sub', { recursive: true });
+    await fs.writeFile('C:/Users/Alice/addons/shim-a/version.dll', 'shim-dll');
+    await fs.writeFile('C:/Users/Alice/addons/shim-a/sub/plugin.dll', 'plugin-dll');
+
+    const engine = new AddonLifecycleEngine(fs, { targetPlatform: 'win32' });
+    const plan = await engine.prepareLaunch('C:\\Games\\TestGame', [
+      {
+        installDir: 'C:\\Users\\Alice\\addons\\shim-a',
+        manifest: makeShimManifest('shim-a', ['version.dll', 'sub/plugin.dll']),
+      },
+    ]);
+
+    assert.deepEqual(plan.deployedFiles, [
+      'C:/Games/TestGame/version.dll',
+      'C:/Games/TestGame/sub/plugin.dll',
+    ]);
+    assert.equal(await fs.readFile('C:/Games/TestGame/version.dll', 'utf8'), 'shim-dll');
+    assert.equal(await fs.readFile('C:/Games/TestGame/sub/plugin.dll', 'utf8'), 'plugin-dll');
+
+    await engine.cleanupSession('C:\\Games\\TestGame');
+    assert.equal(await fs.readFile('C:/Games/TestGame/version.dll', 'utf8'), 'vanilla-dll');
+    assert.equal(await fs.exists('C:/Games/TestGame/sub/plugin.dll'), false);
+    assert.equal(await fs.exists('C:/Games/TestGame/sub'), false);
+    assert.equal(await fs.exists(`C:/Games/TestGame/${SESSION_FILE_NAME}`), false);
+  });
 });

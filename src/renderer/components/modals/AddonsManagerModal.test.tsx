@@ -505,9 +505,9 @@ describe('AddonsManagerModal', () => {
 
     // console.error received <USER_DIR> scrubbed error without leaking username
     expect(consoleErrorSpy).toHaveBeenCalled();
-    const loggedMeta = consoleErrorSpy.mock.calls[0]?.[1] as { error?: string } | undefined;
-    expect(loggedMeta?.error).toContain('<USER_DIR>');
-    expect(loggedMeta?.error).not.toContain('alice');
+    const loggedMessage = String(consoleErrorSpy.mock.calls[0]?.[0] ?? '');
+    expect(loggedMessage).toContain('<USER_DIR>');
+    expect(loggedMessage).not.toContain('alice');
 
     // Error feedback surfaced via toast and inline error banner
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('<USER_DIR>'));

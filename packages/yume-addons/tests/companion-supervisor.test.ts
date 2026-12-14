@@ -205,4 +205,47 @@ describe('CompanionSupervisor', () => {
     t.mock.timers.tick(1000);
     assert.deepEqual(killedPids, [101]);
   });
+
+  it('resolves Windows drive-letter addonDir without cwd corruption and still blocks escapes', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('C:/Users/Alice/AppData/Roaming/YumeShelf/addons/background-win32', { recursive: true });
+    await fs.writeFile(
+      'C:/Users/Alice/AppData/Roaming/YumeShelf/addons/background-win32/background-win32-launcher.exe',
+      'exe'
+    );
+    await fs.mkdir('C:/Users/Alice/AppData/Roaming/YumeShelf/addons/other', { recursive: true });
+    await fs.writeFile('C:/Users/Alice/AppData/Roaming/YumeShelf/addons/other/evil.exe', 'exe');
+
+    const spawned: string[] = [];
+    const child = new FakeChildProcess(303);
+    const supervisor = new CompanionSupervisor({
+      fs,
+      spawnFn: (cmd) => {
+        spawned.push(cmd);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    await supervisor.launch('game-win32', {
+      addonId: 'background-win32',
+      addonDir: 'C:\\Users\\Alice\\AppData\\Roaming\\YumeShelf\\addons\\background-win32',
+      entryPoint: 'background-win32-launcher.exe',
+    });
+    assert.deepEqual(spawned, [
+      'C:/Users/Alice/AppData/Roaming/YumeShelf/addons/background-win32/background-win32-launcher.exe',
+    ]);
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+
+    await assert.rejects(
+      () =>
+        supervisor.launch('game-win32-escape', {
+          addonId: 'background-win32',
+          addonDir: 'C:\\Users\\Alice\\AppData\\Roaming\\YumeShelf\\addons\\background-win32',
+          entryPoint: '../other/evil.exe',
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+    await supervisor.dispose();
+  });
 });

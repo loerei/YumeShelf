@@ -68,7 +68,7 @@
     opacity: 1;
 }
 
-.dropdown-item.has-submenu:has(.dropdown-submenu.open-left)::after {
+.dropdown-item.has-submenu:has(> .dropdown-submenu.open-left)::after {
     content: '‹';
     order: -1;
     margin-left: 0;

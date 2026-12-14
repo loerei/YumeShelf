@@ -1,8 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import * as path from 'node:path';
 import { AddonError, isAddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
-import { isStrictlyContained } from './lifecycle-engine.js';
+import { isStrictlyContained, resolveCrossPlatformPath, toPosixPath } from './path-utils.js';
 import { NOOP_LOGGER, safeLog, type AddonLogger } from './types.js';
 
 export const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
@@ -45,11 +44,6 @@ export interface CompanionLaunchRequest {
 interface TrackedChild {
   readonly addonId: string;
   readonly child: ChildProcess;
-}
-
-function toPosix(p: string): string {
-  const normalized = p.replace(/\\/g, '/');
-  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
 }
 
 function getErrCode(err: unknown): string | undefined {
@@ -123,9 +117,9 @@ export class CompanionSupervisor implements AsyncDisposable {
     let addonDirReal: string;
     let entryReal: string;
     try {
-      addonDirReal = toPosix(await this.fs.realpath(request.addonDir));
-      const candidate = toPosix(path.posix.resolve(addonDirReal, request.entryPoint.replace(/\\/g, '/')));
-      entryReal = toPosix(await this.fs.realpath(candidate));
+      addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+      const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+      entryReal = toPosixPath(await this.fs.realpath(candidate));
     } catch (err) {
       throw new AddonError(
         'PATH_CONTAINMENT_VIOLATION',

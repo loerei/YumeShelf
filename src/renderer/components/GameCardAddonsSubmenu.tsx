@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
 import type {
   AddonActionSpec,
   AddonCredentialField,
@@ -12,6 +13,7 @@ export interface GameCardAddonsSubmenuProps {
   readonly gameAddons: readonly GameAddonConfig[];
   readonly pinnedAddons: readonly GameAddonCompatibilityIpcEntry[] | null;
   readonly isLoadingPinnedAddons: boolean;
+  readonly parentOpenLeft?: boolean;
   readonly strings: LocaleStrings;
   readonly onManageAddons: () => void;
   readonly onToggleAddon: (addonId: string, nextEnabled: boolean) => void;
@@ -28,12 +30,21 @@ export function GameCardAddonsSubmenu({
   gameAddons,
   pinnedAddons,
   isLoadingPinnedAddons,
+  parentOpenLeft = false,
   strings,
   onManageAddons,
   onToggleAddon,
   onTriggerTaskAction,
 }: GameCardAddonsSubmenuProps): React.ReactElement {
   const [isPinnedOpen, setIsPinnedOpen] = useState(false);
+  const pinnedTriggerRef = useRef<HTMLDivElement | null>(null);
+  const pinnedSubmenuRef = useRef<HTMLDivElement | null>(null);
+  const pinnedOpenLeft = useSubmenuDirection(
+    isPinnedOpen,
+    pinnedTriggerRef,
+    pinnedSubmenuRef,
+    parentOpenLeft
+  );
 
   const enabledById = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -76,6 +87,7 @@ export function GameCardAddonsSubmenu({
       </button>
 
       <div
+        ref={pinnedTriggerRef}
         role="menuitem"
         tabIndex={0}
         aria-haspopup="menu"
@@ -93,10 +105,12 @@ export function GameCardAddonsSubmenu({
           }
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+          const openKey = pinnedOpenLeft ? 'ArrowLeft' : 'ArrowRight';
+          const closeKey = pinnedOpenLeft ? 'ArrowRight' : 'ArrowLeft';
+          if (e.key === 'Enter' || e.key === ' ' || e.key === openKey) {
             e.preventDefault();
             setIsPinnedOpen(true);
-          } else if (e.key === 'ArrowLeft') {
+          } else if (e.key === closeKey) {
             e.preventDefault();
             setIsPinnedOpen(false);
           }
@@ -116,7 +130,8 @@ export function GameCardAddonsSubmenu({
         <span>{strings.action_pinned_addons || 'Pinned Add-ons'}</span>
 
         <div
-          className={`dropdown-submenu${isPinnedOpen ? ' show' : ''}`}
+          ref={pinnedSubmenuRef}
+          className={`dropdown-submenu${isPinnedOpen ? ' show' : ''}${pinnedOpenLeft ? ' open-left' : ''}`}
           role="menu"
           aria-label={strings.action_pinned_addons || 'Pinned Add-ons'}
         >

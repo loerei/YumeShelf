@@ -1,9 +1,9 @@
-import * as path from 'node:path';
 import { PassThrough, Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
 import { AddonError, isAddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
+import { dirnameCrossPlatform } from './path-utils.js';
 
 export const DEFAULT_MAX_UNCOMPRESSED_BYTES = 2 * 1024 ** 3;
 export const DEFAULT_MAX_ZIP_ENTRIES = 10_000;
@@ -301,7 +301,7 @@ export class ZipExtractor {
         });
       }
 
-      const parentDir = path.posix.dirname(targetPath);
+      const parentDir = dirnameCrossPlatform(targetPath);
       await this.fs.mkdir(parentDir, { recursive: true });
 
       const source =

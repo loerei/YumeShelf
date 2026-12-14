@@ -334,7 +334,12 @@ export class AddonInstaller {
       params.targetArch ??
       (process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : 'x64');
 
-    const variant = resolveAddonVariant(manifest, targetOs, targetArch, params.engineVariant);
+    const isManifestOnlyLaunchArgs =
+      manifest.strategy === 'launch-args' && (!manifest.variants || manifest.variants.length === 0);
+
+    const variant = isManifestOnlyLaunchArgs
+      ? undefined
+      : resolveAddonVariant(manifest, targetOs, targetArch, params.engineVariant);
 
     await this.fs.mkdir(this.addonsDir, { recursive: true });
     const ts = this.nowFn();
@@ -343,16 +348,21 @@ export class AddonInstaller {
     const backupDir = `${this.addonsDir}/.backup_${manifest.id}_${ts}`;
 
     try {
-      const actualSha256 = await this.downloadAndHash(variant.downloadUrl, stagingArchivePath, signal);
-      if (actualSha256.toLowerCase() !== variant.sha256.toLowerCase()) {
-        throw new AddonError(
-          'CHECKSUM_MISMATCH',
-          `SHA-256 mismatch for "${manifest.id}": expected ${variant.sha256}, got ${actualSha256}`,
-          { operation: 'installer.verifyChecksum', addonId: manifest.id, version: manifest.version }
-        );
-      }
+      if (variant) {
+        const actualSha256 = await this.downloadAndHash(variant.downloadUrl, stagingArchivePath, signal);
+        if (actualSha256.toLowerCase() !== variant.sha256.toLowerCase()) {
+          throw new AddonError(
+            'CHECKSUM_MISMATCH',
+            `SHA-256 mismatch for "${manifest.id}": expected ${variant.sha256}, got ${actualSha256}`,
+            { operation: 'installer.verifyChecksum', addonId: manifest.id, version: manifest.version }
+          );
+        }
 
-      await this.zipExtractor.extract(stagingArchivePath, stagingDir, { signal });
+        await this.zipExtractor.extract(stagingArchivePath, stagingDir, { signal });
+      } else {
+        await this.fs.mkdir(stagingDir, { recursive: true });
+        await this.fs.writeFile(`${stagingDir}/manifest.json`, JSON.stringify(manifest, null, 2));
+      }
 
       const record: InstalledAddonRecord = {
         id: manifest.id,
@@ -360,7 +370,7 @@ export class AddonInstaller {
         installedAt: new Date(this.nowFn()).toISOString(),
         pinned: false,
         autoUpdate: true,
-        ...(variant.id ? { selectedVariant: variant.id } : {}),
+        ...(variant?.id ? { selectedVariant: variant.id } : {}),
         installDir: targetDir,
         manifest,
       };

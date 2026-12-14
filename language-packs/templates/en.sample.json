@@ -319,7 +319,6 @@
     "action_reset_save_folder": "Reset to Auto-detect",
     "action_live_translate": "Live Translation",
     "action_pre_translate": "Pre-Translate Game",
-    "action_background_run": "Run in Background",
     "not_supported": "Not yet supported",
     "no_save_folder_found": "No save folder found",
     "save_editor_set_save_folder": "Set Save Folder Path",

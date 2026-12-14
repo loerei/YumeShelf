@@ -320,7 +320,6 @@
     "action_reset_save_folder": "重置为自动检测",
     "action_live_translate": "实时翻译",
     "action_pre_translate": "预先翻译游戏",
-    "action_background_run": "后台运行",
     "not_supported": "暂不支持",
     "no_save_folder_found": "未找到存档文件夹",
     "save_editor_set_save_folder": "设置存档文件夹路径",

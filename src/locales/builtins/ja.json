@@ -319,7 +319,6 @@
     "action_reset_save_folder": "自動検出にリセット",
     "action_live_translate": "リアルタイム翻訳",
     "action_pre_translate": "事前翻訳",
-    "action_background_run": "バックグラウンド実行",
     "not_supported": "未対応です",
     "no_save_folder_found": "セーブフォルダが見つかりません",
     "save_editor_set_save_folder": "セーブフォルダのパスを設定",

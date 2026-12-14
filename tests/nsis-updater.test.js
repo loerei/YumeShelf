@@ -39,7 +39,7 @@ test('nsis-updater download: single stream download succeeds, verifies SHA-512, 
     let savedState = null;
 
     const mockContext = {
-        releasePageUrl: 'https://github.com/loerei/YumeShelf/releases',
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases',
         updateCacheDir: tempDir,
         state: { activeDownloadPromise: null },
         stateFiles: {
@@ -61,7 +61,7 @@ test('nsis-updater download: single stream download succeeds, verifies SHA-512, 
                 version: '2.3.0',
                 files: [
                     {
-                        url: 'https://github.com/loerei/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe',
+                        url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe',
                         sha512: sha512Base64
                     }
                 ]
@@ -115,7 +115,7 @@ test('nsis-updater download: hex format SHA-512 is canonically normalized to Bas
     let savedState = null;
 
     const mockContext = {
-        releasePageUrl: 'https://github.com/loerei/YumeShelf/releases',
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases',
         updateCacheDir: tempDir,
         state: { activeDownloadPromise: null },
         stateFiles: {
@@ -137,7 +137,7 @@ test('nsis-updater download: hex format SHA-512 is canonically normalized to Bas
                 version: '2.3.0',
                 files: [
                     {
-                        url: 'https://github.com/loerei/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe',
+                        url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe',
                         sha512: sha512Hex
                     }
                 ]
@@ -178,7 +178,7 @@ test('nsis-updater download: stall detection watchdog aborts when stream is inac
 
     const emitted = [];
     const mockContext = {
-        releasePageUrl: 'https://github.com/loerei/YumeShelf/releases',
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases',
         updateCacheDir: tempDir,
         state: { activeDownloadPromise: null },
         stateFiles: { writeDownloadedState: async () => {} },
@@ -193,7 +193,7 @@ test('nsis-updater download: stall detection watchdog aborts when stream is inac
             available: true,
             updateInfo: {
                 version: '2.3.0',
-                files: [{ url: 'https://github.com/loerei/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe', sha512: sha512Base64 }]
+                files: [{ url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe', sha512: sha512Base64 }]
             }
         }),
         fetch: async (_url, { signal }) => {
@@ -235,7 +235,7 @@ test('nsis-updater download: SEC-08 rejects download and destroys temp file on S
 
     let stateWritten = false;
     const mockContext = {
-        releasePageUrl: 'https://github.com/loerei/YumeShelf/releases',
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases',
         updateCacheDir: tempDir,
         state: { activeDownloadPromise: null },
         stateFiles: { writeDownloadedState: async () => { stateWritten = true; } },
@@ -249,7 +249,7 @@ test('nsis-updater download: SEC-08 rejects download and destroys temp file on S
             available: true,
             updateInfo: {
                 version: '2.3.0',
-                files: [{ url: 'https://github.com/loerei/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe', sha512: corruptSha }]
+                files: [{ url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe', sha512: corruptSha }]
             }
         }),
         fetch: async () => ({
@@ -277,7 +277,7 @@ test('nsis-updater download: SEC-08 rejects download and destroys temp file on S
             available: true,
             updateInfo: {
                 version: '2.3.0',
-                files: [{ url: 'https://github.com/loerei/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe' }]
+                files: [{ url: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.3.0/YumeShelf-Setup-2.3.0.exe' }]
             }
         })
     };
@@ -295,7 +295,7 @@ test('nsis-updater download: rejects non-HTTPS URLs with insecure-transport', as
 
     let fetchCalled = false;
     const mockContext = {
-        releasePageUrl: 'https://github.com/loerei/YumeShelf/releases',
+        releasePageUrl: 'https://github.com/yumeshelf/YumeShelf/releases',
         updateCacheDir: tempDir,
         state: { activeDownloadPromise: null },
         stateFiles: { writeDownloadedState: async () => {} },

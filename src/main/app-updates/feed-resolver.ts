@@ -6,8 +6,8 @@ import {
     isPrereleaseVersion
 } from './release-utils';
 
-export const APP_UPDATE_RELEASES_API_URL = 'https://api.github.com/repos/loerei/YumeShelf/releases?per_page=25';
-export const APP_UPDATE_RELEASE_PAGE_URL = 'https://github.com/loerei/YumeShelf/releases/latest';
+export const APP_UPDATE_RELEASES_API_URL = 'https://api.github.com/repos/yumeshelf/YumeShelf/releases?per_page=25';
+export const APP_UPDATE_RELEASE_PAGE_URL = 'https://github.com/yumeshelf/YumeShelf/releases/latest';
 
 export interface FeedResolverOptions {
     startupNetworkTimeoutMs: number;
@@ -106,7 +106,7 @@ export function setupFeedResolver({
             channel: isDarwin ? 'prerelease-github-mac' : 'prerelease-github-generic',
             provider: 'generic',
             release: targetRelease,
-            url: `https://github.com/loerei/YumeShelf/releases/download/${targetRelease.tagName}`
+            url: `https://github.com/yumeshelf/YumeShelf/releases/download/${targetRelease.tagName}`
         };
         await appendVerboseUpdateLog(`resolvePackagedFeedOverride selected current=${currentVersion} target=${targetRelease.version} tag=${targetRelease.tagName} url=${override.url}`);
         return override;

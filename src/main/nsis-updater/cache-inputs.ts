@@ -1,7 +1,7 @@
 import { load } from 'js-yaml';
 import { CancellationToken } from 'builder-util-runtime';
 
-export const GITHUB_RELEASE_DOWNLOAD_BASE_URL = 'https://github.com/loerei/YumeShelf/releases/download';
+export const GITHUB_RELEASE_DOWNLOAD_BASE_URL = 'https://github.com/yumeshelf/YumeShelf/releases/download';
 
 function normalizeText(value: any, fallback = ''): string {
     if (typeof value !== 'string') return fallback;
@@ -188,7 +188,7 @@ export function resolvePreviousBlockmapBaseUrl({ currentVersion, feedOverride, r
     }
 
     const isGitHubGenericOverride = feedOverride?.provider === 'generic'
-        && /^https:\/\/github\.com\/loerei\/YumeShelf\/releases\/download\/[^/]+$/i.test(normalizeText(feedOverride.url, ''));
+        && /^https:\/\/github\.com\/(?:yumeshelf|loerei)\/YumeShelf\/releases\/download\/[^/]+$/i.test(normalizeText(feedOverride.url, ''));
     if (isGitHubGenericOverride || runtime?.provider === 'github') {
         return overrideBaseUrl;
     }

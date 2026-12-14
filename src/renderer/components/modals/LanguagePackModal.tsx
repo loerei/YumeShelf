@@ -383,7 +383,7 @@ export const LanguagePackModal: React.FC<LanguagePackModalProps> = ({
                 </p>
                 <a
                   id="language-pack-repo-link"
-                  href="https://github.com/loerei/YumeShelf/blob/main/TRANSLATION.md"
+                  href="https://github.com/yumeshelf/YumeShelf/blob/main/TRANSLATION.md"
                   target="_blank"
                   rel="noopener noreferrer"
                 >

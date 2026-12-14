@@ -184,7 +184,7 @@ export class MacUpdaterStrategyAdapter implements AppUpdaterStrategy {
             } else if (this.options.feedUrl) {
                 manifestUrl = this.options.feedUrl;
             } else {
-                manifestUrl = 'https://github.com/loerei/YumeShelf/releases/latest/download/latest-mac.yml';
+                manifestUrl = 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/latest-mac.yml';
             }
 
             // Enforce HTTPS

@@ -96,7 +96,7 @@ releaseNotes: 'Fixed macOS process monitoring and added DMG updater.'
     const adapter = new MacUpdaterStrategyAdapter({
         app: { getVersion: () => '2.0.5', isPackaged: true },
         fetch: mockFetch,
-        feedUrl: 'https://github.com/loerei/YumeShelf/releases/latest/download/latest-mac.yml',
+        feedUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/latest-mac.yml',
         appendUpdateLog: (msg) => logs.push(msg)
     });
     t.afterEach(() => adapter.dispose());
@@ -110,7 +110,7 @@ releaseNotes: 'Fixed macOS process monitoring and added DMG updater.'
     assert.equal(result.downloadReady, false);
     assert.equal(result.source, 'mac');
     assert.equal(result.artifactFileName, 'YumeShelf-2.1.0.dmg');
-    assert.equal(result.artifactUrl, 'https://github.com/loerei/YumeShelf/releases/latest/download/YumeShelf-2.1.0.dmg');
+    assert.equal(result.artifactUrl, 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/YumeShelf-2.1.0.dmg');
     assert.ok(logs.some(l => l.includes('check completed')));
 });
 
@@ -130,7 +130,7 @@ sha512: mockhash
     const adapter = new MacUpdaterStrategyAdapter({
         app: { getVersion: () => '2.0.5' },
         fetch: mockFetch,
-        feedUrl: 'https://github.com/loerei/YumeShelf/releases/latest/download/latest-mac.yml'
+        feedUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/latest-mac.yml'
     });
     t.afterEach(() => adapter.dispose());
 
@@ -195,7 +195,7 @@ sha512: ${sha512}
         app: { getVersion: () => '2.0.5' },
         updateCacheDir: tempDir,
         fetch: mockFetch,
-        feedUrl: 'https://github.com/loerei/YumeShelf/releases/latest/download/latest-mac.yml',
+        feedUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/latest-mac.yml',
         broadcastStatus: (p) => broadcasts.push(p),
         appendUpdateLog: (m) => logs.push(m)
     });
@@ -253,7 +253,7 @@ sha512: ${wrongSha512}
         app: { getVersion: () => '2.0.5' },
         updateCacheDir: tempDir,
         fetch: mockFetch,
-        feedUrl: 'https://github.com/loerei/YumeShelf/releases/latest/download/latest-mac.yml',
+        feedUrl: 'https://github.com/yumeshelf/YumeShelf/releases/latest/download/latest-mac.yml',
         broadcastStatus: (p) => broadcasts.push(p),
         appendUpdateLog: (m) => logs.push(m)
     });
@@ -300,7 +300,7 @@ test('MacUpdaterStrategyAdapter: stream timeout and abort cleans up partial file
     t.afterEach(() => adapter.dispose());
 
     const downloadRes = await adapter.downloadUpdate({
-        artifactUrl: 'https://github.com/loerei/YumeShelf/releases/download/v2.1.0/YumeShelf-2.1.0.dmg',
+        artifactUrl: 'https://github.com/yumeshelf/YumeShelf/releases/download/v2.1.0/YumeShelf-2.1.0.dmg',
         artifactFileName: 'YumeShelf-2.1.0.dmg'
     });
 
@@ -500,7 +500,7 @@ test('enrichUpdateInfo: populates release notes and names for runtimeStrategy ch
                     tagName: 'v2.1.0',
                     name: 'YumeShelf 2.1.0 - MultiOS Support',
                     body: 'Added macOS strategy and libproc process supervision.',
-                    htmlUrl: 'https://github.com/loerei/YumeShelf/releases/tag/v2.1.0',
+                    htmlUrl: 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0',
                     publishedAt: '2026-09-02T12:00:00Z',
                     version: '2.1.0'
                 }
@@ -520,5 +520,5 @@ test('enrichUpdateInfo: populates release notes and names for runtimeStrategy ch
     assert.equal(enriched.available, true);
     assert.equal(enriched.releaseName, 'YumeShelf 2.1.0 - MultiOS Support');
     assert.ok(enriched.releaseNotes.includes('Added macOS strategy'));
-    assert.equal(enriched.releaseUrl, 'https://github.com/loerei/YumeShelf/releases/tag/v2.1.0');
+    assert.equal(enriched.releaseUrl, 'https://github.com/yumeshelf/YumeShelf/releases/tag/v2.1.0');
 });

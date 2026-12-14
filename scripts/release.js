@@ -144,7 +144,7 @@ if (isLocalOnly) {
 } else {
   console.log(`\n🎉 Release v${targetVersion} tag pushed successfully!`);
   console.log('⚡ GitHub Actions has started the parallel multi-platform release pipeline:');
-  console.log(`   🔗 https://github.com/loerei/YumeShelf/actions/workflows/release.yml`);
+  console.log(`   🔗 https://github.com/yumeshelf/YumeShelf/actions/workflows/release.yml`);
   console.log(`   Windows, Linux & macOS installers will be compiled in parallel and attached to:`);
-  console.log(`   📦 https://github.com/loerei/YumeShelf/releases/tag/v${targetVersion}\n`);
+  console.log(`   📦 https://github.com/yumeshelf/YumeShelf/releases/tag/v${targetVersion}\n`);
 }

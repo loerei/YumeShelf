@@ -187,10 +187,7 @@ export function useAddonsManager({
   const reportError = useCallback(
     (context: string, err: unknown, toastTemplate: string | undefined, fallbackTemplate: string) => {
       const { message, stack } = sanitizeErrorDetails(err);
-      console.error(`[useAddonsManager] ${context}:`, {
-        error: message,
-        stack,
-      });
+      console.error(`[useAddonsManager] ${context}: ${message}${stack ? `\n${stack}` : ''}`);
       const userMessage = formatTemplate(toastTemplate, fallbackTemplate, { error: message });
       if (mountedRef.current) {
         setLastError(userMessage);

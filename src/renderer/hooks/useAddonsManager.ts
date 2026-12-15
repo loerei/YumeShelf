@@ -198,28 +198,6 @@ export function useAddonsManager({
     [showToast]
   );
 
-  const refreshCatalog = useCallback(
-    async (targetGameKey?: string) => {
-      if (!api?.listAddonCatalog) return;
-      const seq = ++catalogSeqRef.current;
-      setCatalogState({ status: 'loading' });
-      try {
-        const result = await api.listAddonCatalog(targetGameKey);
-        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
-        setCatalogState({ status: 'ready', data: result });
-      } catch (err) {
-        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
-        const { message, stack } = sanitizeErrorDetails(err);
-        console.error('[useAddonsManager] Failed to load add-ons catalog:', {
-          error: message,
-          stack,
-        });
-        setCatalogState({ status: 'error', message });
-      }
-    },
-    [api]
-  );
-
   const refreshInstalled = useCallback(async () => {
     if (!api?.listInstalledAddons) return;
     const seq = ++installedSeqRef.current;
@@ -238,10 +216,12 @@ export function useAddonsManager({
   }, [api]);
 
   const refreshForGame = useCallback(
-    async (targetGameKey: string) => {
+    async (targetGameKey: string, options?: { readonly silent?: boolean }) => {
       if (!api?.listAddonsForGame) return;
       const seq = ++gameSeqRef.current;
-      setGameAddonsState({ status: 'loading' });
+      if (!options?.silent) {
+        setGameAddonsState({ status: 'loading' });
+      }
       try {
         const entries = await api.listAddonsForGame(targetGameKey);
         if (!mountedRef.current || seq !== gameSeqRef.current) return;
@@ -257,6 +237,35 @@ export function useAddonsManager({
       }
     },
     [api]
+  );
+
+  const refreshCatalog = useCallback(
+    async (targetGameKey?: string) => {
+      if (!api?.listAddonCatalog) return;
+      const seq = ++catalogSeqRef.current;
+      setCatalogState({ status: 'loading' });
+      try {
+        const result = await api.listAddonCatalog(targetGameKey);
+        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
+        setCatalogState({ status: 'ready', data: result });
+        // syncRegistryAndAutoUpdate() inside listAddonCatalog may auto-update add-ons on disk
+        if (!result.offline) {
+          void refreshInstalled();
+          if (targetGameKey) {
+            void refreshForGame(targetGameKey, { silent: true });
+          }
+        }
+      } catch (err) {
+        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
+        const { message, stack } = sanitizeErrorDetails(err);
+        console.error('[useAddonsManager] Failed to load add-ons catalog:', {
+          error: message,
+          stack,
+        });
+        setCatalogState({ status: 'error', message });
+      }
+    },
+    [api, refreshInstalled, refreshForGame]
   );
 
   const refreshSentRequests = useCallback(async () => {

@@ -1181,6 +1181,47 @@ describe('AddonsManagerModal', () => {
       'marketplace-row-malformed-url',
     ]);
   });
+
+  it('refreshes installed add-ons after online listAddonCatalog resolves so background auto-updates appear without reopening modal', async () => {
+    const store = createStoreWithGames();
+    const catalogDeferred = createDeferred<AddonCatalogIpcResult>();
+    let installedVersion = '1.0.0';
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(() => catalogDeferred.promise),
+      listInstalledAddons: vi.fn(async () => [
+        makeInstalled({ id: 'bg-addon', version: installedVersion, autoUpdate: true }),
+      ]),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <AddonsManagerModal
+          isOpen
+          initialTab="installed"
+          onClose={vi.fn()}
+          electronAPI={api}
+          showToast={vi.fn()}
+        />
+      </LibraryStateProvider>
+    );
+
+    const installedPane = screen.getByTestId('addons-installed-list');
+    expect(await within(installedPane).findByText('v1.0.0')).toBeInTheDocument();
+
+    // Simulate syncRegistryAndAutoUpdate() updating disk state before listAddonCatalog resolves
+    installedVersion = '1.0.1';
+    await act(async () => {
+      catalogDeferred.resolve({
+        addons: [makeManifest({ id: 'bg-addon', version: '1.0.1' })],
+        lastSyncedAt: '2026-12-15T19:10:00.000Z',
+        offline: false,
+      });
+      await Promise.resolve();
+    });
+
+    expect(await within(installedPane).findByText('v1.0.1')).toBeInTheDocument();
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {

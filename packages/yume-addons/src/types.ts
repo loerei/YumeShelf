@@ -245,3 +245,9 @@ export interface GameAddonConfig {
   readonly enabled: boolean;
   readonly settings?: Readonly<Record<string, string | number | boolean>>;
 }
+
+export interface AddonCatalogUpdateSummary {
+  readonly updatedAddonIds: readonly string[];
+  readonly availableAddonIds: readonly string[];
+  readonly failedAddonIds: readonly string[];
+}

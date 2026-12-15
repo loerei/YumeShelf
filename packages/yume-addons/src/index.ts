@@ -128,11 +128,22 @@ export {
 } from './task-runner.js';
 
 export {
+  DEFAULT_AUTO_UPDATE_CONCURRENCY,
+  executePlannedAddonUpdates,
+  planAddonUpdates,
+  type AddonUpdateCandidate,
+  type AddonUpdatePlan,
+  type ExecuteAddonUpdatesOptions,
+  type PlanAddonUpdatesOptions,
+} from './update-planner.js';
+
+export {
   NOOP_LOGGER,
   safeLog,
   type AddonActionInputField,
   type AddonActionProgressFormat,
   type AddonActionSpec,
+  type AddonCatalogUpdateSummary,
   type AddonCategory,
   type AddonConfigField,
   type AddonCredentialField,

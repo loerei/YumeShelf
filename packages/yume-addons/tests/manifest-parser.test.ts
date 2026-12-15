@@ -138,7 +138,7 @@ describe('parseAddonManifest', () => {
     );
   });
 
-  it('rejects non-https URLs on readmeUrl, changelogUrl, and downloadUrl', () => {
+  it('rejects non-https URLs on readmeUrl, changelogUrl, licenseUrl, and downloadUrl and preserves valid licenseUrl', () => {
     for (const badUrl of [
       'http://example.com/file.zip',
       'file:///C:/Windows/System32/calc.exe',
@@ -157,7 +157,19 @@ describe('parseAddonManifest', () => {
         () => parseAddonManifest(makeBaseManifest({ changelogUrl: badUrl })),
         (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
       );
+      assert.throws(
+        () => parseAddonManifest(makeBaseManifest({ licenseUrl: badUrl })),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
     }
+
+    const parsed = parseAddonManifest(
+      makeBaseManifest({ licenseUrl: 'https://raw.githubusercontent.com/yumeshelf/addon-xunity-autotranslator/main/LICENSE' })
+    );
+    assert.equal(
+      parsed.licenseUrl,
+      'https://raw.githubusercontent.com/yumeshelf/addon-xunity-autotranslator/main/LICENSE'
+    );
   });
 
   it('rejects traversal, null bytes, drive-relative, and UNC paths in shimFiles and entryPoint', () => {

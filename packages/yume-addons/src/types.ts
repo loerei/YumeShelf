@@ -195,6 +195,7 @@ export interface AddonManifestBase {
   readonly minAppVersion?: string;
   readonly readmeUrl?: string;
   readonly changelogUrl?: string;
+  readonly licenseUrl?: string;
   readonly configSchema?: readonly AddonConfigField[];
   readonly credentialsSchema?: readonly AddonCredentialField[];
 }

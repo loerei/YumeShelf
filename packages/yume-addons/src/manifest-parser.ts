@@ -924,6 +924,7 @@ export function parseAddonManifest(
     obj.repositoryUrl !== undefined ? assertHttpsUrl(obj.repositoryUrl, 'repositoryUrl') : undefined;
   const readmeUrl = obj.readmeUrl !== undefined ? assertHttpsUrl(obj.readmeUrl, 'readmeUrl') : undefined;
   const changelogUrl = obj.changelogUrl !== undefined ? assertHttpsUrl(obj.changelogUrl, 'changelogUrl') : undefined;
+  const licenseUrl = obj.licenseUrl !== undefined ? assertHttpsUrl(obj.licenseUrl, 'licenseUrl') : undefined;
   const engineCompatibility = parseEngineCompatibility(obj.engineCompatibility);
 
   if (typeof obj.category !== 'string' || !VALID_CATEGORIES.has(obj.category as AddonCategory)) {
@@ -954,6 +955,7 @@ export function parseAddonManifest(
     ...(minAppVersion !== undefined ? { minAppVersion } : {}),
     ...(readmeUrl !== undefined ? { readmeUrl } : {}),
     ...(changelogUrl !== undefined ? { changelogUrl } : {}),
+    ...(licenseUrl !== undefined ? { licenseUrl } : {}),
     ...(configSchema !== undefined ? { configSchema } : {}),
     ...(credentialsSchema !== undefined ? { credentialsSchema } : {}),
   };

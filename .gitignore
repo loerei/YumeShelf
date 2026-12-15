@@ -6,7 +6,7 @@ dist/
 build_output/
 build/installer-shell-dist/
 *.exe
-native/playtime-helper/target/
+packages/yume-playtime/native/target/
 dev-app-update.yml
 
 library_db.json

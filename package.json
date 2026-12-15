@@ -88,6 +88,8 @@
       "packages/yume-translator/package.json",
       "packages/yume-addons/dist/**/*",
       "packages/yume-addons/package.json",
+      "packages/yume-playtime/dist/**/*",
+      "packages/yume-playtime/package.json",
       "package.json",
       "locales/**/*",
       "assets/**/*",
@@ -105,7 +107,7 @@
       "icon": "assets/yumeshelf_icon_highres_4096.png",
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper.exe",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper.exe",
           "to": "native/playtime-helper/playtime-helper.exe"
         }
       ]
@@ -121,7 +123,7 @@
       "identity": null,
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper",
           "to": "native/playtime-helper/playtime-helper"
         }
       ]
@@ -140,7 +142,7 @@
       "artifactName": "${productName}-${version}.${ext}",
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper",
           "to": "native/playtime-helper/playtime-helper"
         }
       ]

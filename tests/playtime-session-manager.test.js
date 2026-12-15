@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 
 const { createPlaytimeSessionManager } = require('../dist/main/playtime-session-manager');
-const { isTransientSessionReadError, normalizeSessionJournal } = require('../dist/main/playtime-session-manager/journal');
+const { isTransientSessionReadError, normalizeSessionJournal } = require('@yumeshelf/playtime');
 const { createLibraryState } = require('../dist/main/library-state');
 
 async function makeTempUserData() {

@@ -13,7 +13,7 @@ const {
 
 const {
     normalizeSessionJournal
-} = require('../dist/main/playtime-session-manager/journal');
+} = require('@yumeshelf/playtime');
 
 test('Game Runner Detection: Discovers system runners and compatibility tools', async (t) => {
     await t.test('detects native execution on Windows and Linux', async () => {

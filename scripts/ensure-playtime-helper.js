@@ -3,7 +3,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const repoRoot = path.resolve(__dirname, '..');
 const HELPER_EXE_NAME = process.platform === 'win32' ? 'playtime-helper.exe' : 'playtime-helper';
-const helperProjectDir = path.join(repoRoot, 'native', 'playtime-helper');
+const helperProjectDir = path.join(repoRoot, 'packages', 'yume-playtime', 'native');
 const helperReleasePath = path.join(helperProjectDir, 'target', 'release', HELPER_EXE_NAME);
 
 function listSourceFiles(dirPath) {

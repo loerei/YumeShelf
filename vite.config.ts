@@ -27,11 +27,12 @@ export default defineConfig({
                                 m.includes('browser-external') ||
                                 m.replace(/\\/g, '/').includes('packages/yume-engine/src/') ||
                                 m.replace(/\\/g, '/').includes('packages/yume-translator/src/') ||
-                                m.replace(/\\/g, '/').includes('packages/yume-addons/src/')
+                                m.replace(/\\/g, '/').includes('packages/yume-addons/src/') ||
+                                m.replace(/\\/g, '/').includes('packages/yume-playtime/src/')
                         );
                         if (offendingModules.length > 0) {
                             throw new Error(
-                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
+                                `[Vite Build Error] Renderer bundle "${fileName}" illegally contains runtime engine/translator/addons/playtime modules or browser-external shims: ${offendingModules.join(', ')}! All imports from @yumeshelf/engine, @yumeshelf/translator, @yumeshelf/addons, @yumeshelf/playtime, or their /types subpaths in src/renderer/ must strictly use type-only syntax ('import type { ... }').`
                             );
                         }
                     }
@@ -46,7 +47,8 @@ export default defineConfig({
             '@yumeshelf/translator/bergamot': resolve(__dirname, 'packages/yume-translator/src/bergamot/index.ts'),
             '@yumeshelf/translator/types': resolve(__dirname, 'packages/yume-translator/src/types.ts'),
             '@yumeshelf/translator': resolve(__dirname, 'packages/yume-translator/src/index.ts'),
-            '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts')
+            '@yumeshelf/addons': resolve(__dirname, 'packages/yume-addons/src/index.ts'),
+            '@yumeshelf/playtime': resolve(__dirname, 'packages/yume-playtime/src/index.ts')
         }
     },
     build: {

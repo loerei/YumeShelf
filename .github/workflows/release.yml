@@ -53,7 +53,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Cache Electron & Electron Builder Assets
         uses: actions/cache@v6
@@ -121,7 +121,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v6
@@ -207,7 +207,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Cache Electron & Electron Builder Assets
         uses: actions/cache@v6

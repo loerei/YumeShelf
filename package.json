@@ -19,8 +19,9 @@
     "build:engine": "pnpm --filter @yumeshelf/engine build",
     "build:translator": "pnpm --filter @yumeshelf/translator build",
     "build:addons": "pnpm --filter @yumeshelf/addons build",
+    "build:playtime": "pnpm --filter @yumeshelf/playtime build",
     "compile:main": "tsc -p tsconfig.main.json",
-    "build:main": "npm run build:engine && npm run build:translator && npm run build:addons && npm run compile:main",
+    "build:main": "npm run build:engine && npm run build:translator && npm run build:addons && npm run build:playtime && npm run compile:main",
     "start:main": "npm run copy:assets && tsc -p tsconfig.main.json --watch",
     "start:electron": "nodemon --watch src/main --watch src/shared --watch src/main.ts --watch src/preload.ts --ext ts,js --delay 2 --exec \"cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron dist/main.js\"",
     "start": "node -e \"if(process.platform==='win32')require('child_process').execSync('chcp 65001')\" && npm run ensure:playtime-helper && npm run build:preload && npm run build:main && concurrently -k \"npm run start:main\" \"vite\" \"npm run start:electron\"",
@@ -53,6 +54,7 @@
     "test:engine": "pnpm --filter @yumeshelf/engine test",
     "test:translator": "pnpm --filter @yumeshelf/translator test",
     "test:addons": "pnpm --filter @yumeshelf/addons test",
+    "test:playtime": "pnpm --filter @yumeshelf/playtime test",
     "test:unit": "npm run test:vitest && npm run test:node",
     "test": "npm run build:main && npm run test:unit",
     "verify:deps": "node scripts/verify-packaged-dependencies.js",
@@ -86,6 +88,8 @@
       "packages/yume-translator/package.json",
       "packages/yume-addons/dist/**/*",
       "packages/yume-addons/package.json",
+      "packages/yume-playtime/dist/**/*",
+      "packages/yume-playtime/package.json",
       "package.json",
       "locales/**/*",
       "assets/**/*",
@@ -103,7 +107,7 @@
       "icon": "assets/yumeshelf_icon_highres_4096.png",
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper.exe",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper.exe",
           "to": "native/playtime-helper/playtime-helper.exe"
         }
       ]
@@ -119,7 +123,7 @@
       "identity": null,
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper",
           "to": "native/playtime-helper/playtime-helper"
         }
       ]
@@ -138,7 +142,7 @@
       "artifactName": "${productName}-${version}.${ext}",
       "extraResources": [
         {
-          "from": "native/playtime-helper/target/release/playtime-helper",
+          "from": "packages/yume-playtime/native/target/release/playtime-helper",
           "to": "native/playtime-helper/playtime-helper"
         }
       ]
@@ -186,6 +190,7 @@
     "@tanstack/react-virtual": "^3.14.32",
     "@yumeshelf/addons": "workspace:*",
     "@yumeshelf/engine": "workspace:*",
+    "@yumeshelf/playtime": "workspace:*",
     "@yumeshelf/translator": "workspace:*",
     "argparse": "^3.0.4",
     "builder-util-runtime": "^9.2.9",

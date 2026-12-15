@@ -8,7 +8,7 @@ import {
     type PlaytimeSessionManager,
     type SessionLifecycleHook
 } from '../playtime-session-manager';
-import { writeSessionJournal, type SessionJournal } from './journal';
+import { writeSessionJournal, type SessionJournal } from '@yumeshelf/playtime';
 import type { ResolvedLaunchParameters } from '../game-runner/types';
 
 describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Ticket 01)', () => {

@@ -40,7 +40,7 @@ test('macOS Packaging: package.json build targets and scripts configuration', as
         assert.ok(Array.isArray(pkg.build.mac.extraResources), 'mac.extraResources must be an array');
         const helperResource = pkg.build.mac.extraResources.find((r) => r.to === 'native/playtime-helper/playtime-helper');
         assert.ok(helperResource, 'playtime-helper Darwin binary extraResource must be present for macOS');
-        assert.equal(helperResource.from, 'native/playtime-helper/target/release/playtime-helper');
+        assert.equal(helperResource.from, 'packages/yume-playtime/native/target/release/playtime-helper');
     });
 
     await t.test('package.json isolates Windows extraResources to build.win', () => {
@@ -72,7 +72,7 @@ test('macOS Packaging: ensure-playtime-helper-universal module and test seams', 
     });
 
     await t.test('DEFAULT_HELPER_RELEASE_PATH matches canonical release path', () => {
-        const expected = path.resolve(__dirname, '../native/playtime-helper/target/release/playtime-helper');
+        const expected = path.resolve(__dirname, '../packages/yume-playtime/native/target/release/playtime-helper');
         assert.equal(path.resolve(DEFAULT_HELPER_RELEASE_PATH), expected);
     });
 

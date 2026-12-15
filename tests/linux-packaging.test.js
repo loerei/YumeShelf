@@ -32,6 +32,7 @@ test('Linux Packaging: package.json build targets and scripts configuration', as
         assert.ok(Array.isArray(pkg.build.linux.extraResources));
         const helperResource = pkg.build.linux.extraResources.find((r) => r.to === 'native/playtime-helper/playtime-helper');
         assert.ok(helperResource, 'playtime-helper ELF extraResource must be present for Linux');
+        assert.equal(helperResource.from, 'packages/yume-playtime/native/target/release/playtime-helper');
     });
 
     await t.test('package.json contains build:linux and build:all scripts', () => {

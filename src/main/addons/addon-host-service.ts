@@ -135,13 +135,24 @@ export interface GameVariantProfile {
   readonly gameArch?: 'x64' | 'arm64' | 'x86';
 }
 
+export const MIGRATED_AUTO_INSTALL_ALLOWLIST = new Set<string>([
+  'background-chromium',
+  'xunity-autotranslator',
+]);
+
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
   readonly appVersion: string;
   readonly libraryState: Pick<
     ReturnType<typeof import('../library-state/index').createLibraryState>,
     'loadDB' | 'getGameRecord' | 'pruneAddonFromAllGames' | 'setGameAddonConfig' | 'removeGameAddonConfig'
-  >;
+  > &
+    Partial<
+      Pick<
+        ReturnType<typeof import('../library-state/index').createLibraryState>,
+        'getPendingMigratedAddons' | 'clearPendingMigratedAddon'
+      >
+    >;
   readonly playtimeSessionManager: Pick<PlaytimeSessionManager, 'registerSessionLifecycleHook' | 'isGameActive'>;
   readonly sentRequestsStore?: SentRequestsStore;
   readonly logger?: AddonLogger;
@@ -877,6 +888,73 @@ export class AddonHostService {
       this.logger.warn('[ADDONS][RECOVERY] Startup crash recovery failed', {
         errorChain: extractSanitizedCauseChain(err),
       });
+    }
+  }
+
+  public async processPendingMigratedAddons(): Promise<void> {
+    if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+      return;
+    }
+    const rawPending = (await this.libraryState.getPendingMigratedAddons?.()) ?? [];
+    if (rawPending.length === 0) {
+      return;
+    }
+
+    const allowlisted = [...new Set(rawPending.filter((id) => MIGRATED_AUTO_INSTALL_ALLOWLIST.has(id)))];
+    if (allowlisted.length === 0) {
+      return;
+    }
+
+    const installedEnvelope = await this.installedStore.load();
+    const installedIds = new Set(installedEnvelope.addons.map((rec) => rec.id));
+    const allowlistedPending: string[] = [];
+
+    for (const addonId of allowlisted) {
+      if (installedIds.has(addonId)) {
+        await this.libraryState.clearPendingMigratedAddon?.(addonId);
+      } else {
+        allowlistedPending.push(addonId);
+      }
+    }
+
+    if (allowlistedPending.length === 0) {
+      return;
+    }
+
+    let catalog: SyncCatalogResult;
+    try {
+      catalog = await this.listCatalog();
+    } catch (syncErr) {
+      this.logger.warn(
+        '[ADDONS][MIGRATION_AUTOINSTALL] Catalog sync failed; keeping migrated add-ons pending for next startup',
+        {
+          pendingAddonIds: allowlistedPending,
+          errorChain: extractSanitizedCauseChain(syncErr),
+        }
+      );
+      return;
+    }
+
+    const catalogIds = new Set(catalog.addons.map((a) => a.id));
+    for (const addonId of allowlistedPending) {
+      if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+        break;
+      }
+      if (!catalogIds.has(addonId)) {
+        continue;
+      }
+      try {
+        await this.install(addonId);
+        await this.libraryState.clearPendingMigratedAddon?.(addonId);
+      } catch (installErr) {
+        this.logger.warn(
+          '[ADDONS][MIGRATION_AUTOINSTALL] Failed to auto-install migrated add-on; keeping pending for next startup',
+          {
+            addonId: sanitizeUserPaths(addonId),
+            errorChain: extractSanitizedCauseChain(installErr),
+          }
+        );
+      }
     }
   }
 

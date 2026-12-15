@@ -2812,3 +2812,147 @@ describe('AddonHostService per-game Unity variant resolution & shimTemplates set
     await harness.service.dispose();
   });
 });
+
+describe('AddonHostService.processPendingMigratedAddons', () => {
+  it('installs only allowlisted pending add-ons (never background-win32) and clears installed IDs', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const pending = ['background-chromium', 'xunity-autotranslator', 'background-win32'];
+    const clearPendingMigratedAddon = vi.fn(async (id: string) => {
+      const idx = pending.indexOf(id);
+      if (idx >= 0) pending.splice(idx, 1);
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => [...pending]),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog').mockResolvedValue({
+      offline: false,
+      addons: [
+        { id: 'background-chromium' } as any,
+        { id: 'xunity-autotranslator' } as any,
+        { id: 'background-win32' } as any,
+      ],
+    });
+    const installSpy = vi.spyOn(harness.service, 'install').mockResolvedValue({} as any);
+
+    await harness.service.processPendingMigratedAddons();
+
+    expect(listCatalogSpy).toHaveBeenCalledTimes(1);
+    expect(installSpy).toHaveBeenCalledTimes(2);
+    expect(installSpy).toHaveBeenCalledWith('background-chromium');
+    expect(installSpy).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(installSpy).not.toHaveBeenCalledWith('background-win32');
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('background-chromium');
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(clearPendingMigratedAddon).not.toHaveBeenCalledWith('background-win32');
+
+    await harness.service.dispose();
+  });
+
+  it('clears already-installed pending add-ons without calling listCatalog', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/addons', { recursive: true });
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: 'xunity-autotranslator',
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+    });
+
+    const clearPendingMigratedAddon = vi.fn(async () => undefined);
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => ['xunity-autotranslator']),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog');
+    await harness.service.processPendingMigratedAddons();
+
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(listCatalogSpy).not.toHaveBeenCalled();
+
+    await harness.service.dispose();
+  });
+
+  it('logs sanitized warning and keeps pending IDs when catalog sync or install fails', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const warnSpy = vi.fn();
+    const clearPendingMigratedAddon = vi.fn(async () => undefined);
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      logger: { warn: warnSpy },
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => ['background-chromium', 'xunity-autotranslator']),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    // 1. Catalog sync failure
+    vi.spyOn(harness.service, 'listCatalog').mockRejectedValueOnce(new Error('Network offline'));
+    await harness.service.processPendingMigratedAddons();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][MIGRATION_AUTOINSTALL] Catalog sync failed; keeping migrated add-ons pending for next startup',
+      expect.objectContaining({
+        pendingAddonIds: ['background-chromium', 'xunity-autotranslator'],
+        errorChain: expect.arrayContaining([
+          expect.objectContaining({ message: expect.stringContaining('Network offline') }),
+        ]),
+      })
+    );
+    expect(clearPendingMigratedAddon).not.toHaveBeenCalled();
+
+    // 2. Per-addon install failure on one, success on the other
+    warnSpy.mockClear();
+    vi.spyOn(harness.service, 'listCatalog').mockResolvedValueOnce({
+      offline: false,
+      addons: [{ id: 'background-chromium' } as any, { id: 'xunity-autotranslator' } as any],
+    });
+    vi.spyOn(harness.service, 'install')
+      .mockRejectedValueOnce(new Error('Download timeout'))
+      .mockResolvedValueOnce({} as any);
+
+    await harness.service.processPendingMigratedAddons();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][MIGRATION_AUTOINSTALL] Failed to auto-install migrated add-on; keeping pending for next startup',
+      expect.objectContaining({
+        addonId: 'background-chromium',
+        errorChain: expect.arrayContaining([
+          expect.objectContaining({ message: expect.stringContaining('Download timeout') }),
+        ]),
+      })
+    );
+    expect(clearPendingMigratedAddon).toHaveBeenCalledTimes(1);
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+
+    await harness.service.dispose();
+  });
+});

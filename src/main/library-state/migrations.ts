@@ -51,7 +51,6 @@ export interface StoredGameRecord {
   favorite?: boolean;
   playtime?: number;
   lastPlayed?: number;
-  autoTranslate?: boolean;
   addons?: GameAddonConfig[];
   dateAdded?: number;
   engine?: string | null;
@@ -127,7 +126,6 @@ function mergeCanonicalGameRecord(
     relativePath: canonicalGameKey,
     favorite: !!(existing.favorite || record.favorite),
     manual: !!(existing.manual || record.manual),
-    autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
     engine: existing.engine || record.engine || null,
     platform: existing.platform || record.platform,
     exePath: existing.manual
@@ -167,6 +165,11 @@ function mergeCanonicalGameRecord(
     merged.runInBackground = true;
   } else {
     delete merged.runInBackground;
+  }
+  if (Boolean(existing.autoTranslate || record.autoTranslate)) {
+    merged.autoTranslate = true;
+  } else {
+    delete merged.autoTranslate;
   }
   const mergedAddons = mergeGameAddons(existing.addons, record.addons);
   if (mergedAddons) {
@@ -446,7 +449,6 @@ export async function canonicalizeStoredGames(
           playtime: Math.max(existing.playtime || 0, record.playtime || 0),
           lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
           favorite: !!(existing.favorite || record.favorite),
-          autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
           customName: !!(existing.customName || record.customName),
           name: existing.customName
             ? existing.name
@@ -467,6 +469,11 @@ export async function canonicalizeStoredGames(
           mergedUncontained.runInBackground = true;
         } else {
           delete mergedUncontained.runInBackground;
+        }
+        if (Boolean(existing.autoTranslate || record.autoTranslate)) {
+          mergedUncontained.autoTranslate = true;
+        } else {
+          delete mergedUncontained.autoTranslate;
         }
         const mergedUncontainedAddons = mergeGameAddons(existing.addons, record.addons);
         if (mergedUncontainedAddons) {
@@ -581,7 +588,6 @@ export async function canonicalizeStoredGames(
           lastPlayed: Math.max(existing.lastPlayed || 0, record.lastPlayed || 0),
           favorite: !!(existing.favorite || record.favorite),
           manual: !!(existing.manual || record.manual),
-          autoTranslate: !!(existing.autoTranslate || record.autoTranslate),
           customName: !!(existing.customName || record.customName),
           name: existing.customName
             ? existing.name
@@ -597,6 +603,11 @@ export async function canonicalizeStoredGames(
           mergedArchived.runInBackground = true;
         } else {
           delete mergedArchived.runInBackground;
+        }
+        if (Boolean(existing.autoTranslate || record.autoTranslate)) {
+          mergedArchived.autoTranslate = true;
+        } else {
+          delete mergedArchived.autoTranslate;
         }
         const mergedArchivedAddons = mergeGameAddons(existing.addons, record.addons);
         if (mergedArchivedAddons) {
@@ -831,7 +842,6 @@ export const migrationM0to1: StorageMigrationFunction = async (
           lastPlayed: Math.max(existingRecord.lastPlayed || 0, record.lastPlayed || 0),
           favorite: Boolean(existingRecord.favorite || record.favorite),
           manual: Boolean(existingRecord.manual || record.manual),
-          autoTranslate: Boolean(existingRecord.autoTranslate || record.autoTranslate),
           engine: existingRecord.engine || record.engine || null,
           platform: existingRecord.platform || record.platform,
           exePath: existingRecord.manual
@@ -866,6 +876,11 @@ export const migrationM0to1: StorageMigrationFunction = async (
           mergedM0.runInBackground = true;
         } else {
           delete mergedM0.runInBackground;
+        }
+        if (Boolean(existingRecord.autoTranslate || record.autoTranslate)) {
+          mergedM0.autoTranslate = true;
+        } else {
+          delete mergedM0.autoTranslate;
         }
         const mergedM0Addons = mergeGameAddons(existingRecord.addons, record.addons);
         if (mergedM0Addons) {

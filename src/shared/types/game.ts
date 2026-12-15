@@ -24,7 +24,6 @@ export interface GameEntry {
   isRunning?: boolean;
   engine?: string | null;
   addons?: GameAddonConfig[];
-  autoTranslate?: boolean;
   saveFolderOverride?: string | null;
   duplicateCount?: number;
   duplicateSignature?: string;

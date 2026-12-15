@@ -35,7 +35,6 @@ export interface MainRuntimeConfig {
     bergamotModelManager?: BergamotModelManager;
     bergamotWorkerHost?: BergamotWorkerHost;
     addonHostService?: AddonHostService;
-    translationService: any;
     shell: any;
     startupServices: any;
     createMainWindow: any;
@@ -59,7 +58,6 @@ export async function startMainRuntime({
     bergamotModelManager,
     bergamotWorkerHost,
     addonHostService,
-    translationService,
     shell,
     startupServices,
     createMainWindow
@@ -91,7 +89,6 @@ export async function startMainRuntime({
         bergamotModelManager,
         bergamotWorkerHost,
         addonHostService,
-        translationService,
         startupServices,
         defaultGamesDir: paths.defaultGamesDir,
         paths

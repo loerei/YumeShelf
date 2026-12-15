@@ -20,8 +20,79 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    name: Prepare GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.get_tag.outputs.tag }}
+      should_publish: ${{ steps.get_tag.outputs.should_publish }}
+    steps:
+      - name: Determine Target Release Tag
+        id: get_tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          VERSION="${TAG#v}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
+            SHOULD_PUBLISH="false"
+          else
+            SHOULD_PUBLISH="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Processing release for tag $TAG (version $VERSION, should_publish=$SHOULD_PUBLISH)"
+
+      - name: Checkout Repository
+        if: ${{ steps.get_tag.outputs.should_publish == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        if: ${{ steps.get_tag.outputs.should_publish == 'true' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Compile Release Notes
+        if: ${{ steps.get_tag.outputs.should_publish == 'true' }}
+        env:
+          RELEASE_VERSION: ${{ steps.get_tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/compile-release-notes.js --release "$RELEASE_VERSION"
+
+      - name: Create or Update GitHub Release
+        if: ${{ steps.get_tag.outputs.should_publish == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.get_tag.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.get_tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="docs/changelogs/compiled.release-notes.${RELEASE_VERSION}.md"
+
+          echo "Preparing GitHub Release $RELEASE_TAG with compiled notes from $NOTES_FILE..."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists. Updating release notes..."
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file "$NOTES_FILE"
+          else
+            echo "Creating new GitHub Release $RELEASE_TAG..."
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file "$NOTES_FILE"
+          fi
+
   build-windows:
-    name: Build Windows Package
+    name: Build & Publish Windows Package
+    needs: [prepare-release]
     runs-on: windows-latest
     steps:
       - name: Checkout Repository
@@ -85,20 +156,29 @@ jobs:
           node scripts/organize-build-output.js
           node scripts/write-release-checksum.js
 
-      - name: Upload Windows Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-release-assets
-          path: |
-            build_output/nsis/application/YumeShelf-Setup-*.exe
-            build_output/nsis/feed/latest.yml
-            build_output/nsis/blockmap/YumeShelf-Setup-*.exe.blockmap
-            build_output/nsis/sha256/YumeShelf-Setup-*.exe.sha256
-          retention-days: 1
-          if-no-files-found: error
+      - name: Publish Windows Release Assets
+        if: ${{ needs.prepare-release.outputs.should_publish == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $payloadPatterns = @(
+            'build_output/nsis/application/YumeShelf-Setup-*.exe',
+            'build_output/nsis/blockmap/YumeShelf-Setup-*.exe.blockmap',
+            'build_output/nsis/sha256/YumeShelf-Setup-*.exe.sha256'
+          )
+          $payloadAssets = foreach ($pattern in $payloadPatterns) {
+            (Resolve-Path -Path $pattern).Path
+          }
+          $feedAssets = @((Resolve-Path -Path 'build_output/nsis/feed/latest.yml').Path)
+          gh release upload "$env:RELEASE_TAG" @payloadAssets --clobber
+          gh release upload "$env:RELEASE_TAG" @feedAssets --clobber
 
   build-linux:
-    name: Build Linux Packages (AppImage & Tarball)
+    name: Build & Publish Linux Packages (AppImage & Tarball)
+    needs: [prepare-release]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -168,21 +248,33 @@ jobs:
           node scripts/organize-build-output.js
           node scripts/write-release-checksum.js
 
-      - name: Upload Linux Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: linux-release-assets
-          path: |
+      - name: Publish Linux Release Assets
+        if: ${{ needs.prepare-release.outputs.should_publish == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          PAYLOAD_ASSETS=(
             build_output/linux/application/YumeShelf-*.AppImage
             build_output/linux/application/YumeShelf-*.tar.gz
-            build_output/linux/feed/latest-linux.yml
             build_output/linux/sha256/YumeShelf-*.AppImage.sha256
             build_output/linux/sha256/YumeShelf-*.tar.gz.sha256
-          retention-days: 1
-          if-no-files-found: error
+          )
+          FEED_ASSETS=(
+            build_output/linux/feed/latest-linux.yml
+          )
+          if [ "${#PAYLOAD_ASSETS[@]}" -lt 4 ] || [ "${#FEED_ASSETS[@]}" -eq 0 ]; then
+            echo "Expected Linux release assets were not found." >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${PAYLOAD_ASSETS[@]}" --clobber
+          gh release upload "$RELEASE_TAG" "${FEED_ASSETS[@]}" --clobber
 
   build-macos:
-    name: Build macOS Universal Package (arm64 & x64)
+    name: Build & Publish macOS Universal Package (arm64 & x64)
+    needs: [prepare-release]
     runs-on: macos-15
     steps:
       - name: Checkout Repository
@@ -263,94 +355,27 @@ jobs:
           Thanks for testing this out.
           EOF
 
-      - name: Upload macOS Artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: mac-release-assets
-          path: |
+      - name: Publish macOS Release Assets
+        if: ${{ needs.prepare-release.outputs.should_publish == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          PAYLOAD_ASSETS=(
             build_output/mac/application/YumeShelf-*.dmg
             build_output/mac/application/YumeShelf-*.zip
             build_output/mac/blockmap/YumeShelf-*.dmg.blockmap
-            build_output/mac/feed/latest-mac.yml
             build_output/mac/sha256/*.sha256
             build_output/mac/ForMacBeta.txt
-          retention-days: 1
-          if-no-files-found: error
-
-  publish-release:
-    name: Consolidate & Publish GitHub Release
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
-    needs: [build-windows, build-linux, build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 26
-
-      - name: Determine Target Release Tag
-        id: get_tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
+          )
+          FEED_ASSETS=(
+            build_output/mac/feed/latest-mac.yml
+          )
+          if [ "${#PAYLOAD_ASSETS[@]}" -lt 5 ] || [ "${#FEED_ASSETS[@]}" -eq 0 ]; then
+            echo "Expected macOS release assets were not found." >&2
+            exit 1
           fi
-          VERSION="${TAG#v}"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Processing release for tag $TAG (version $VERSION)"
-
-      - name: Compile Release Notes
-        run: |
-          VERSION="${{ steps.get_tag.outputs.version }}"
-          node scripts/compile-release-notes.js --release "$VERSION"
-
-      - name: Download Windows Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: windows-release-assets
-          path: dist-release/windows
-
-      - name: Download Linux Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: linux-release-assets
-          path: dist-release/linux
-
-      - name: Download macOS Artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: mac-release-assets
-          path: dist-release/mac
-
-      - name: Create or Update GitHub Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ steps.get_tag.outputs.tag }}"
-          VERSION="${{ steps.get_tag.outputs.version }}"
-          NOTES_FILE="docs/changelogs/compiled.release-notes.${VERSION}.md"
-
-          echo "Publishing GitHub Release $TAG with compiled notes from $NOTES_FILE..."
-          
-          # Find all release assets across windows, linux and macos download directories
-          ASSETS=( $(find dist-release -type f) )
-          echo "Discovered ${#ASSETS[@]} release asset files to attach."
-
-          # Check if release already exists
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists. Updating release notes and uploading assets..."
-            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-          else
-            echo "Creating new GitHub Release $TAG..."
-            gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE" "${ASSETS[@]}"
-          fi
-
-          echo "🎉 Successfully published multi-platform release $TAG!"
+          gh release upload "$RELEASE_TAG" "${PAYLOAD_ASSETS[@]}" --clobber
+          gh release upload "$RELEASE_TAG" "${FEED_ASSETS[@]}" --clobber

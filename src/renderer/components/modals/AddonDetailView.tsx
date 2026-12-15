@@ -13,7 +13,13 @@ import { AddonCredentialsSection } from './AddonCredentialsSection';
 import { isValidHttpOrHttpsUrl } from './AddonRequestView';
 import { AddonSettingsForm, type AddonSettingsMap } from './AddonSettingsForm';
 
-export type AddonDetailSubTab = 'details' | 'settings' | 'changelog';
+export type AddonDetailSubTab = 'details' | 'settings' | 'changelog' | 'license';
+
+const DOC_SUBTAB_MAP: Partial<Record<AddonDetailSubTab, AddonDocType>> = {
+  details: 'readme',
+  changelog: 'changelog',
+  license: 'license',
+};
 
 type DocFetchState =
   | { readonly status: 'idle' }
@@ -134,10 +140,10 @@ export function AddonDetailView({
       : null;
 
   useEffect(() => {
-    if (activeSubTab !== 'details' && activeSubTab !== 'changelog') {
+    const docType = DOC_SUBTAB_MAP[activeSubTab];
+    if (!docType) {
       return;
     }
-    const docType: AddonDocType = activeSubTab === 'details' ? 'readme' : 'changelog';
     if (!api?.getAddonDoc) {
       setDocState({ status: 'ready', content: null });
       return;
@@ -400,9 +406,18 @@ export function AddonDetailView({
         >
           {strings.addons_detail_tab_changelog}
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'license'}
+          className={`addons-detail-subtab ${activeSubTab === 'license' ? 'is-active' : ''}`}
+          onClick={() => setActiveSubTab('license')}
+        >
+          {strings.addons_detail_tab_license}
+        </button>
       </div>
 
-      {(activeSubTab === 'details' || activeSubTab === 'changelog') && (
+      {DOC_SUBTAB_MAP[activeSubTab] && (
         <div data-testid={`addon-doc-${activeSubTab}`}>
           {docState.status === 'loading' && (
             <div className="addons-empty-state" role="status">
@@ -441,7 +456,9 @@ export function AddonDetailView({
               <div className="addons-empty-state">
                 {activeSubTab === 'details'
                   ? strings.addons_detail_doc_empty
-                  : strings.addons_detail_changelog_empty}
+                  : activeSubTab === 'changelog'
+                    ? strings.addons_detail_changelog_empty
+                    : strings.addons_detail_license_empty}
               </div>
             )
           )}

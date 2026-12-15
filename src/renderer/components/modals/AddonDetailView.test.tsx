@@ -739,4 +739,63 @@ describe('AddonDetailView & AddonSettingsForm', () => {
       'OS Keychain'
     );
   });
+
+  it('loads and renders License sub-tab via getAddonDoc("license") and shows empty state when absent', async () => {
+    const getAddonDoc = vi.fn(
+      async (_addonId: string, docType: string): Promise<string | null> =>
+        docType === 'license' ? 'MIT License\n\nPermission is hereby granted.' : '# Readme'
+    );
+    const api: Pick<ElectronAPI, 'getAddonDoc' | 'openExternalUrl'> = {
+      getAddonDoc,
+      openExternalUrl: vi.fn(async () => ({ ok: true })),
+    };
+
+    const { rerender } = render(
+      <AddonDetailView
+        addonId="addon-alpha"
+        catalogManifest={makeManifest()}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    const licenseTab = screen.getByRole('tab', { name: 'License' });
+    await act(async () => {
+      fireEvent.click(licenseTab);
+      await Promise.resolve();
+    });
+
+    expect(getAddonDoc).toHaveBeenCalledWith('addon-alpha', 'license');
+    const licensePane = screen.getByTestId('addon-doc-license');
+    expect(licensePane).toHaveTextContent('MIT License');
+    expect(licensePane).toHaveTextContent('Permission is hereby granted.');
+
+    getAddonDoc.mockResolvedValueOnce(null);
+    rerender(
+      <AddonDetailView
+        addonId="addon-beta"
+        catalogManifest={makeManifest({ id: 'addon-beta', name: 'Beta' })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('addon-doc-license')).toHaveTextContent(
+      'No license available for this add-on.'
+    );
+  });
 });

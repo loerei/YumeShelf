@@ -206,6 +206,9 @@ importers:
       '@yumeshelf/engine':
         specifier: workspace:*
         version: link:packages/yume-engine
+      '@yumeshelf/playtime':
+        specifier: workspace:*
+        version: link:packages/yume-playtime
       '@yumeshelf/translator':
         specifier: workspace:*
         version: link:packages/yume-translator
@@ -354,6 +357,18 @@ importers:
         version: 7.0.2
 
   packages/yume-engine:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      tsup:
+        specifier: ^9.0.0
+        version: 9.0.0(jiti@2.7.0)(postcss@8.5.34)(typescript@7.0.2)
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/yume-playtime:
     devDependencies:
       '@types/node':
         specifier: ^26.6.11

@@ -4,7 +4,7 @@ import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import { buildDuplicateChipLabel, buildPathSubtitle } from '../game-annotations';
-import { useCardMenu } from '../hooks/useCardMenu';
+import { isInteractiveDescendant, useCardMenu } from '../hooks/useCardMenu';
 import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { GameEntry } from '../types/game';
@@ -44,13 +44,6 @@ export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
   onLaunch?: (game: GameEntry) => void;
   onMenuAction?: (action: GameCardMenuAction, game: GameEntry, payload?: GameCardMenuPayload) => void;
   onOpenSaveEditor?: (gameKey: string) => void;
-}
-
-function isInteractiveDescendant(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false;
-  return Boolean(
-    target.closest('button, a, input, select, textarea, [role="button"], [data-interactive]')
-  );
 }
 
 const DEFAULT_TIME_STRINGS = {
@@ -341,7 +334,13 @@ export const GameCard = React.memo(
         </button>
 
         {isMenuOpen && (
-          <div ref={menuRef} className="dropdown-menu show" role="menu" aria-label="Game options">
+          <div
+            ref={menuRef}
+            className="dropdown-menu show"
+            role="menu"
+            aria-label="Game options"
+            onDoubleClick={(e) => e.preventDefault()}
+          >
             <button
               type="button"
               role="menuitem"

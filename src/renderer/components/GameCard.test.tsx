@@ -775,4 +775,74 @@ describe('GameCard', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('never launches game when clicking or double-clicking menu container, div menuitem, separator, or SVG icon inside menu', async () => {
+    const entries: GameAddonCompatibilityIpcEntry[] = [
+      {
+        record: {
+          id: 'pinned-ok',
+          version: '1.0.0',
+          installedAt: '2026-01-01T00:00:00.000Z',
+          pinned: true,
+          autoUpdate: false,
+          manifest: {
+            manifestVersion: 1,
+            id: 'pinned-ok',
+            name: 'BG Hook',
+            version: '1.0.0',
+            author: 'YumeShelf',
+            description: 'Keep running',
+            category: 'utility',
+            engineCompatibility: ['Unity'],
+            strategy: 'launch-args',
+          } as AddonManifest,
+        },
+        compatibility: 'exact',
+      },
+    ];
+    const listAddonsForGame = vi.fn().mockResolvedValue(entries);
+    const originalElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { listAddonsForGame },
+    });
+
+    const onLaunch = vi.fn();
+    try {
+      const store = createUiRuntimeState();
+      render(
+        <LibraryStateProvider store={store}>
+          <GameCard game={BASE_GAME} launchMode="double" onLaunch={onLaunch} />
+        </LibraryStateProvider>
+      );
+
+      const card = screen.getByRole('article');
+      const menuBtn = screen.getByRole('button', { name: 'Game options' });
+      fireEvent.click(menuBtn);
+
+      const menu = screen.getByRole('menu', { name: 'Game options' });
+      const pinnedItem = await screen.findByTestId('pinned-addon-item-pinned-ok');
+      const pinnedSvg = pinnedItem.querySelector('svg') as SVGElement;
+      const addonsGroup = document.querySelector('.action-addons-group') as HTMLElement;
+      const separator = menu.querySelector('[role="separator"]') as HTMLElement;
+
+      fireEvent.doubleClick(menu);
+      fireEvent.doubleClick(addonsGroup);
+      fireEvent.doubleClick(separator);
+      fireEvent.doubleClick(pinnedSvg);
+      expect(onLaunch).not.toHaveBeenCalled();
+
+      // Dismiss menu via Escape and verify double-clicking card itself launches in double mode
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.doubleClick(card);
+      expect(onLaunch).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalElectronApi,
+      });
+    }
+  });
 });

@@ -21,13 +21,10 @@ export type GameCardMenuAction =
   | 'manage-addons'
   | 'toggle-addon'
   | 'run-addon-task'
-  | 'toggle-live-tl'
-  | 'tl-sync'
   | 'delete';
 
 export interface GameCardMenuPayload {
   readonly newName?: string;
-  readonly targetLang?: string;
   readonly addonId?: string;
   readonly addonName?: string;
   readonly enabled?: boolean;
@@ -93,15 +90,12 @@ export const GameCard = React.memo(
   ) {
     const store = useContext(LibraryStoreContext);
     const strings = useLocaleStrings();
-    const resolvedBetaExposed =
-      isBetaExposed ?? Boolean(store?.getSnapshot().currentLibraryConfig?.exposeBetaOptions);
 
     const displayName = game.name || game.title || game.folderName || '';
     const gameKey = game.gameKey || game.gameId || '';
     const isFavorited = Boolean(game.favorite);
 
     const [openSubmenu, setOpenSubmenu] = useState<'saves' | 'addons' | null>(null);
-    const [translationSupported, setTranslationSupported] = useState<boolean | null>(null);
     const [pinnedAddons, setPinnedAddons] = useState<
       readonly GameAddonCompatibilityIpcEntry[] | null
     >(null);
@@ -156,20 +150,6 @@ export const GameCard = React.memo(
 
       const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
       let cancelled = false;
-      if (gameKey && typeof api?.checkTranslationSupport === 'function') {
-        void Promise.resolve(api.checkTranslationSupport(gameKey))
-          .then((result: unknown) => {
-            if (cancelled) return;
-            const supported =
-              result && typeof result === 'object'
-                ? (result as { supported?: unknown }).supported !== false
-                : true;
-            setTranslationSupported(supported);
-          })
-          .catch(() => {
-            if (!cancelled) setTranslationSupported(true);
-          });
-      }
 
       if (!gameKey || typeof api?.listAddonsForGame !== 'function') {
         setPinnedAddons([]);
@@ -617,77 +597,6 @@ export const GameCard = React.memo(
                     })
                   }
                 />
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={Boolean(game.autoTranslate)}
-                  aria-disabled={translationSupported === false || undefined}
-                  disabled={translationSupported === false}
-                  className={`dropdown-item action-live-translate${translationSupported === false ? ' disabled' : ''}`}
-                  style={translationSupported === false ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    if (translationSupported === false) return;
-                    handleMenuSelect('toggle-live-tl');
-                  }}
-                >
-                  <svg
-                    className="dropdown-item-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    aria-hidden="true"
-                  >
-                    {game.autoTranslate ? (
-                      <>
-                        <polyline points="9 11 12 14 22 4" />
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-                      </>
-                    ) : (
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                    )}
-                  </svg>
-                  <span>
-                    {translationSupported === false
-                      ? strings.not_supported || 'Not yet supported'
-                      : strings.action_live_translate || 'Live Translation'}
-                  </span>
-                </button>
-
-                {resolvedBetaExposed && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-disabled={translationSupported === false || undefined}
-                    disabled={translationSupported === false}
-                    className={`dropdown-item action-pre-translate${translationSupported === false ? ' disabled' : ''}`}
-                    style={translationSupported === false ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      if (translationSupported === false) return;
-                      handleMenuSelect('tl-sync');
-                    }}
-                  >
-                    <svg
-                      className="dropdown-item-icon"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
-                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                    </svg>
-                    <span>
-                      {translationSupported === false
-                        ? strings.not_supported || 'Not yet supported'
-                        : strings.action_pre_translate || 'Pre-Translate Game'}
-                    </span>
-                  </button>
-                )}
               </div>
             </div>
 

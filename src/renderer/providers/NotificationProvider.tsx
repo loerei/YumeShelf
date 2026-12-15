@@ -7,7 +7,6 @@ import type { ElectronAPI } from '../../shared/types/ipc';
 import { ToastPill } from '../components/ToastPill';
 import { UpdateNotificationCard } from '../components/UpdateNotificationCard';
 import { useOptionalOverlay } from './OverlayProvider';
-import { TranslationSyncBanner } from '../components/TranslationSyncBanner';
 
 export type AppUpdatePhase = 'available' | 'downloading' | 'ready' | 'error';
 
@@ -129,102 +128,14 @@ export function parseAppUpdatePayload(raw: unknown): AppUpdateNotification | nul
   }
 }
 
-export type TranslationSyncStatus =
-  | 'preparing'
-  | 'downloading'
-  | 'extracting-binaries'
-  | 'ready'
-  | 'error'
-  | 'sync-extracting'
-  | 'syncing'
-  | 'synced'
-  | 'sync-error'
-  | 'sync-cancelled'
-  | 'sync-queued';
-
-export interface TranslationQueueItem {
-  gameKey: string;
-  title?: string;
-}
-
-export interface TranslationSyncNotification {
-  status: TranslationSyncStatus;
-  gameKey?: string;
-  progress?: number;
-  queue?: TranslationQueueItem[];
-  error?: string;
-}
-
-const VALID_TRANSLATION_STATUSES = new Set<TranslationSyncStatus>([
-  'preparing',
-  'downloading',
-  'extracting-binaries',
-  'ready',
-  'error',
-  'sync-extracting',
-  'syncing',
-  'synced',
-  'sync-error',
-  'sync-cancelled',
-  'sync-queued',
-]);
-
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function parseTranslationStatusPayload(raw: unknown): TranslationSyncNotification | null {
-  if (!raw || typeof raw !== 'object' || !('status' in raw)) return null;
-  const payload = raw as Record<string, any>;
-  if (!VALID_TRANSLATION_STATUSES.has(payload.status)) return null;
-
-  const sanitizedQueue = Array.isArray(payload.queue)
-    ? payload.queue
-        .filter((item): item is Record<string, any> =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              typeof item.gameKey === 'string' &&
-              item.gameKey.trim().length > 0 &&
-              !DANGEROUS_KEYS.has(item.gameKey.trim())
-          )
-        )
-        .map((item) => ({
-          gameKey: String(item.gameKey).trim(),
-          title:
-            typeof item.title === 'string' && item.title.trim().length > 0
-              ? item.title.trim()
-              : undefined,
-        }))
-    : undefined;
-
-  const parsedProgress = clampProgress(payload.progress);
-  const progress =
-    parsedProgress !== undefined
-      ? parsedProgress
-      : payload.status === 'synced' || payload.status === 'ready'
-        ? 1
-        : undefined;
-
-  return {
-    status: payload.status,
-    gameKey: typeof payload.gameKey === 'string' ? payload.gameKey : undefined,
-    progress,
-    queue: sanitizedQueue,
-    error: typeof payload.error === 'string' ? sanitizeUserPaths(payload.error) : undefined,
-  };
-}
-
 export interface NotificationContextValue {
   showToast: (message: string, durationMs?: number) => void;
   activeUpdate: AppUpdateNotification | null;
-  activeTranslation: TranslationSyncNotification | null;
   dismissUpdate: () => void;
-  dismissTranslation: () => void;
   startUpdateDownload: () => Promise<void>;
   openUpdateDownloadPage: () => Promise<void>;
   restartAndInstallUpdate: () => Promise<void>;
   scheduleInstallOnNextLaunch: () => Promise<void>;
-  cancelTranslationSync: (gameKey: string) => Promise<void>;
-  moveTranslationQueue: (params: { gameKey: string; direction: 'up' | 'down' }) => Promise<void>;
   setFallbackFocusTarget: (target: HTMLElement | null) => void;
 }
 
@@ -243,8 +154,6 @@ export function useNotification(): NotificationContextValue {
   }
   return ctx;
 }
-
-const TRANSLATION_AUTO_DISMISS_MS = 3000;
 
 function serializeRawPayload(raw: unknown): string {
   if (typeof raw === 'string') return raw;
@@ -265,19 +174,10 @@ export function NotificationProvider({
 
   const [toast, setToast] = useState<{ message: string; durationMs?: number; id: number } | null>(null);
   const [activeUpdate, setActiveUpdate] = useState<AppUpdateNotification | null>(null);
-  const [activeTranslation, setActiveTranslation] = useState<TranslationSyncNotification | null>(null);
 
   const toastCounterRef = useRef(0);
-  const translationDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dynamicFallbackRef = useRef<HTMLElement | null>(null);
   const effectiveFallbackFocusRef = fallbackFocusRef ?? dynamicFallbackRef;
-
-  const clearTranslationDismissTimer = useCallback(() => {
-    if (translationDismissTimerRef.current !== null) {
-      clearTimeout(translationDismissTimerRef.current);
-      translationDismissTimerRef.current = null;
-    }
-  }, []);
 
   const showToast = useCallback((message: string, durationMs?: number) => {
     toastCounterRef.current += 1;
@@ -291,11 +191,6 @@ export function NotificationProvider({
   const dismissUpdate = useCallback(() => {
     setActiveUpdate(null);
   }, []);
-
-  const dismissTranslation = useCallback(() => {
-    clearTranslationDismissTimer();
-    setActiveTranslation(null);
-  }, [clearTranslationDismissTimer]);
 
   const setFallbackFocusTarget = useCallback((target: HTMLElement | null) => {
     dynamicFallbackRef.current = target;
@@ -314,58 +209,10 @@ export function NotificationProvider({
       setActiveUpdate(parsed);
     });
 
-    const unsubTranslation = api?.onTranslationStatus?.((raw: unknown) => {
-      const parsed = parseTranslationStatusPayload(raw);
-      if (!parsed) {
-        console.warn(
-          '[NotificationProvider] Dropped unparseable translation status payload:',
-          sanitizeUserPaths(serializeRawPayload(raw))
-        );
-        return;
-      }
-
-      clearTranslationDismissTimer();
-
-      if (parsed.status === 'sync-cancelled') {
-        setActiveTranslation(null);
-        return;
-      }
-
-      setActiveTranslation(parsed);
-
-      if (parsed.status === 'synced' || parsed.status === 'ready') {
-        translationDismissTimerRef.current = setTimeout(() => {
-          translationDismissTimerRef.current = null;
-          if (typeof document !== 'undefined') {
-            const banner = document.querySelector('.translation-sync-banner');
-            if (banner && document.activeElement && banner.contains(document.activeElement)) {
-              const target =
-                effectiveFallbackFocusRef.current ??
-                document.querySelector<HTMLElement>('#react-root') ??
-                document.querySelector<HTMLElement>('.library-grid');
-              if (target) {
-                if (!target.hasAttribute('tabindex')) {
-                  target.setAttribute('tabindex', '-1');
-                }
-                target.focus();
-              }
-            }
-          }
-          setActiveTranslation((current) =>
-            current && (current.status === 'synced' || current.status === 'ready')
-              ? null
-              : current
-          );
-        }, TRANSLATION_AUTO_DISMISS_MS);
-      }
-    });
-
     return () => {
       unsubUpdate?.();
-      unsubTranslation?.();
-      clearTranslationDismissTimer();
     };
-  }, [api, clearTranslationDismissTimer, effectiveFallbackFocusRef]);
+  }, [api]);
 
   const startUpdateDownload = useCallback(async () => {
     try {
@@ -427,58 +274,25 @@ export function NotificationProvider({
     }
   }, [api, showToast]);
 
-  const cancelTranslationSync = useCallback(
-    async (gameKey: string) => {
-      await api?.cancelTranslationSync?.(gameKey);
-    },
-    [api]
-  );
-
-  const moveTranslationQueue = useCallback(
-    async (params: { gameKey: string; direction: 'up' | 'down' }) => {
-      try {
-        await api?.moveTranslationQueue?.(params);
-      } catch (err) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        const sanitizedMsg = sanitizeUserPaths(rawMsg);
-        const sanitizedStack = err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined;
-        console.error('[NotificationProvider] Failed to move translation queue:', {
-          error: sanitizedMsg,
-          stack: sanitizedStack,
-        });
-        showToast(`Failed to reorder translation queue: ${sanitizedMsg}`);
-      }
-    },
-    [api, showToast]
-  );
-
   const value = useMemo<NotificationContextValue>(
     () => ({
       showToast,
       activeUpdate,
-      activeTranslation,
       dismissUpdate,
-      dismissTranslation,
       startUpdateDownload,
       openUpdateDownloadPage,
       restartAndInstallUpdate,
       scheduleInstallOnNextLaunch,
-      cancelTranslationSync,
-      moveTranslationQueue,
       setFallbackFocusTarget,
     }),
     [
       showToast,
       activeUpdate,
-      activeTranslation,
       dismissUpdate,
-      dismissTranslation,
       startUpdateDownload,
       openUpdateDownloadPage,
       restartAndInstallUpdate,
       scheduleInstallOnNextLaunch,
-      cancelTranslationSync,
-      moveTranslationQueue,
       setFallbackFocusTarget,
     ]
   );
@@ -494,39 +308,28 @@ export function NotificationProvider({
       {portalTarget &&
         createPortal(
           <>
-            {(activeUpdate || activeTranslation) && (
+            {activeUpdate && (
               <div className="update-notification-host">
-                {activeUpdate && (
-                  <UpdateNotificationCard
-                    update={activeUpdate}
-                    onDismiss={dismissUpdate}
-                    onStartDownload={startUpdateDownload}
-                    onOpenDownloadPage={openUpdateDownloadPage}
-                    onInstall={restartAndInstallUpdate}
-                    onReviewUpdates={
-                      overlay ? () => overlay.openModal('updates-review') : undefined
-                    }
-                    onOptOut={
-                      activeUpdate.phase === 'ready'
-                        ? async () => {
-                            await scheduleInstallOnNextLaunch();
-                            dismissUpdate();
-                          }
-                        : undefined
-                    }
-                    fallbackFocusRef={effectiveFallbackFocusRef}
-                    electronAPI={api}
-                  />
-                )}
-                {activeTranslation && (
-                  <TranslationSyncBanner
-                    translation={activeTranslation}
-                    onDismiss={dismissTranslation}
-                    onCancelSync={cancelTranslationSync}
-                    onMoveQueue={moveTranslationQueue}
-                    fallbackFocusRef={effectiveFallbackFocusRef}
-                  />
-                )}
+                <UpdateNotificationCard
+                  update={activeUpdate}
+                  onDismiss={dismissUpdate}
+                  onStartDownload={startUpdateDownload}
+                  onOpenDownloadPage={openUpdateDownloadPage}
+                  onInstall={restartAndInstallUpdate}
+                  onReviewUpdates={
+                    overlay ? () => overlay.openModal('updates-review') : undefined
+                  }
+                  onOptOut={
+                    activeUpdate.phase === 'ready'
+                      ? async () => {
+                          await scheduleInstallOnNextLaunch();
+                          dismissUpdate();
+                        }
+                      : undefined
+                  }
+                  fallbackFocusRef={effectiveFallbackFocusRef}
+                  electronAPI={api}
+                />
               </div>
             )}
             <ToastPill

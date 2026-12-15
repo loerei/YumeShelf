@@ -546,66 +546,6 @@ export function useLibraryActions({
             }
             break;
           }
-          case 'toggle-live-tl': {
-            if (!key || !api?.toggleAutoTranslate) return;
-            const nextAutoTranslate = await api.toggleAutoTranslate(key);
-            store.updateGame(key, { autoTranslate: Boolean(nextAutoTranslate) });
-            break;
-          }
-          case 'tl-sync': {
-            if (!key || !api?.startTranslationSync) return;
-            const BCP47_REGEX = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
-            let targetLang = 'en';
-            const explicitRaw =
-              typeof payload?.targetLang === 'string'
-                ? payload.targetLang.trim().toLowerCase()
-                : '';
-            if (explicitRaw) {
-              targetLang = BCP47_REGEX.test(explicitRaw) ? explicitRaw : 'en';
-            } else {
-              let storedLang = 'en';
-              try {
-                const rawStored = storage?.getItem?.('yumeshelf_lang');
-                const trimmed =
-                  typeof rawStored === 'string' ? rawStored.trim().toLowerCase() : '';
-                storedLang = BCP47_REGEX.test(trimmed) ? trimmed : 'en';
-              } catch (err) {
-                console.warn('[AppShell] Failed to read yumeshelf_lang from storage:', {
-                  error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-                });
-              }
-              if (api.getLanguageState) {
-                try {
-                  const langState = await api.getLanguageState();
-                  const availableCodes = new Set(
-                    [...(langState?.builtIn ?? []), ...(langState?.installed ?? [])]
-                      .map((p) => String(p.code || '').trim().toLowerCase())
-                      .filter(Boolean)
-                  );
-                  targetLang =
-                    availableCodes.size > 0 && !availableCodes.has(storedLang) ? 'en' : storedLang;
-                } catch (err) {
-                  console.warn(
-                    '[AppShell] Failed to get active language state for tl-sync, preserving stored language:',
-                    {
-                      candidate: storedLang,
-                      error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-                    }
-                  );
-                  targetLang = storedLang;
-                }
-              } else {
-                targetLang = storedLang;
-              }
-            }
-            try {
-              await api.startTranslationSync({ gameKey: key, targetLang });
-            } catch (err) {
-              console.error('[AppShell] Failed to start translation sync:', formatErr(err));
-              showToast('Failed to start translation sync');
-            }
-            break;
-          }
           case 'delete': {
             openModal('delete-game', { game });
             break;

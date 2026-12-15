@@ -75,6 +75,7 @@ export {
 export {
   AddonLifecycleEngine,
   BACKUP_FILE_SUFFIX,
+  MAX_SHIM_TEMPLATE_BYTES,
   SESSION_FILE_NAME,
   isStrictlyContained,
   type AddonLifecycleEngineOptions,

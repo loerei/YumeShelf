@@ -186,6 +186,21 @@ export function AddonDetailView({
 
   return (
     <div className="addons-list" data-testid="addons-detail-tab-view">
+      {downloadPercent !== null && (
+        <div className="addons-progress-wrap is-detail-banner">
+          <div
+            className="addons-progress-track"
+            role="progressbar"
+            aria-valuenow={downloadPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div className="addons-progress-fill" style={{ width: `${downloadPercent}%` }} />
+          </div>
+          <span className="addons-progress-label">{downloadPercent}%</span>
+        </div>
+      )}
+
       <div className="addons-detail-header">
         <div className="addons-detail-identity">
           <div className="addons-detail-icon" data-testid="addon-detail-icon">
@@ -271,21 +286,6 @@ export function AddonDetailView({
         </div>
 
         <div className="addons-row-actions">
-          {downloadPercent !== null && (
-            <div className="addons-progress-wrap">
-              <div
-                className="addons-progress-track"
-                role="progressbar"
-                aria-valuenow={downloadPercent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div className="addons-progress-fill" style={{ width: `${downloadPercent}%` }} />
-              </div>
-              <span className="addons-progress-label">{downloadPercent}%</span>
-            </div>
-          )}
-
           {!installedRecord && (
             <button
               type="button"

@@ -482,8 +482,18 @@ describe('AddonDetailView & AddonSettingsForm', () => {
         percent: 75,
       });
     });
-    expect(within(detailView).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '75');
+    const progressBar = within(detailView).getByRole('progressbar');
+    expect(progressBar).toHaveAttribute('aria-valuenow', '75');
     expect(within(detailView).getByText('75%')).toBeInTheDocument();
+    const detailHeader = detailView.querySelector('.addons-detail-header');
+    expect(detailHeader).not.toBeNull();
+    expect(detailHeader?.contains(progressBar)).toBe(false);
+    expect(
+      Boolean(
+        progressBar.compareDocumentPosition(detailHeader as Node) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true);
 
     await act(async () => {
       installDeferred.resolve(makeInstalled({ id: 'addon-alpha', version: '1.2.0' }));

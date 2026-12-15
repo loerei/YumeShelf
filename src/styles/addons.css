@@ -406,6 +406,24 @@
   min-width: 120px;
 }
 
+.addons-progress-wrap.is-detail-banner {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.addons-progress-wrap.is-detail-banner .addons-progress-track {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-progress-wrap.is-detail-banner .addons-progress-label {
+  flex-shrink: 0;
+  min-width: 32px;
+}
+
 .addons-progress-track {
   width: 100%;
   height: 6px;

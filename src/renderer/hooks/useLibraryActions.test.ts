@@ -39,7 +39,6 @@ function makeGame(overrides: Partial<GameEntry> = {}): GameEntry {
     favorite: overrides.favorite ?? false,
     playtime: overrides.playtime ?? 0,
     isRunning: overrides.isRunning ?? false,
-    autoTranslate: overrides.autoTranslate ?? false,
     ...overrides,
   };
 }
@@ -63,12 +62,10 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     openSaveFolder: vi.fn().mockResolvedValue({ ok: true }),
     selectSaveFolder: vi.fn().mockResolvedValue({ canceled: false, folderPath: 'C:\\Saves\\g1' }),
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true }),
-    toggleAutoTranslate: vi.fn().mockResolvedValue(true),
     getLanguageState: vi.fn().mockResolvedValue({
       builtIn: [{ code: 'en', name: 'English' }],
       installed: [{ code: 'ja', name: 'Japanese' }],
     }),
-    startTranslationSync: vi.fn().mockResolvedValue(undefined),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
     clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
@@ -219,25 +216,6 @@ describe('useLibraryActions', () => {
         error: expect.not.stringContaining('alice'),
       })
     );
-  });
-
-  it('uses yumeshelf_lang from storage as tl-sync fallback when targetLang payload is omitted', async () => {
-    const game = makeGame({ gameKey: 'g1' });
-    const store = createUiRuntimeState();
-    store.setAllGames([game]);
-    const storage = createMemoryStorage({ yumeshelf_lang: 'ja' });
-    const electronAPI = createMockElectronAPI();
-
-    const { result } = setupHook({ store, electronAPI, storage });
-
-    await act(async () => {
-      await result.current.handleMenuAction('tl-sync', game);
-    });
-
-    expect(electronAPI.startTranslationSync).toHaveBeenCalledWith({
-      gameKey: 'g1',
-      targetLang: 'ja',
-    });
   });
 
   it('blocks re-entrant handleConfirmDelete and handleCloseDeleteModal in the same tick', async () => {

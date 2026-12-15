@@ -2363,5 +2363,90 @@ describe('Migration M0->1: Bootstrap Migration (Ticket 01.4.3.1.2)', () => {
       expect(result.schemaVersion).toBe(5);
       expect(result.pendingMigratedAddons).toBeUndefined();
     });
+
+    it('canonicalizeStoredGames on schemaVersion 5 records (including Pass 1B uncontained and Pass 2 archived) never re-introduces autoTranslate', async () => {
+      const db: any = {
+        schemaVersion: 5,
+        config: { libraryPaths: ['C:/Games'] },
+        games: {
+          'RPG/GameA': {
+            folderPath: 'C:/Games/RPG/GameA',
+            exePath: 'C:/Games/RPG/GameA/Game.exe',
+            name: 'Game A',
+            playtime: 10,
+            lastPlayed: 100,
+          },
+          'D:/External/UncontainedA': {
+            folderPath: 'D:/External/UncontainedA',
+            exePath: 'D:/External/UncontainedA/Game.exe',
+            name: 'Uncontained A',
+            playtime: 20,
+            lastPlayed: 200,
+          },
+        },
+        archivedGames: {
+          'D:/External/UncontainedA': {
+            folderPath: 'D:/External/UncontainedA',
+            exePath: 'D:/External/UncontainedA/Game.exe',
+            name: 'Archived Uncontained A',
+            playtime: 5,
+            lastPlayed: 50,
+            archivedAt: 10,
+            archiveReason: 'missing-on-scan',
+            archivedFromKey: 'D:/External/UncontainedA',
+          },
+        },
+        committedSessionIds: [],
+      };
+
+      // Pass 1B uncontained merge (orphan purge/archive off)
+      await canonicalizeStoredGames(db, null, ['C:/Games'], 'win32');
+      expect('autoTranslate' in db.games['RPG/GameA']).toBe(false);
+      expect('autoTranslate' in db.games['D:/External/UncontainedA']).toBe(false);
+
+      // Pass 2 archived merge
+      await canonicalizeStoredGames(db, null, ['C:/Games'], 'win32', {
+        archiveOrphans: true,
+        archiveReason: 'missing-on-scan',
+      });
+      expect('autoTranslate' in db.archivedGames['D:/External/UncontainedA']).toBe(false);
+    });
+
+    it('migrates schemaVersion 0 database with duplicate records (autoTranslate true + false) through 0 -> 5 losslessly', async () => {
+      const v0Db: any = {
+        schemaVersion: 0,
+        config: { libraryPaths: ['C:/Games'] },
+        games: {},
+        'C:\\Games\\UnityGame': {
+          folderPath: 'C:\\Games\\UnityGame',
+          exePath: 'C:\\Games\\UnityGame\\Game.exe',
+          name: 'Unity Game',
+          engine: 'Unity',
+          autoTranslate: false,
+          playtime: 100,
+        },
+        'UnityGame': {
+          folderPath: 'C:\\Games\\UnityGame',
+          exePath: 'C:\\Games\\UnityGame\\Game.exe',
+          name: 'Unity Game',
+          engine: 'Unity',
+          autoTranslate: true,
+          playtime: 200,
+        },
+      };
+
+      const migrated = await runStorageMigrations(
+        v0Db,
+        { categoryState: null, defaultGamesDir: 'C:/Games' } as any,
+        'win32'
+      );
+
+      expect(migrated.schemaVersion).toBe(5);
+      expect(migrated.pendingMigratedAddons).toEqual(['xunity-autotranslator']);
+      const game = migrated.games['UnityGame'];
+      expect(game).toBeDefined();
+      expect(game.addons).toEqual([{ addonId: 'xunity-autotranslator', enabled: true }]);
+      expect('autoTranslate' in game).toBe(false);
+    });
   });
 });

@@ -192,20 +192,18 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
     });
 
     describe('createLibraryState addon actions, serialization & rollback', () => {
-        it('persists setGameAddonConfig and removeGameAddonConfig across logical groups, returns updated GameAddonConfig[], deletes addons property on last removal, and preserves autoTranslate', async () => {
+        it('persists setGameAddonConfig and removeGameAddonConfig across logical groups, returns updated GameAddonConfig[], and deletes addons property on last removal', async () => {
             const dbState: any = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
                 config: { libraryPaths: ['D:/Games'], libraryPath: 'D:/Games', maxDepth: 5, autoLaunch: false, minimizeToTray: false },
                 games: {
                     'DupA/RJ999888': {
                         folderPath: 'D:/Games/DupA/RJ999888',
-                        exePath: 'D:/Games/DupA/RJ999888/Game.exe',
-                        autoTranslate: true
+                        exePath: 'D:/Games/DupA/RJ999888/Game.exe'
                     },
                     'DupB/RJ999888': {
                         folderPath: 'D:/Games/DupB/RJ999888',
-                        exePath: 'D:/Games/DupB/RJ999888/Game.exe',
-                        autoTranslate: true
+                        exePath: 'D:/Games/DupB/RJ999888/Game.exe'
                     }
                 },
                 archivedGames: {},
@@ -273,10 +271,6 @@ describe('game.addons persistence, normalization & uninstall pruning (Ticket 01)
             expect(afterLastRemove).toEqual([]);
             expect('addons' in dbState.games['DupA/RJ999888']).toBe(false);
             expect('addons' in dbState.games['DupB/RJ999888']).toBe(false);
-
-            // Legacy flags must remain strictly untouched
-            expect(dbState.games['DupA/RJ999888'].autoTranslate).toBe(true);
-            expect(dbState.games['DupB/RJ999888'].autoTranslate).toBe(true);
         });
 
         it('rejects polluted keys, whitespace-only addonIds, array settings, and NaN/Infinity write payloads without invoking persistFn', async () => {

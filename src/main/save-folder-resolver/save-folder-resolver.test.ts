@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import * as path from 'node:path';
 import { YumeEngine } from '@yumeshelf/engine';
-import { SaveFolderResolver } from './index';
+import { profileToEngineType, SaveFolderResolver } from './index';
 import { DefaultFileSystemProvider, MockFileSystemProvider } from './fs-provider';
 
 describe('SaveFolderResolver (Deepened Engine & Location Discovery)', () => {
@@ -383,6 +383,21 @@ describe('SaveFolderResolver (Deepened Engine & Location Discovery)', () => {
             });
             expect(result.overrideMissing).toBeUndefined();
         }
+    });
+
+    it('profileToEngineType maps GameEngineProfile to GameEngineType correctly', () => {
+        expect(profileToEngineType({ family: 'unity', variant: 'mono', arch: 'x64', tag: 'Unity', runtime: 'mono', saveStrategy: 'custom', detectedBy: 'test' })).toBe('unity');
+        expect(profileToEngineType({ family: 'rpg-maker', variant: 'mv', arch: 'x64', tag: 'RPGM', runtime: 'nwjs', saveStrategy: 'rpg-maker-mv-mz', detectedBy: 'test' })).toBe('rpg-mv-mz');
+        expect(profileToEngineType({ family: 'rpg-maker', variant: 'vx-ace', arch: 'x86', tag: 'RPGM', runtime: 'native', saveStrategy: 'rpg-maker-rgss', detectedBy: 'test' })).toBe('rpg-vxace');
+        expect(profileToEngineType({ family: 'renpy', variant: 'standard', arch: 'x64', tag: "Ren'Py", runtime: 'python', saveStrategy: 'renpy-pickle', detectedBy: 'test' })).toBe('renpy');
+        expect(profileToEngineType({ family: 'wolf-rpg', variant: 'standard', arch: 'x86', tag: 'Wolf RPG', runtime: 'native', saveStrategy: 'wolf-sav', detectedBy: 'test' })).toBe('wolf-rpg');
+        expect(profileToEngineType({ family: 'unreal', variant: 'ue4-ue5', arch: 'x64', tag: 'Unreal Engine', runtime: 'native', saveStrategy: 'unreal-sav', detectedBy: 'test' })).toBe('unreal');
+        expect(profileToEngineType({ family: 'godot', variant: 'standard', arch: 'x64', tag: 'Godot', runtime: 'native', saveStrategy: 'godot', detectedBy: 'test' })).toBe('godot');
+        expect(profileToEngineType({ family: 'flash', variant: 'swf', arch: 'x86', tag: 'Flash', runtime: 'flash', saveStrategy: 'custom', detectedBy: 'test' })).toBe('flash');
+        expect(profileToEngineType({ family: 'gamemaker', variant: 'studio', arch: 'x86', tag: 'Others', runtime: 'native', saveStrategy: 'gamemaker-appdata', detectedBy: 'test' })).toBe('gamemaker');
+        expect(profileToEngineType({ family: 'tyranobuilder', variant: 'standard', arch: 'x64', tag: 'Others', runtime: 'nwjs', saveStrategy: 'custom', detectedBy: 'test' })).toBe('tyranobuilder');
+        expect(profileToEngineType({ family: 'native', variant: 'standard', arch: 'x64', tag: 'Others', runtime: 'native', saveStrategy: 'unknown', detectedBy: 'test' })).toBeNull();
+        expect(profileToEngineType(null)).toBeNull();
     });
 });
 

@@ -216,7 +216,6 @@ describe('Header (Connected Container & Playtime Isolation)', () => {
         lastPlayed: 0,
         favorite: false,
         categoryIds: [],
-        autoTranslate: false,
         isRunning: true,
       },
     ];

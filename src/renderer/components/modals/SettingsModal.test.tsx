@@ -76,11 +76,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     selectSaveFolder: vi.fn(),
     setSaveFolderOverride: vi.fn(),
     toggleFavorite: vi.fn(),
-    toggleAutoTranslate: vi.fn(),
-    checkTranslationSupport: vi.fn(),
-    startTranslationSync: vi.fn(),
-    cancelTranslationSync: vi.fn(),
-    moveTranslationQueue: vi.fn(),
     openFolder: vi.fn(),
     getDefaultPath: vi.fn(),
     getIcon: vi.fn(),
@@ -135,7 +130,6 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     onAppUpdateStatus: vi.fn(() => () => {}),
     onGameStopped: vi.fn(() => () => {}),
     onGamePlaytimeUpdated: vi.fn(() => () => {}),
-    onTranslationStatus: vi.fn(() => () => {}),
   } satisfies Partial<ElectronAPI>;
 
   return {

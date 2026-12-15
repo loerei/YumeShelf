@@ -287,49 +287,22 @@ describe('GameCard', () => {
     }
   });
 
-  it('places .game-duplicate-chip before .game-title, gates Pre-Translate on isBetaExposed, and disables translation items when unsupported', async () => {
-    const checkTranslationSupport = vi.fn().mockResolvedValue({ supported: false });
-    const prevApi = window.electronAPI;
-    window.electronAPI = { ...prevApi, checkTranslationSupport } as typeof window.electronAPI;
-    try {
-      const { container, rerender } = render(
-        <GameCard
-          game={{ ...BASE_GAME, duplicateCount: 2, autoTranslate: true }}
-          showDuplicateChip
-          isBetaExposed={false}
-        />
-      );
+  it('places .game-duplicate-chip before .game-title and does not render legacy translation menu items', () => {
+    const { container } = render(
+      <GameCard
+        game={{ ...BASE_GAME, duplicateCount: 2 }}
+        showDuplicateChip
+      />
+    );
 
-      const chip = container.querySelector('.game-duplicate-chip');
-      const title = container.querySelector('.game-title');
-      expect(chip).toHaveTextContent('2x');
-      expect(chip && title && Boolean(chip.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const chip = container.querySelector('.game-duplicate-chip');
+    const title = container.querySelector('.game-title');
+    expect(chip).toHaveTextContent('2x');
+    expect(chip && title && Boolean(chip.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
-      expect(container.querySelector('.action-pre-translate')).not.toBeInTheDocument();
-
-      rerender(
-        <GameCard
-          game={{ ...BASE_GAME, duplicateCount: 2, autoTranslate: true }}
-          showDuplicateChip
-          isBetaExposed={true}
-        />
-      );
-
-      await waitFor(() => {
-        expect(checkTranslationSupport).toHaveBeenCalledWith('main::rpg/alpha');
-        const liveBtn = container.querySelector('.action-live-translate') as HTMLButtonElement;
-        const preBtn = container.querySelector('.action-pre-translate') as HTMLButtonElement;
-        expect(liveBtn).toBeDisabled();
-        expect(liveBtn).toHaveTextContent('Not yet supported');
-        expect(preBtn).toBeDisabled();
-        expect(preBtn).toHaveTextContent('Not yet supported');
-        // checkbox-on includes both polyline and outer box path
-        expect(liveBtn.querySelector('svg path')).toBeInTheDocument();
-      });
-    } finally {
-      window.electronAPI = prevApi;
-    }
+    fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
+    expect(container.querySelector('.action-live-translate')).not.toBeInTheDocument();
+    expect(container.querySelector('.action-pre-translate')).not.toBeInTheDocument();
   });
 
   it('toggles dropdown menu on card right-click, closes sibling menu on right-click elsewhere, and preserves native context menu on rename input', () => {

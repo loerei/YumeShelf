@@ -277,21 +277,40 @@ export function AddonsManagerModal({
   const catalogCompatibility =
     manager.catalogState.status === 'ready' ? manager.catalogState.data.compatibility : undefined;
 
+  const isOfficialYumeShelfAddon = (repositoryUrl: string | undefined): boolean => {
+    if (!repositoryUrl) {
+      return false;
+    }
+    try {
+      const parsed = new URL(repositoryUrl);
+      return (
+        parsed.protocol === 'https:' &&
+        parsed.hostname.toLowerCase() === 'github.com' &&
+        parsed.pathname.toLowerCase().startsWith('/yumeshelf/')
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const filteredMarketplaceAddons = useMemo(() => {
     const query = committedSearch.trim().toLowerCase();
-    return catalogAddons.filter((addon) => {
+    const official: Array<(typeof catalogAddons)[number]> = [];
+    const thirdParty: Array<(typeof catalogAddons)[number]> = [];
+
+    for (const addon of catalogAddons) {
       if (useGamePreFilter && gameKey) {
         if (catalogCompatibility && addon.id in catalogCompatibility) {
           if (catalogCompatibility[addon.id] === 'incompatible') {
-            return false;
+            continue;
           }
         } else if (detectedGameEngine && !matchesEngineSelection(addon, detectedGameEngine)) {
-          return false;
+          continue;
         }
       }
 
       if (selectedEngine && !matchesEngineSelection(addon, selectedEngine)) {
-        return false;
+        continue;
       }
 
       if (query) {
@@ -299,12 +318,18 @@ export function AddonsManagerModal({
         const authorMatch = addon.author.toLowerCase().includes(query);
         const idMatch = addon.id.toLowerCase().includes(query);
         if (!nameMatch && !authorMatch && !idMatch) {
-          return false;
+          continue;
         }
       }
 
-      return true;
-    });
+      if (isOfficialYumeShelfAddon(addon.repositoryUrl)) {
+        official.push(addon);
+      } else {
+        thirdParty.push(addon);
+      }
+    }
+
+    return [...official, ...thirdParty];
   }, [
     catalogAddons,
     catalogCompatibility,

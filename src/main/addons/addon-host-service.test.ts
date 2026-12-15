@@ -2827,7 +2827,7 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
-        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
         setGameAddonConfig: vi.fn(async () => []),
         removeGameAddonConfig: vi.fn(async () => []),
         getPendingMigratedAddons: vi.fn(async () => [...pending]),
@@ -2837,6 +2837,7 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
 
     const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog').mockResolvedValue({
       offline: false,
+      lastSyncedAt: '2026-06-01T00:00:00.000Z',
       addons: [
         { id: 'background-chromium' } as any,
         { id: 'xunity-autotranslator' } as any,
@@ -2878,7 +2879,7 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
-        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
         setGameAddonConfig: vi.fn(async () => []),
         removeGameAddonConfig: vi.fn(async () => []),
         getPendingMigratedAddons: vi.fn(async () => ['xunity-autotranslator']),
@@ -2906,7 +2907,7 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
-        pruneAddonFromAllGames: vi.fn(async () => undefined),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
         setGameAddonConfig: vi.fn(async () => []),
         removeGameAddonConfig: vi.fn(async () => []),
         getPendingMigratedAddons: vi.fn(async () => ['background-chromium', 'xunity-autotranslator']),
@@ -2933,6 +2934,7 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
     warnSpy.mockClear();
     vi.spyOn(harness.service, 'listCatalog').mockResolvedValueOnce({
       offline: false,
+      lastSyncedAt: '2026-06-01T00:00:00.000Z',
       addons: [{ id: 'background-chromium' } as any, { id: 'xunity-autotranslator' } as any],
     });
     vi.spyOn(harness.service, 'install')

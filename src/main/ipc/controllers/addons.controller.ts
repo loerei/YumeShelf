@@ -707,7 +707,7 @@ export class AddonsIpcController {
   }
 
   private assertValidDocType(docType: unknown): AddonDocType {
-    if (docType !== 'readme' && docType !== 'changelog') {
+    if (docType !== 'readme' && docType !== 'changelog' && docType !== 'license') {
       throw new Error('invalid-doc-type');
     }
     return docType;

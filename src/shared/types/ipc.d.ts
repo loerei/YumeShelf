@@ -369,7 +369,7 @@ export interface BergamotRuntimeStatus {
     readonly idleTimeoutMs: number;
 }
 
-export type AddonDocType = 'readme' | 'changelog';
+export type AddonDocType = 'readme' | 'changelog' | 'license';
 
 export interface AddonCredentialsStatusIpcResult {
     readonly persistenceMode: 'os-keychain' | 'session-memory';

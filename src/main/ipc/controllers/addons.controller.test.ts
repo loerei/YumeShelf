@@ -576,6 +576,10 @@ describe('AddonsIpcController', () => {
       addonId: 'valid-addon',
     });
     expect(removeRes).toEqual([]);
+
+    const licenseDoc = await handlers.get('addons:get-doc')!(event, 'valid-addon', 'license');
+    expect(licenseDoc).toBe('# Sample Doc');
+    expect(addonHostService.getDoc).toHaveBeenCalledWith('valid-addon', 'license');
   });
 
   it('handles sent-requests IPC lifecycle and isolates shell.openExternal failures with sanitized console.warn without failing persisted record', async () => {

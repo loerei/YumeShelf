@@ -1386,6 +1386,88 @@ describe('AddonHostService', () => {
     expect(readerReleaseLock).toHaveBeenCalledTimes(1);
   });
 
+  it('resolves local LICENSE / LICENSE.md / LICENSE.txt with containment checks and falls back to manifest.licenseUrl', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/addons/lic-addon', { recursive: true });
+    await memFs.mkdir('/addons/no-lic-addon', { recursive: true });
+    await memFs.mkdir('/outside', { recursive: true });
+    await memFs.writeFile('/outside/LICENSE', 'SECRET');
+
+    await memFs.writeFile(
+      '/addons/installed.json',
+      JSON.stringify({
+        schemaVersion: 1,
+        addons: [
+          {
+            id: 'lic-addon',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: false,
+            autoUpdate: false,
+            installDir: '/addons/lic-addon',
+            manifest: parseAddonManifest({
+              manifestVersion: 1,
+              id: 'lic-addon',
+              name: 'License Test',
+              version: '1.0.0',
+              author: 'Test',
+              description: 'Desc',
+              engineCompatibility: '*',
+              category: 'utility',
+              strategy: 'launch-args',
+              licenseUrl: 'https://addons.example.com/LICENSE',
+            }),
+          },
+          {
+            id: 'no-lic-addon',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: false,
+            autoUpdate: false,
+            installDir: '/addons/no-lic-addon',
+            manifest: parseAddonManifest({
+              manifestVersion: 1,
+              id: 'no-lic-addon',
+              name: 'No License',
+              version: '1.0.0',
+              author: 'Test',
+              description: 'Desc',
+              engineCompatibility: '*',
+              category: 'utility',
+              strategy: 'launch-args',
+            }),
+          },
+        ],
+      })
+    );
+
+    const { service } = createMemoryHarness({
+      fs: memFs,
+      fetchFn: (async () => new Response('MIT License (Remote)', { status: 200 })) as typeof fetch,
+    });
+
+    // Remote fallback when no local LICENSE file exists; null when licenseUrl is omitted
+    expect(await service.getDoc('lic-addon', 'license')).toBe('MIT License (Remote)');
+    expect(await service.getDoc('no-lic-addon', 'license')).toBeNull();
+
+    // Candidate order: LICENSE.txt -> LICENSE.md -> LICENSE
+    await memFs.writeFile('/addons/lic-addon/LICENSE.txt', 'License TXT');
+    expect(await service.getDoc('lic-addon', 'license')).toBe('License TXT');
+
+    await memFs.writeFile('/addons/lic-addon/LICENSE.md', 'License MD');
+    expect(await service.getDoc('lic-addon', 'license')).toBe('License MD');
+
+    await memFs.writeFile('/addons/lic-addon/LICENSE', 'License Exact');
+    expect(await service.getDoc('lic-addon', 'license')).toBe('License Exact');
+
+    // Symlinked LICENSE rejects with PATH_CONTAINMENT_VIOLATION
+    await memFs.unlink('/addons/lic-addon/LICENSE');
+    memFs.addSymlink('/addons/lic-addon/LICENSE', '/outside/LICENSE');
+    await expect(service.getDoc('lic-addon', 'license')).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+    );
+  });
+
   it('evaluates engine compatibility accurately across RPG Maker MZ, Adobe Flash, HTML / WebGL, and KiriKiri', async () => {
     const memFs = new InMemoryAddonFileSystem();
     await memFs.mkdir('/addons', { recursive: true });

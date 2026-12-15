@@ -85,7 +85,16 @@ const SENSITIVE_LOG_KEYS = new Set([
   'credential',
 ]);
 
-export type AddonDocType = 'readme' | 'changelog';
+export type AddonDocType = 'readme' | 'changelog' | 'license';
+
+const DOC_TYPE_CONFIG: Record<
+  AddonDocType,
+  { readonly filenames: readonly string[]; readonly remoteKey: 'readmeUrl' | 'changelogUrl' | 'licenseUrl' }
+> = {
+  readme: { filenames: ['README.md'], remoteKey: 'readmeUrl' },
+  changelog: { filenames: ['CHANGELOG.md'], remoteKey: 'changelogUrl' },
+  license: { filenames: ['LICENSE', 'LICENSE.md', 'LICENSE.txt'], remoteKey: 'licenseUrl' },
+};
 
 export interface SyncCatalogResult {
   readonly addons: readonly AddonManifest[];
@@ -1569,9 +1578,10 @@ export class AddonHostService {
 
   public async getDoc(addonId: string, docType: AddonDocType): Promise<string | null> {
     assertValidAddonId(addonId);
-    if (docType !== 'readme' && docType !== 'changelog') {
+    if (!Object.hasOwn(DOC_TYPE_CONFIG, docType)) {
       throw new Error(`Invalid docType: ${String(docType)}`);
     }
+    const { filenames, remoteKey } = DOC_TYPE_CONFIG[docType];
 
     const installedEnvelope = await this.installedStore.load();
     const installedRecord = installedEnvelope.addons.find((entry) => entry.id === addonId);
@@ -1594,7 +1604,6 @@ export class AddonHostService {
       return null;
     }
 
-    const fileName = docType === 'readme' ? 'README.md' : 'CHANGELOG.md';
     if (installedRecord) {
       const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
       const installDir = installedRecord.installDir ?? `${normAddonsDir}/${installedRecord.id}`;
@@ -1610,59 +1619,61 @@ export class AddonHostService {
 
       if (installDirReal !== null) {
         const normInstallDirReal = installDirReal.replace(/\\/g, '/').replace(/\/+$/, '');
-        const candidate = `${normInstallDirReal}/${fileName}`;
+        for (const fileName of filenames) {
+          const candidate = `${normInstallDirReal}/${fileName}`;
 
-        let candidateReal: string | null = null;
-        let docStat: Awaited<ReturnType<IAddonFileSystem['stat']>> | null = null;
-        let isSymlink = false;
+          let candidateReal: string | null = null;
+          let docStat: Awaited<ReturnType<IAddonFileSystem['stat']>> | null = null;
+          let isSymlink = false;
 
-        try {
-          candidateReal = await this.fs.realpath(candidate);
-          const candidateLstat = await this.fs.lstat(candidate);
-          isSymlink = candidateLstat.isSymbolicLink();
-          if (!isSymlink && isStrictlyContained(normInstallDirReal, candidateReal)) {
-            docStat = await this.fs.stat(candidateReal);
-          }
-        } catch (err) {
-          if (getErrCode(err) !== 'ENOENT') {
-            throw err;
-          }
-          candidateReal = null;
-          docStat = null;
-        }
-
-        if (candidateReal !== null) {
-          if (isSymlink || !isStrictlyContained(normInstallDirReal, candidateReal)) {
-            throw new AddonError(
-              'PATH_CONTAINMENT_VIOLATION',
-              `Local ${fileName} violates add-on directory containment`,
-              { operation: 'addons.getDoc.local', addonId }
-            );
+          try {
+            candidateReal = await this.fs.realpath(candidate);
+            const candidateLstat = await this.fs.lstat(candidate);
+            isSymlink = candidateLstat.isSymbolicLink();
+            if (!isSymlink && isStrictlyContained(normInstallDirReal, candidateReal)) {
+              docStat = await this.fs.stat(candidateReal);
+            }
+          } catch (err) {
+            if (getErrCode(err) !== 'ENOENT') {
+              throw err;
+            }
+            candidateReal = null;
+            docStat = null;
           }
 
-          if (docStat !== null) {
-            if (!docStat.isFile()) {
+          if (candidateReal !== null) {
+            if (isSymlink || !isStrictlyContained(normInstallDirReal, candidateReal)) {
               throw new AddonError(
                 'PATH_CONTAINMENT_VIOLATION',
-                `Local ${fileName} is not a regular file`,
+                `Local ${fileName} violates add-on directory containment`,
                 { operation: 'addons.getDoc.local', addonId }
               );
             }
-            if (docStat.size > MAX_ADDON_DOC_BYTES) {
-              throw new AddonError(
-                'ARCHIVE_LIMIT_EXCEEDED',
-                `Local ${fileName} size (${docStat.size}) exceeds ${MAX_ADDON_DOC_BYTES} bytes`,
-                { operation: 'addons.getDoc.local', addonId, maxBytes: MAX_ADDON_DOC_BYTES }
-              );
+
+            if (docStat !== null) {
+              if (!docStat.isFile()) {
+                throw new AddonError(
+                  'PATH_CONTAINMENT_VIOLATION',
+                  `Local ${fileName} is not a regular file`,
+                  { operation: 'addons.getDoc.local', addonId }
+                );
+              }
+              if (docStat.size > MAX_ADDON_DOC_BYTES) {
+                throw new AddonError(
+                  'ARCHIVE_LIMIT_EXCEEDED',
+                  `Local ${fileName} size (${docStat.size}) exceeds ${MAX_ADDON_DOC_BYTES} bytes`,
+                  { operation: 'addons.getDoc.local', addonId, maxBytes: MAX_ADDON_DOC_BYTES }
+                );
+              }
+              const content = await this.fs.readFile(candidateReal, 'utf8');
+              return typeof content === 'string' ? content : content.toString('utf8');
             }
-            const content = await this.fs.readFile(candidateReal, 'utf8');
-            return typeof content === 'string' ? content : content.toString('utf8');
           }
         }
       }
     }
 
-    const remoteUrl = docType === 'readme' ? manifest?.readmeUrl : manifest?.changelogUrl;
+    const remoteUrl = manifest?.[remoteKey];
     if (!remoteUrl) {
       return null;
     }

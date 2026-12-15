@@ -34,7 +34,6 @@ import {
     BergamotWorkerHost,
 } from '@yumeshelf/translator/bergamot';
 import { sanitizeUserPaths } from './shared/path-sanitizer';
-import { TranslationService } from './main/translation/translation-service';
 
 if (!app.isPackaged) {
     app.setName('YumeShelfDev');
@@ -69,12 +68,6 @@ registerPrivilegedSchemes(protocol);
 installSafeConsole();
 
 const paths = createAppPaths(app, __dirname);
-
-const translationService = new TranslationService({
-    translatorsDir: paths.translatorsDir,
-    appVersion: app.getVersion(),
-    broadcastStatus: createStatusBroadcaster('translation-status')
-});
 
 const languagePackServices = createLanguagePackServices({
     app,
@@ -229,7 +222,6 @@ app.whenReady().then(async () => {
     try {
         await fs.mkdir(path.dirname(paths.dbFile), { recursive: true });
         await fs.mkdir(paths.userLocalesDir, { recursive: true });
-        await fs.mkdir(paths.translatorsDir, { recursive: true });
         await fs.mkdir(paths.languagePackCacheDir, { recursive: true });
         await fs.mkdir(addonsDir, { recursive: true });
     } catch {}
@@ -257,7 +249,6 @@ app.whenReady().then(async () => {
         bergamotModelManager,
         bergamotWorkerHost,
         addonHostService,
-        translationService,
         logStartupDiagnostics,
         paths,
         registerMainIpc,
@@ -266,9 +257,6 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', async () => {
-    if (translationService) {
-        await translationService.stopProxy();
-    }
     if (process.platform !== 'darwin') {
         app.quit();
     }

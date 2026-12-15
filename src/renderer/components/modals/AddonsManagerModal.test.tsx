@@ -1124,6 +1124,63 @@ describe('AddonsManagerModal', () => {
       'Not configured'
     );
   });
+
+  it('pins official yumeshelf/* add-ons first in Marketplace Discover while preserving group order', async () => {
+    const store = createStoreWithGames();
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(async () => ({
+        addons: [
+          makeManifest({
+            id: 'third-party-1',
+            name: 'Third Party One',
+            repositoryUrl: 'https://github.com/someone/addon-one',
+          }),
+          makeManifest({
+            id: 'official-1',
+            name: 'Official One',
+            repositoryUrl: 'https://github.com/yumeshelf/addon-background-chromium',
+          }),
+          makeManifest({
+            id: 'spoof-http',
+            name: 'Spoof HTTP',
+            repositoryUrl: 'http://github.com/yumeshelf/fake',
+          }),
+          makeManifest({
+            id: 'malformed-url',
+            name: 'Malformed URL',
+            repositoryUrl: 'not-a-valid-url',
+          }),
+          makeManifest({
+            id: 'official-2',
+            name: 'Official Two',
+            repositoryUrl: 'https://GitHub.com/YumeShelf/addon-xunity-autotranslator',
+          }),
+        ],
+        lastSyncedAt: '2026-06-01T00:00:00.000Z',
+        offline: false,
+      })),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <AddonsManagerModal
+          isOpen
+          onClose={vi.fn()}
+          electronAPI={api}
+          showToast={vi.fn()}
+        />
+      </LibraryStateProvider>
+    );
+
+    const rows = await screen.findAllByTestId(/^marketplace-row-/);
+    expect(rows.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'marketplace-row-official-1',
+      'marketplace-row-official-2',
+      'marketplace-row-third-party-1',
+      'marketplace-row-spoof-http',
+      'marketplace-row-malformed-url',
+    ]);
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {

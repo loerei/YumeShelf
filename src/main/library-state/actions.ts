@@ -198,63 +198,6 @@ export async function toggleFavorite(
     }
 }
 
-export async function toggleAutoTranslate(context: any, gameKey: string): Promise<boolean> {
-    if (!isValidGameKey(gameKey)) {
-        return false;
-    }
-
-    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
-
-    const { loadDB, saveDB, persistDbDirectly } = context;
-    const db = await loadDB();
-
-    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
-
-    const games = readStoredGames(db);
-    const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
-    if (matchedKeys.length === 0) {
-        return false;
-    }
-
-    const currentAutoTranslate = matchedKeys.some((k) => Boolean(games[k]?.autoTranslate));
-    const nextAutoTranslate = !currentAutoTranslate;
-
-    const previousValues = matchedKeys.map((k) => ({
-        key: k,
-        value: games[k]?.autoTranslate,
-        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'autoTranslate')
-    }));
-
-    matchedKeys.forEach((k) => {
-        if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
-            games[k].autoTranslate = nextAutoTranslate;
-        }
-    });
-
-    db.games = games;
-
-    try {
-        const persistFn = persistDbDirectly || saveDB;
-        await persistFn(db);
-        return nextAutoTranslate;
-    } catch (err) {
-        previousValues.forEach(({ key, value, hadProp }) => {
-            if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
-                if (hadProp) {
-                    games[key].autoTranslate = value;
-                } else {
-                    delete games[key].autoTranslate;
-                }
-            }
-        });
-        console.error('[LIBRARY_STATE][TOGGLE_AUTO_TRANSLATE] Failed to persist mutation:', {
-            gameKey: sanitizeUserPaths(gameKey),
-            errorChain: extractSanitizedCauseChain(err)
-        });
-        throw err;
-    }
-}
-
 function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         return false;
@@ -1373,7 +1316,6 @@ export async function addManualGameCore(
             favorite: existing ? existing.favorite ?? false : false,
             playtime: existing ? existing.playtime ?? 0 : 0,
             lastPlayed: existing ? existing.lastPlayed ?? 0 : 0,
-            autoTranslate: existing ? existing.autoTranslate ?? false : false,
             dateAdded: existing ? existing.dateAdded || Date.now() : Date.now(),
             engine: inspectedProfile ? (YumeEngine.formatEngineName(inspectedProfile) ?? null) : (existing?.engine ?? null),
             saveFolderOverride: existing ? existing.saveFolderOverride : undefined,

@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     renameGame,
-    toggleAutoTranslate,
+    toggleFavorite,
     setSaveFolderOverride,
     addPlaytime
 } from './actions';
@@ -29,8 +29,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
                     folderName: 'RJ123456_Game',
                     exePath: '/lib1/RJ123456_Game/Game.exe',
                     lastPlayed: 1000,
-                    playtime: 5000,
-                    autoTranslate: false
+                    playtime: 5000
                 },
                 'inst-b': {
                     gameKey: 'inst-b',
@@ -40,8 +39,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
                     folderName: 'RJ123456_Game_v2',
                     exePath: '/lib2/RJ123456_Game_v2/Game.exe',
                     lastPlayed: 500,
-                    playtime: 1000,
-                    autoTranslate: false
+                    playtime: 1000
                 }
             },
             archivedGames: {},
@@ -67,7 +65,6 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
         vi.restoreAllMocks();
         delete (Object.prototype as any).name;
         delete (Object.prototype as any).customName;
-        delete (Object.prototype as any).autoTranslate;
         delete (Object.prototype as any).saveFolderOverride;
         delete (Object.prototype as any).playtime;
     });
@@ -90,18 +87,6 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
             expect(logical[0].name).toBe('Custom Title');
             expect(logical[0].customName).toBe(true);
         });
-
-        it('toggleAutoTranslate propagates across all instances of a logical group', async () => {
-            const res1 = await toggleAutoTranslate(mockContext, 'inst-b');
-            expect(res1).toBe(true);
-            expect(mockDb.games['inst-a'].autoTranslate).toBe(true);
-            expect(mockDb.games['inst-b'].autoTranslate).toBe(true);
-
-            const res2 = await toggleAutoTranslate(mockContext, 'game:id:RJ123456');
-            expect(res2).toBe(false);
-            expect(mockDb.games['inst-a'].autoTranslate).toBe(false);
-            expect(mockDb.games['inst-b'].autoTranslate).toBe(false);
-        });
     });
 
     describe('Degraded state guards', () => {
@@ -109,7 +94,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
             mockContext.isDegraded.mockReturnValue(true);
 
             await expect(renameGame(mockContext, 'inst-a', 'X')).rejects.toThrow('Database is in degraded state');
-            await expect(toggleAutoTranslate(mockContext, 'inst-a')).rejects.toThrow('Database is in degraded state');
+            await expect(toggleFavorite(mockContext, 'inst-a')).rejects.toThrow('Database is in degraded state');
             await expect(setSaveFolderOverride(mockContext, 'inst-a', '/saves')).rejects.toThrow('Database is in degraded state');
             await expect(addPlaytime(mockContext, 'inst-a', 1000)).rejects.toThrow('Database is in degraded state');
 
@@ -127,7 +112,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
 
             await expect(renameGame(mockContext, 'inst-a', 'X')).rejects.toThrow('Database is in degraded state');
             loaded = false;
-            await expect(toggleAutoTranslate(mockContext, 'inst-a')).rejects.toThrow('Database is in degraded state');
+            await expect(toggleFavorite(mockContext, 'inst-a')).rejects.toThrow('Database is in degraded state');
             loaded = false;
             await expect(setSaveFolderOverride(mockContext, 'inst-a', '/saves')).rejects.toThrow('Database is in degraded state');
             loaded = false;
@@ -141,13 +126,12 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
         it('blocks prototype, empty, and missing keys with exact return contracts', async () => {
             for (const badKey of ['__proto__', 'constructor', 'prototype', '', '   ', 'missing-key']) {
                 expect(await renameGame(mockContext, badKey, 'X')).toBe(false);
-                expect(await toggleAutoTranslate(mockContext, badKey)).toBe(false);
+                await expect(toggleFavorite(mockContext, badKey)).rejects.toThrow('Game not found');
                 expect(await setSaveFolderOverride(mockContext, badKey, '/saves')).toBeNull();
                 expect(await addPlaytime(mockContext, badKey, 1000)).toBeUndefined();
             }
 
             expect((Object.prototype as any).name).toBeUndefined();
-            expect((Object.prototype as any).autoTranslate).toBeUndefined();
             expect((Object.prototype as any).saveFolderOverride).toBeUndefined();
             expect((Object.prototype as any).playtime).toBeUndefined();
             expect(mockContext.persistDbDirectly).not.toHaveBeenCalled();
@@ -189,13 +173,6 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
             );
         });
 
-        it('rolls back toggleAutoTranslate across all siblings on persistence failure', async () => {
-            mockContext.persistDbDirectly.mockRejectedValueOnce(new Error('Disk full'));
-            await expect(toggleAutoTranslate(mockContext, 'inst-a')).rejects.toThrow('Disk full');
-            expect(mockDb.games['inst-a'].autoTranslate).toBe(false);
-            expect(mockDb.games['inst-b'].autoTranslate).toBe(false);
-        });
-
         it('rolls back setSaveFolderOverride and addPlaytime on persistence failure and sanitizes folderPath', async () => {
             mockContext.persistDbDirectly.mockRejectedValueOnce(new Error('Disk full'));
             await expect(
@@ -218,7 +195,7 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
     });
 
     describe('createLibraryState serializedQueue integration', () => {
-        it('serializes toggleAutoTranslate through serializedQueue with concurrent mutations', async () => {
+        it('serializes toggleFavorite through serializedQueue with concurrent mutations', async () => {
             let activeWrites = 0;
             let maxConcurrentWrites = 0;
             const state = createLibraryState({
@@ -239,13 +216,13 @@ describe('LibraryState Actions - Logical Group Parity, Degraded Guards & Rollbac
             });
 
             await Promise.all([
-                state.toggleAutoTranslate('inst-a'),
+                state.toggleFavorite('inst-a', true),
                 state.renameGame('inst-a', 'Queued Name')
             ]);
 
             expect(maxConcurrentWrites).toBe(1);
-            expect(mockDb.games['inst-a'].autoTranslate).toBe(true);
-            expect(mockDb.games['inst-b'].autoTranslate).toBe(true);
+            expect(mockDb.games['inst-a'].favorite).toBe(true);
+            expect(mockDb.games['inst-b'].favorite).toBe(true);
             expect(mockDb.games['inst-a'].name).toBe('Queued Name');
             expect(mockDb.games['inst-b'].name).toBe('Queued Name');
         });

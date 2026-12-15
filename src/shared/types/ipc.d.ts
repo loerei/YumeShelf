@@ -132,18 +132,6 @@ export interface IpcLibraryPathMutationResult {
     reason?: string;
 }
 
-export interface IpcTranslationSupportResult {
-    supported: boolean;
-    reason?: string;
-    engine?: string;
-}
-
-export interface IpcTranslationSyncResult {
-    ok: boolean;
-    error?: string;
-    reason?: string;
-}
-
 export interface SetAutoLaunchResult {
     success: boolean;
     devMode?: boolean;
@@ -204,14 +192,6 @@ export interface GamePlaytimeUpdatedPayload {
     playtime?: number;
 }
 
-export interface TranslationStatusPayload {
-    gameKey?: string;
-    status?: string;
-    progress?: number;
-    message?: string;
-    [key: string]: unknown;
-}
-
 export interface ElectronAPI {
     // App Bootstrap & Configuration
     bootstrapApp: (options?: Record<string, unknown>) => Promise<IpcBootstrapResult>;
@@ -252,11 +232,6 @@ export interface ElectronAPI {
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;
-    toggleAutoTranslate: (gameKey: string) => Promise<boolean>;
-    checkTranslationSupport: (gameKey: string) => Promise<IpcTranslationSupportResult>;
-    startTranslationSync: (data: { gameKey: string; targetLang: string }) => Promise<IpcTranslationSyncResult | void>;
-    cancelTranslationSync: (gameKey: string) => Promise<IpcTranslationSyncResult | void>;
-    moveTranslationQueue: (data: { gameKey: string; direction: 'up' | 'down' }) => Promise<IpcTranslationSyncResult | void>;
     openFolder: () => void;
     getDefaultPath: () => Promise<string>;
     getIcon: (path: string) => Promise<IpcIconPayload | string | null>;
@@ -341,7 +316,6 @@ export interface ElectronAPI {
     onAppUpdateStatus: (callback: (payload: AppUpdateStatusPayload) => void) => () => void;
     onGameStopped: (callback: (payload: GameStoppedPayload) => void) => () => void;
     onGamePlaytimeUpdated: (callback: (payload: GamePlaytimeUpdatedPayload) => void) => () => void;
-    onTranslationStatus: (callback: (payload: TranslationStatusPayload) => void) => () => void;
 }
 
 export interface SaveEditorTranslateProgressPayload {

@@ -47,6 +47,11 @@ export type AddonCategory =
   | 'audio'
   | 'other';
 
+export interface ShimTemplateSpec {
+  readonly source: string;
+  readonly target: string;
+}
+
 export interface AddonVariantAsset {
   readonly id?: string;
   readonly os?: readonly ('win32' | 'linux' | 'darwin')[];
@@ -54,7 +59,9 @@ export interface AddonVariantAsset {
   readonly engineVariant?: string;
   readonly downloadUrl: string;
   readonly sha256: string;
+  readonly shimRoot?: string;
   readonly shimFiles?: readonly string[];
+  readonly shimTemplates?: readonly ShimTemplateSpec[];
   readonly entryPoint?: string;
   readonly companionArgs?: readonly string[];
 }

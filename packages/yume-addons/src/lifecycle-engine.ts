@@ -13,7 +13,9 @@ export { isStrictlyContained };
 
 export const SESSION_FILE_NAME = '.yumeshelf-session.json';
 export const BACKUP_FILE_SUFFIX = '.yumeshelf-bak';
+export const MAX_SHIM_TEMPLATE_BYTES = 1_048_576;
 const MAX_FALLBACK_SCAN_CONCURRENCY = 16;
+const FORBIDDEN_TEMPLATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface AddonLifecycleEngineOptions {
   readonly logger?: AddonLogger;
@@ -24,6 +26,7 @@ export interface EnabledAddonInput {
   readonly manifest: AddonManifest;
   readonly installDir: string;
   readonly variantIndex?: number;
+  readonly settings?: Readonly<Record<string, string | number | boolean>>;
 }
 
 export interface CompanionLaunchSpec {
@@ -108,6 +111,83 @@ async function assertTargetContainment(
   }
 }
 
+function renderShimTemplate(
+  templateText: string,
+  entry: EnabledAddonInput
+): string {
+  const { manifest, settings } = entry;
+  return templateText.replace(/\{\{settings\.([^}]+)\}\}/g, (_match, rawKey: string) => {
+    if (
+      FORBIDDEN_TEMPLATE_KEYS.has(rawKey) ||
+      rawKey.startsWith('credential.') ||
+      rawKey.startsWith('secret.') ||
+      Object.prototype.hasOwnProperty.call(Object.prototype, rawKey)
+    ) {
+      throw new AddonError('ADDON_CONFIG_INVALID', `Forbidden template setting key "${rawKey}"`);
+    }
+
+    let resolved: unknown;
+    if (settings !== undefined && Object.hasOwn(settings, rawKey) && settings[rawKey] !== undefined) {
+      resolved = settings[rawKey];
+    } else {
+      const schemaField = manifest.configSchema?.find((f) => f.key === rawKey);
+      if (schemaField && schemaField.default !== undefined) {
+        resolved = schemaField.default;
+      }
+    }
+
+    if (resolved === undefined) {
+      throw new AddonError('ADDON_CONFIG_INVALID', `Missing or unresolved template setting "${rawKey}"`);
+    }
+    if (typeof resolved !== 'string' && typeof resolved !== 'number' && typeof resolved !== 'boolean') {
+      throw new AddonError('ADDON_CONFIG_INVALID', `Invalid type for template setting "${rawKey}"`);
+    }
+
+    const strVal = String(resolved);
+    if (strVal.includes('\r') || strVal.includes('\n') || strVal.includes('\0')) {
+      throw new AddonError(
+        'ADDON_CONFIG_INVALID',
+        `Template setting "${rawKey}" contains forbidden control characters`
+      );
+    }
+    return strVal;
+  });
+}
+
+async function validateShimSourceFile(
+  fs: IAddonFileSystem,
+  addonDirReal: string,
+  srcPath: string,
+  relLabel: string,
+  gameDirBasename: string
+): Promise<{ readonly size: number; readonly isFile: boolean }> {
+  try {
+    const srcLstat = await fs.lstat(srcPath);
+    if (srcLstat.isSymbolicLink()) {
+      throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim source "${relLabel}" is a symlink`, {
+        operation: 'lifecycle.validateSource',
+        gameDirBasename,
+      });
+    }
+    const srcReal = toPosixPath(await fs.realpath(srcPath));
+    if (!isStrictlyContained(addonDirReal, srcReal)) {
+      throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim source "${relLabel}" escapes addonDir`, {
+        operation: 'lifecycle.validateSource',
+        gameDirBasename,
+      });
+    }
+    return { size: srcLstat.size, isFile: srcLstat.isFile() };
+  } catch (err) {
+    if (isAddonError(err)) throw err;
+    throw new AddonError(
+      'PATH_CONTAINMENT_VIOLATION',
+      `Failed validating shim source "${relLabel}"`,
+      { operation: 'lifecycle.validateSource', gameDirBasename },
+      { cause: err }
+    );
+  }
+}
+
 export class AddonLifecycleEngine {
   private readonly fs: IAddonFileSystem;
   private readonly logger: AddonLogger;
@@ -152,12 +232,22 @@ export class AddonLifecycleEngine {
     const companions: CompanionLaunchSpec[] = [];
 
     const seenTargets = new Map<string, string>();
-    const copyPlan: Array<{
-      readonly addonId: string;
-      readonly srcPath: string;
-      readonly targetPath: string;
-      readonly relPath: string;
-    }> = [];
+    const deployPlan: Array<
+      | {
+          readonly kind: 'copy';
+          readonly addonId: string;
+          readonly srcPath: string;
+          readonly targetPath: string;
+          readonly relPath: string;
+        }
+      | {
+          readonly kind: 'write';
+          readonly addonId: string;
+          readonly content: string;
+          readonly targetPath: string;
+          readonly relPath: string;
+        }
+    > = [];
 
     for (const entry of enabledAddons) {
       const { manifest, installDir } = entry;
@@ -181,46 +271,106 @@ export class AddonLifecycleEngine {
         });
       }
 
-      if ((manifest.strategy === 'shim' || manifest.strategy === 'composite') && variant?.shimFiles) {
+      if (
+        (manifest.strategy === 'shim' || manifest.strategy === 'composite') &&
+        (variant?.shimFiles?.length || variant?.shimTemplates?.length)
+      ) {
         const addonDirReal = toPosixPath(await this.fs.realpath(installDir));
+        const gameDirBasename = path.posix.basename(gameDirReal);
 
-        for (const relShim of variant.shimFiles) {
-          const { nfc, key } = this.normalizeCollisionKey(relShim);
-          const existingOwner = seenTargets.get(key);
-          if (existingOwner && existingOwner !== manifest.id) {
-            throw new ShimFileCollisionError([existingOwner, manifest.id], nfc);
-          }
-          seenTargets.set(key, manifest.id);
-
-          const srcPath = resolveCrossPlatformPath(installDir, nfc);
+        let sourceBaseDir = installDir;
+        if (variant.shimRoot) {
+          sourceBaseDir = resolveCrossPlatformPath(installDir, variant.shimRoot);
           try {
-            const srcLstat = await this.fs.lstat(srcPath);
-            if (srcLstat.isSymbolicLink()) {
-              throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim source "${relShim}" is a symlink`, {
-                operation: 'lifecycle.validateSource',
-                gameDirBasename: path.posix.basename(gameDirReal),
+            const rootLstat = await this.fs.lstat(sourceBaseDir);
+            if (rootLstat.isSymbolicLink()) {
+              throw new AddonError('PATH_CONTAINMENT_VIOLATION', `shimRoot "${variant.shimRoot}" is a symlink`, {
+                operation: 'lifecycle.validateShimRoot',
+                gameDirBasename,
               });
             }
-            const srcReal = toPosixPath(await this.fs.realpath(srcPath));
-            if (!isStrictlyContained(addonDirReal, srcReal)) {
-              throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim source "${relShim}" escapes addonDir`, {
-                operation: 'lifecycle.validateSource',
-                gameDirBasename: path.posix.basename(gameDirReal),
+            const rootReal = toPosixPath(await this.fs.realpath(sourceBaseDir));
+            if (!isStrictlyContained(addonDirReal, rootReal)) {
+              throw new AddonError('PATH_CONTAINMENT_VIOLATION', `shimRoot "${variant.shimRoot}" escapes addonDir`, {
+                operation: 'lifecycle.validateShimRoot',
+                gameDirBasename,
               });
             }
           } catch (err) {
             if (isAddonError(err)) throw err;
             throw new AddonError(
               'PATH_CONTAINMENT_VIOLATION',
-              `Failed validating shim source "${relShim}"`,
-              { operation: 'lifecycle.validateSource', gameDirBasename: path.posix.basename(gameDirReal) },
+              `Failed validating shimRoot "${variant.shimRoot}"`,
+              { operation: 'lifecycle.validateShimRoot', gameDirBasename },
               { cause: err }
             );
           }
+        }
 
-          const targetPath = resolveCrossPlatformPath(gameDirReal, nfc);
-          await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
-          copyPlan.push({ addonId: manifest.id, srcPath, targetPath, relPath: nfc });
+        if (variant.shimFiles) {
+          for (const relShim of variant.shimFiles) {
+            const { nfc, key } = this.normalizeCollisionKey(relShim);
+            const existingOwner = seenTargets.get(key);
+            if (existingOwner && existingOwner !== manifest.id) {
+              throw new ShimFileCollisionError([existingOwner, manifest.id], nfc);
+            }
+            seenTargets.set(key, manifest.id);
+
+            const srcPath = resolveCrossPlatformPath(sourceBaseDir, nfc);
+            await validateShimSourceFile(this.fs, addonDirReal, srcPath, relShim, gameDirBasename);
+
+            const targetPath = resolveCrossPlatformPath(gameDirReal, nfc);
+            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
+            deployPlan.push({ kind: 'copy', addonId: manifest.id, srcPath, targetPath, relPath: nfc });
+          }
+        }
+
+        if (variant.shimTemplates) {
+          for (const tpl of variant.shimTemplates) {
+            const { nfc: targetNfc, key: targetKey } = this.normalizeCollisionKey(tpl.target);
+            const existingOwner = seenTargets.get(targetKey);
+            if (existingOwner && existingOwner !== manifest.id) {
+              throw new ShimFileCollisionError([existingOwner, manifest.id], targetNfc);
+            }
+            seenTargets.set(targetKey, manifest.id);
+
+            const sourceNfc = tpl.source.replace(/\\/g, '/').normalize('NFC');
+            const srcPath = resolveCrossPlatformPath(sourceBaseDir, sourceNfc);
+            const srcInfo = await validateShimSourceFile(
+              this.fs,
+              addonDirReal,
+              srcPath,
+              tpl.source,
+              gameDirBasename
+            );
+            if (!srcInfo.isFile) {
+              throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Shim template "${tpl.source}" is not a file`, {
+                operation: 'lifecycle.validateTemplate',
+                gameDirBasename,
+              });
+            }
+            if (srcInfo.size > MAX_SHIM_TEMPLATE_BYTES) {
+              throw new AddonError(
+                'ARCHIVE_LIMIT_EXCEEDED',
+                `Shim template "${tpl.source}" exceeds MAX_SHIM_TEMPLATE_BYTES (${MAX_SHIM_TEMPLATE_BYTES})`,
+                { operation: 'lifecycle.validateTemplate', size: srcInfo.size, limit: MAX_SHIM_TEMPLATE_BYTES }
+              );
+            }
+
+            const rawTemplate = await this.fs.readFile(srcPath, 'utf8');
+            const templateText = typeof rawTemplate === 'string' ? rawTemplate : rawTemplate.toString('utf8');
+            const rendered = renderShimTemplate(templateText, entry);
+
+            const targetPath = resolveCrossPlatformPath(gameDirReal, targetNfc);
+            await assertTargetContainment(this.fs, gameDirReal, targetPath, 'lifecycle.validateTarget');
+            deployPlan.push({
+              kind: 'write',
+              addonId: manifest.id,
+              content: rendered,
+              targetPath,
+              relPath: targetNfc,
+            });
+          }
         }
       }
     }
@@ -230,7 +380,7 @@ export class AddonLifecycleEngine {
     const backedUpFiles: string[] = [];
     const createdDirsSet = new Set<string>();
 
-    for (const item of copyPlan) {
+    for (const item of deployPlan) {
       deployedFiles.push(item.targetPath);
       if (await this.fs.exists(item.targetPath)) {
         backedUpFiles.push(item.targetPath);
@@ -251,7 +401,7 @@ export class AddonLifecycleEngine {
 
     const createdDirs = [...createdDirsSet];
 
-    if (copyPlan.length === 0) {
+    if (deployPlan.length === 0) {
       return {
         launchArgs,
         launchEnv,
@@ -278,11 +428,15 @@ export class AddonLifecycleEngine {
       for (const dir of createdDirs) {
         await this.fs.mkdir(dir, { recursive: true });
       }
-      for (const item of copyPlan) {
+      for (const item of deployPlan) {
         if (backedUpSet.has(item.targetPath)) {
           await this.fs.rename(item.targetPath, `${item.targetPath}${BACKUP_FILE_SUFFIX}`);
         }
-        await this.fs.copyFile(item.srcPath, item.targetPath);
+        if (item.kind === 'copy') {
+          await this.fs.copyFile(item.srcPath, item.targetPath);
+        } else {
+          await this.fs.writeFileAtomic(item.targetPath, item.content);
+        }
       }
       const activeJournal: SessionJournal = {
         ...deployingJournal,

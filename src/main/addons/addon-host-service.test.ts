@@ -2504,3 +2504,457 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
     await harness.service.dispose();
   });
 });
+
+describe('AddonHostService per-game Unity variant resolution & shimTemplates settings', () => {
+  function makeMultiVariantUnityManifest() {
+    return parseAddonManifest({
+      manifestVersion: 1,
+      id: 'xunity-autotranslator',
+      name: 'XUnity.AutoTranslator',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Multi-variant Unity shim',
+      engineCompatibility: ['Unity'],
+      category: 'translation',
+      strategy: 'shim',
+      configSchema: [
+        { key: 'targetLanguage', type: 'string', label: 'Target', default: 'en' },
+        { key: 'fromLanguage', type: 'string', label: 'Source', default: 'ja' },
+      ],
+      variants: [
+        {
+          id: 'mono-x64',
+          os: ['win32'],
+          arch: ['x64'],
+          engineVariant: 'mono',
+          downloadUrl: 'https://example.com/xunity-win.zip',
+          sha256: 'a'.repeat(64),
+          shimRoot: 'mono-x64',
+          shimFiles: ['variant.txt'],
+          shimTemplates: [{ source: 'config.tpl', target: 'BepInEx/config/AutoTranslatorConfig.ini' }],
+        },
+        {
+          id: 'mono-x86',
+          os: ['win32'],
+          arch: ['x86'],
+          engineVariant: 'mono',
+          downloadUrl: 'https://example.com/xunity-win.zip',
+          sha256: 'a'.repeat(64),
+          shimRoot: 'mono-x86',
+          shimFiles: ['variant.txt'],
+          shimTemplates: [{ source: 'config.tpl', target: 'BepInEx/config/AutoTranslatorConfig.ini' }],
+        },
+        {
+          id: 'il2cpp-x64',
+          os: ['win32'],
+          arch: ['x64'],
+          engineVariant: 'il2cpp',
+          downloadUrl: 'https://example.com/xunity-win.zip',
+          sha256: 'a'.repeat(64),
+          shimRoot: 'il2cpp-x64',
+          shimFiles: ['variant.txt'],
+          shimTemplates: [{ source: 'config.tpl', target: 'BepInEx/config/AutoTranslatorConfig.ini' }],
+        },
+        {
+          id: 'il2cpp-x86',
+          os: ['win32'],
+          arch: ['x86'],
+          engineVariant: 'il2cpp',
+          downloadUrl: 'https://example.com/xunity-win.zip',
+          sha256: 'a'.repeat(64),
+          shimRoot: 'il2cpp-x86',
+          shimFiles: ['variant.txt'],
+          shimTemplates: [{ source: 'config.tpl', target: 'BepInEx/config/AutoTranslatorConfig.ini' }],
+        },
+      ],
+    });
+  }
+
+  async function seedMultiVariantAddon(memFs: InMemoryAddonFileSystem) {
+    const manifest = makeMultiVariantUnityManifest();
+    for (const id of ['mono-x64', 'mono-x86', 'il2cpp-x64', 'il2cpp-x86']) {
+      await memFs.mkdir(`/addons/xunity-autotranslator/${id}`, { recursive: true });
+      await memFs.writeFile(`/addons/xunity-autotranslator/${id}/variant.txt`, id);
+      await memFs.writeFile(
+        `/addons/xunity-autotranslator/${id}/config.tpl`,
+        `[${id}]\nLanguage={{settings.targetLanguage}}\nFrom={{settings.fromLanguage}}\n`
+      );
+    }
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: manifest.id,
+      version: manifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+      selectedVariant: 'mono-x64',
+      installDir: '/addons/xunity-autotranslator',
+      manifest,
+    });
+    return installedStore;
+  }
+
+  it.each([
+    { variant: 'mono', arch: 'x64' as const, expected: 'mono-x64' },
+    { variant: 'mono', arch: 'x86' as const, expected: 'mono-x86' },
+    { variant: 'il2cpp', arch: 'x64' as const, expected: 'il2cpp-x64' },
+    { variant: 'il2cpp', arch: 'x86' as const, expected: 'il2cpp-x86' },
+  ])(
+    'selects exact per-game variant ($variant / $arch) and forwards settings even when selectedVariant is mono-x64',
+    async ({ variant, arch, expected }) => {
+      const memFs = new InMemoryAddonFileSystem();
+      const installedStore = await seedMultiVariantAddon(memFs);
+      const gameDir = `/games/unity-${expected}`;
+      await memFs.mkdir(gameDir, { recursive: true });
+
+      const inspectExecutable = vi.fn(async () => ({ variant, arch }));
+      const harness = createMemoryHarness({
+        fs: memFs,
+        installedStore,
+        inspectExecutable,
+        initialGames: {
+          [`g-${expected}`]: {
+            folderPath: gameDir,
+            addons: [
+              {
+                addonId: 'xunity-autotranslator',
+                enabled: true,
+                settings: { targetLanguage: 'es' },
+              },
+            ],
+          },
+        },
+      });
+
+      await harness.hooks[0].onBeforeLaunch!({
+        gameKey: `g-${expected}`,
+        exePath: `${gameDir}/Game.exe`,
+        launchParams: {
+          command: `${gameDir}/Game.exe`,
+          args: [],
+          cwd: gameDir,
+          env: {},
+          runnerMode: 'native',
+          targetPlatform: 'windows',
+        },
+      });
+
+      expect(inspectExecutable).toHaveBeenCalledTimes(1);
+      expect(await memFs.readFile(`${gameDir}/variant.txt`, 'utf8')).toBe(expected);
+      expect(await memFs.readFile(`${gameDir}/BepInEx/config/AutoTranslatorConfig.ini`, 'utf8')).toBe(
+        `[${expected}]\nLanguage=es\nFrom=ja\n`
+      );
+
+      await harness.hooks[0].onSessionTerminated!({
+        gameKey: `g-${expected}`,
+      });
+      expect(await memFs.exists(`${gameDir}/variant.txt`)).toBe(false);
+      await harness.service.dispose();
+    }
+  );
+
+  it('logs sanitized warning and falls back to record.selectedVariant when inspectExecutable rejects', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const installedStore = await seedMultiVariantAddon(memFs);
+    const gameDir = '/games/unity-fallback';
+    await memFs.mkdir(gameDir, { recursive: true });
+
+    const warnSpy = vi.fn();
+    const inspectExecutable = vi.fn(async () => {
+      throw new Error('PE header unreadable at C:\\Users\\Alice\\Game.exe');
+    });
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      inspectExecutable,
+      logger: { warn: warnSpy },
+      initialGames: {
+        'g-fallback': {
+          folderPath: gameDir,
+          addons: [{ addonId: 'xunity-autotranslator', enabled: true }],
+        },
+      },
+    });
+
+    await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-fallback',
+      exePath: `${gameDir}/Game.exe`,
+      launchParams: {
+        command: `${gameDir}/Game.exe`,
+        args: [],
+        cwd: gameDir,
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][LAUNCH] Failed to inspect game executable; falling back to stored engine profile',
+      expect.objectContaining({
+        gameKey: 'g-fallback',
+        errorChain: expect.arrayContaining([
+          expect.objectContaining({
+            message: expect.stringContaining('PE header unreadable at <USER_DIR>'),
+          }),
+        ]),
+      })
+    );
+    expect(await memFs.readFile(`${gameDir}/variant.txt`, 'utf8')).toBe('mono-x64');
+    await harness.service.dispose();
+  });
+
+  it('narrows fat/unknown inspected arch to undefined so selectVariantIndex falls back cleanly', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const installedStore = await seedMultiVariantAddon(memFs);
+    const gameDir = '/games/unity-fat';
+    await memFs.mkdir(gameDir, { recursive: true });
+
+    const inspectExecutable = vi.fn(async () => ({ variant: 'il2cpp', arch: 'fat' as const }));
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      inspectExecutable,
+      initialGames: {
+        'g-fat': {
+          folderPath: gameDir,
+          addons: [{ addonId: 'xunity-autotranslator', enabled: true }],
+        },
+      },
+    });
+
+    await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-fat',
+      exePath: `${gameDir}/Game.exe`,
+      launchParams: {
+        command: `${gameDir}/Game.exe`,
+        args: [],
+        cwd: gameDir,
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    // Host targetArch is 'x64', so il2cpp + undefined gameArch -> il2cpp-x64
+    expect(await memFs.readFile(`${gameDir}/variant.txt`, 'utf8')).toBe('il2cpp-x64');
+    await harness.service.dispose();
+  });
+
+  it('skips inspectExecutable for single-variant add-ons without per-game discriminators', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const manifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'simple-shim',
+      name: 'Simple Shim',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Single variant',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'shim',
+      variants: [
+        {
+          id: 'win32-x64',
+          os: ['win32'],
+          arch: ['x64'],
+          downloadUrl: 'https://example.com/simple.zip',
+          sha256: 'b'.repeat(64),
+          shimFiles: ['simple.dll'],
+        },
+      ],
+    });
+    await memFs.mkdir('/addons/simple-shim', { recursive: true });
+    await memFs.writeFile('/addons/simple-shim/simple.dll', 'dll');
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: manifest.id,
+      version: manifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+      selectedVariant: 'win32-x64',
+      installDir: '/addons/simple-shim',
+      manifest,
+    });
+
+    const gameDir = '/games/simple';
+    await memFs.mkdir(gameDir, { recursive: true });
+    const inspectExecutable = vi.fn(async () => ({ variant: 'mono', arch: 'x64' as const }));
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      inspectExecutable,
+      initialGames: {
+        'g-simple': {
+          folderPath: gameDir,
+          addons: [{ addonId: 'simple-shim', enabled: true }],
+        },
+      },
+    });
+
+    await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-simple',
+      exePath: `${gameDir}/Game.exe`,
+      launchParams: {
+        command: `${gameDir}/Game.exe`,
+        args: [],
+        cwd: gameDir,
+        env: {},
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    expect(inspectExecutable).not.toHaveBeenCalled();
+    expect(await memFs.readFile(`${gameDir}/simple.dll`, 'utf8')).toBe('dll');
+    await harness.service.dispose();
+  });
+});
+
+describe('AddonHostService.processPendingMigratedAddons', () => {
+  it('installs only allowlisted pending add-ons (never background-win32) and clears installed IDs', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const pending = ['background-chromium', 'xunity-autotranslator', 'background-win32'];
+    const clearPendingMigratedAddon = vi.fn(async (id: string) => {
+      const idx = pending.indexOf(id);
+      if (idx >= 0) pending.splice(idx, 1);
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => [...pending]),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog').mockResolvedValue({
+      offline: false,
+      lastSyncedAt: '2026-06-01T00:00:00.000Z',
+      addons: [
+        { id: 'background-chromium' } as any,
+        { id: 'xunity-autotranslator' } as any,
+        { id: 'background-win32' } as any,
+      ],
+    });
+    const installSpy = vi.spyOn(harness.service, 'install').mockResolvedValue({} as any);
+
+    await harness.service.processPendingMigratedAddons();
+
+    expect(listCatalogSpy).toHaveBeenCalledTimes(1);
+    expect(installSpy).toHaveBeenCalledTimes(2);
+    expect(installSpy).toHaveBeenCalledWith('background-chromium');
+    expect(installSpy).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(installSpy).not.toHaveBeenCalledWith('background-win32');
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('background-chromium');
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(clearPendingMigratedAddon).not.toHaveBeenCalledWith('background-win32');
+
+    await harness.service.dispose();
+  });
+
+  it('clears already-installed pending add-ons without calling listCatalog', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/addons', { recursive: true });
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: 'xunity-autotranslator',
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: false,
+    });
+
+    const clearPendingMigratedAddon = vi.fn(async () => undefined);
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => ['xunity-autotranslator']),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog');
+    await harness.service.processPendingMigratedAddons();
+
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+    expect(listCatalogSpy).not.toHaveBeenCalled();
+
+    await harness.service.dispose();
+  });
+
+  it('logs sanitized warning and keeps pending IDs when catalog sync or install fails', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const warnSpy = vi.fn();
+    const clearPendingMigratedAddon = vi.fn(async () => undefined);
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      logger: { warn: warnSpy },
+      libraryState: {
+        loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
+        getGameRecord: vi.fn(async () => null),
+        pruneAddonFromAllGames: vi.fn(async () => 0),
+        setGameAddonConfig: vi.fn(async () => []),
+        removeGameAddonConfig: vi.fn(async () => []),
+        getPendingMigratedAddons: vi.fn(async () => ['background-chromium', 'xunity-autotranslator']),
+        clearPendingMigratedAddon,
+      },
+    });
+
+    // 1. Catalog sync failure
+    vi.spyOn(harness.service, 'listCatalog').mockRejectedValueOnce(new Error('Network offline'));
+    await harness.service.processPendingMigratedAddons();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][MIGRATION_AUTOINSTALL] Catalog sync failed; keeping migrated add-ons pending for next startup',
+      expect.objectContaining({
+        pendingAddonIds: ['background-chromium', 'xunity-autotranslator'],
+        errorChain: expect.arrayContaining([
+          expect.objectContaining({ message: expect.stringContaining('Network offline') }),
+        ]),
+      })
+    );
+    expect(clearPendingMigratedAddon).not.toHaveBeenCalled();
+
+    // 2. Per-addon install failure on one, success on the other
+    warnSpy.mockClear();
+    vi.spyOn(harness.service, 'listCatalog').mockResolvedValueOnce({
+      offline: false,
+      lastSyncedAt: '2026-06-01T00:00:00.000Z',
+      addons: [{ id: 'background-chromium' } as any, { id: 'xunity-autotranslator' } as any],
+    });
+    vi.spyOn(harness.service, 'install')
+      .mockRejectedValueOnce(new Error('Download timeout'))
+      .mockResolvedValueOnce({} as any);
+
+    await harness.service.processPendingMigratedAddons();
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][MIGRATION_AUTOINSTALL] Failed to auto-install migrated add-on; keeping pending for next startup',
+      expect.objectContaining({
+        addonId: 'background-chromium',
+        errorChain: expect.arrayContaining([
+          expect.objectContaining({ message: expect.stringContaining('Download timeout') }),
+        ]),
+      })
+    );
+    expect(clearPendingMigratedAddon).toHaveBeenCalledTimes(1);
+    expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+
+    await harness.service.dispose();
+  });
+});

@@ -12,7 +12,6 @@ function createMockElectronAPI() {
       updateListener = cb;
       return vi.fn();
     }),
-    onTranslationStatus: vi.fn(() => vi.fn()),
     startAppUpdateDownload: vi.fn().mockResolvedValue(undefined),
     openAppUpdateDownloadPage: vi.fn().mockResolvedValue(undefined),
     restartAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),

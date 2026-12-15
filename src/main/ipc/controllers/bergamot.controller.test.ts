@@ -80,7 +80,6 @@ function createHarness(overrides: Record<string, any> = {}) {
         playtimeSessionManager: {},
         saveFolderResolver: {},
         saveEditorService: {},
-        translationService: {},
         startupServices: {},
         defaultGamesDir: '/games',
         paths: overrides.paths ?? undefined,

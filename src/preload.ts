@@ -12,7 +12,6 @@ import type {
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
     RunAddonTaskIpcInput,
-    TranslationStatusPayload,
 } from './shared/types/ipc';
 
 const api: ElectronAPI = {
@@ -48,11 +47,6 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:set-save-folder-override', params),
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>
         ipcRenderer.invoke('toggle-favorite', gameKey, targetFavorite),
-    toggleAutoTranslate: (gameKey: string) => ipcRenderer.invoke('toggle-auto-translate', gameKey),
-    checkTranslationSupport: (gameKey: string) => ipcRenderer.invoke('translation:check-support', gameKey),
-    startTranslationSync: (data: { gameKey: string, targetLang: string }) => ipcRenderer.invoke('translation:start-sync', data),
-    cancelTranslationSync: (gameKey: string) => ipcRenderer.invoke('translation:cancel-sync', gameKey),
-    moveTranslationQueue: (data: { gameKey: string, direction: 'up' | 'down' }) => ipcRenderer.invoke('translation:move-queue', data),
     openFolder: () => ipcRenderer.send('open-folder'),
     getDefaultPath: () => ipcRenderer.invoke('get-default-path'),
     getIcon: (path: string) => ipcRenderer.invoke('get-icon', path),
@@ -97,13 +91,6 @@ const api: ElectronAPI = {
         ipcRenderer.on('game-playtime-updated', handler);
         return () => {
             ipcRenderer.removeListener('game-playtime-updated', handler);
-        };
-    },
-    onTranslationStatus: (callback: (payload: TranslationStatusPayload) => void) => {
-        const handler = (_event: Electron.IpcRendererEvent, payload: TranslationStatusPayload) => callback(payload);
-        ipcRenderer.on('translation-status', handler);
-        return () => {
-            ipcRenderer.removeListener('translation-status', handler);
         };
     },
     // Save Editor

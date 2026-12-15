@@ -21,7 +21,6 @@ export interface RegisterIpcOptions {
     bergamotModelManager?: BergamotModelManager;
     bergamotWorkerHost?: BergamotWorkerHost;
     addonHostService?: AddonHostService;
-    translationService: any;
     startupServices: any;
     defaultGamesDir: string;
     paths: any;

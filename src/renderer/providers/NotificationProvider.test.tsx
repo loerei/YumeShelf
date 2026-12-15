@@ -2,47 +2,34 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ElectronAPI } from '../../shared/types/ipc';
-import { TranslationSyncBanner } from '../components/TranslationSyncBanner';
 import { UpdateNotificationCard } from '../components/UpdateNotificationCard';
 import {
   NotificationProvider,
   clampProgress,
   parseAppUpdatePayload,
-  parseTranslationStatusPayload,
   useNotification,
   type AppUpdateNotification,
-  type TranslationSyncNotification,
 } from './NotificationProvider';
 
 function createMockElectronAPI() {
   let updateListener: ((payload: unknown) => void) | null = null;
-  let translationListener: ((payload: unknown) => void) | null = null;
   const unsubUpdate = vi.fn();
-  const unsubTranslation = vi.fn();
 
   const api = {
     onAppUpdateStatus: vi.fn((cb: (payload: unknown) => void) => {
       updateListener = cb;
       return unsubUpdate;
     }),
-    onTranslationStatus: vi.fn((cb: (payload: unknown) => void) => {
-      translationListener = cb;
-      return unsubTranslation;
-    }),
     startAppUpdateDownload: vi.fn().mockResolvedValue(undefined),
     openAppUpdateDownloadPage: vi.fn().mockResolvedValue(undefined),
     restartAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),
     scheduleAppUpdateNextLaunch: vi.fn().mockResolvedValue(undefined),
-    cancelTranslationSync: vi.fn().mockResolvedValue(undefined),
-    moveTranslationQueue: vi.fn().mockResolvedValue(undefined),
   } as unknown as ElectronAPI;
 
   return {
     api,
     emitUpdate: (payload: unknown) => updateListener?.(payload),
-    emitTranslation: (payload: unknown) => translationListener?.(payload),
     unsubUpdate,
-    unsubTranslation,
   };
 }
 
@@ -157,57 +144,6 @@ describe('NotificationProvider & Parsers', () => {
     });
   });
 
-  describe('parseTranslationStatusPayload', () => {
-    it('clamps progress, defaults terminal success to 1, and sanitizes queue items', () => {
-      const syncing = parseTranslationStatusPayload({
-        status: 'syncing',
-        gameKey: 'game-1',
-        progress: 1.5,
-        queue: [
-          { gameKey: '  game-1  ', title: '  Game One  ' },
-          { gameKey: '   ' },
-          { gameKey: '__proto__' },
-          { gameKey: 'constructor' },
-          { gameKey: 'prototype' },
-          null,
-          'bad-item',
-        ],
-      });
-
-      expect(syncing).toEqual({
-        status: 'syncing',
-        gameKey: 'game-1',
-        progress: 1,
-        queue: [{ gameKey: 'game-1', title: 'Game One' }],
-        error: undefined,
-      });
-
-      expect(parseTranslationStatusPayload({ status: 'synced' })).toMatchObject({
-        status: 'synced',
-        progress: 1,
-      });
-
-      expect(parseTranslationStatusPayload({ status: 'ready' })).toMatchObject({
-        status: 'ready',
-        progress: 1,
-      });
-
-      expect(parseTranslationStatusPayload({ status: 'preparing' })).toMatchObject({
-        status: 'preparing',
-        progress: undefined,
-      });
-
-      const errPayload = parseTranslationStatusPayload({
-        status: 'sync-error',
-        error: "Failed at C:\\Users\\Alice\\Documents\\game",
-      });
-      expect(errPayload?.error).not.toContain('Alice');
-
-      expect(parseTranslationStatusPayload({ status: 'invalid' })).toBeNull();
-      expect(parseTranslationStatusPayload('bad')).toBeNull();
-    });
-  });
-
   describe('ToastPill & showToast lifecycle', () => {
     it('renders status live region, dismiss button, and auto-dismisses with transition classes', () => {
       vi.useFakeTimers();
@@ -267,7 +203,7 @@ describe('NotificationProvider & Parsers', () => {
   describe('NotificationProvider IPC bindings, diagnostics, and teardown', () => {
     it('logs sanitized console.warn for unparseable payloads and invokes unsubscribe on unmount', () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const { api, emitUpdate, emitTranslation, unsubUpdate, unsubTranslation } = createMockElectronAPI();
+      const { api, emitUpdate, unsubUpdate } = createMockElectronAPI();
 
       const { unmount } = render(
         <NotificationProvider electronAPI={api}>
@@ -277,16 +213,13 @@ describe('NotificationProvider & Parsers', () => {
 
       act(() => {
         emitUpdate({ phase: 'bogus', path: 'C:\\Users\\SecretUser\\file.txt' });
-        emitTranslation({ status: 'bogus', path: 'C:\\Users\\SecretUser\\sync.log' });
       });
 
-      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(String(warnSpy.mock.calls[0][1])).not.toContain('SecretUser');
-      expect(String(warnSpy.mock.calls[1][1])).not.toContain('SecretUser');
 
       unmount();
       expect(unsubUpdate).toHaveBeenCalledTimes(1);
-      expect(unsubTranslation).toHaveBeenCalledTimes(1);
     });
 
     it('portals UpdateNotificationCard and emits error toast when update action rejects', async () => {
@@ -517,119 +450,7 @@ describe('NotificationProvider & Parsers', () => {
     });
   });
 
-  describe('TranslationSyncBanner & auto-dismiss lifecycle', () => {
-    it('guards in-flight cancellation, scrubs personal paths on rejection, and restores focus on resolve/dismiss', async () => {
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      let rejectCancel!: (err: Error) => void;
-      const onCancelSync = vi.fn(
-        () =>
-          new Promise<void>((_, reject) => {
-            rejectCancel = reject;
-          })
-      );
-      const onDismiss = vi.fn();
-
-      const translation: TranslationSyncNotification = {
-        status: 'syncing',
-        gameKey: 'game-abc',
-        progress: 0.4,
-      };
-
-      render(
-        <TranslationSyncBanner
-          translation={translation}
-          onDismiss={onDismiss}
-          onCancelSync={onCancelSync}
-        />
-      );
-
-      const dismissBtn = screen.getByRole('button', { name: 'Dismiss translation status' });
-      expect(dismissBtn).toHaveAttribute('title', 'Dismiss translation status');
-      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '40');
-
-      const cancelBtn = screen.getByRole('button', { name: 'Cancel Sync' });
-      cancelBtn.focus();
-      fireEvent.click(cancelBtn);
-
-      expect(cancelBtn).toHaveAttribute('aria-disabled', 'true');
-      expect(document.activeElement).toBe(cancelBtn);
-
-      // Duplicate cancel and dismiss are blocked while cancelling
-      fireEvent.click(cancelBtn);
-      fireEvent.click(dismissBtn);
-      expect(onCancelSync).toHaveBeenCalledTimes(1);
-      expect(onDismiss).not.toHaveBeenCalled();
-
-      await act(async () => {
-        rejectCancel(
-          new Error("EACCES: permission denied, unlink 'C:\\Users\\John Doe\\AppData\\Local\\sync.lock'")
-        );
-      });
-
-      expect(errorSpy).toHaveBeenCalledWith(
-        '[TranslationSyncBanner] Failed to cancel translation sync:',
-        expect.objectContaining({
-          gameKey: 'game-abc',
-          error: expect.not.stringContaining('John Doe'),
-        })
-      );
-      expect(document.activeElement).toBe(cancelBtn);
-      expect(cancelBtn).not.toHaveAttribute('aria-disabled');
-
-      // Dismiss transfers focus to #react-root
-      dismissBtn.focus();
-      fireEvent.click(dismissBtn);
-      expect(document.activeElement).toBe(fixtureRoot);
-      expect(onDismiss).toHaveBeenCalledTimes(1);
-    });
-
-    it('auto-dismisses after 3000ms with focus handoff, cancels timer on subsequent sync, and clears on sync-cancelled', () => {
-      vi.useFakeTimers();
-      const { api, emitTranslation } = createMockElectronAPI();
-
-      render(
-        <NotificationProvider electronAPI={api}>
-          <div>child</div>
-        </NotificationProvider>
-      );
-
-      // 1. Emit synced -> starts 3000ms timer
-      act(() => {
-        emitTranslation({ status: 'synced', gameKey: 'g1' });
-      });
-      expect(screen.getByRole('region', { name: 'Translation sync progress' })).toBeInTheDocument();
-
-      // 2. Subsequent sync within 3000ms cancels timer and preserves banner
-      act(() => {
-        vi.advanceTimersByTime(1500);
-        emitTranslation({ status: 'syncing', gameKey: 'g2', progress: 0.2 });
-      });
-      act(() => {
-        vi.advanceTimersByTime(3000);
-      });
-      expect(screen.getByRole('region', { name: 'Translation sync progress' })).toBeInTheDocument();
-
-      // 3. sync-cancelled immediately clears active translation
-      act(() => {
-        emitTranslation({ status: 'sync-cancelled', gameKey: 'g2' });
-      });
-      expect(screen.queryByRole('region', { name: 'Translation sync progress' })).not.toBeInTheDocument();
-
-      // 4. Auto-dismiss while focus is inside banner transfers focus to #react-root
-      act(() => {
-        emitTranslation({ status: 'ready', gameKey: 'g3' });
-      });
-      const dismissBtn = screen.getByRole('button', { name: 'Dismiss translation status' });
-      dismissBtn.focus();
-      expect(document.activeElement).toBe(dismissBtn);
-
-      act(() => {
-        vi.advanceTimersByTime(3000);
-      });
-      expect(screen.queryByRole('region', { name: 'Translation sync progress' })).not.toBeInTheDocument();
-      expect(document.activeElement).toBe(fixtureRoot);
-    });
-
+  describe('UpdateNotificationCard compact mode', () => {
     it('keeps UpdateNotificationCard compact on long releaseNotes and invokes onReviewUpdates', () => {
       const onReviewUpdates = vi.fn();
       const longNotes = '## What Changed\n' + '- Long item line\n'.repeat(50);

@@ -35,9 +35,11 @@ import {
   type RegistryCacheEnvelope,
 } from '@yumeshelf/addons';
 import {
+  YumeEngine,
   evaluateEngineCompatibility,
   mapStoredEngineToCompatibilityInput,
   type EngineCompatibilityResult,
+  type GameEngineProfile,
 } from '@yumeshelf/engine';
 import { buildLogicalGameId } from '../library-state/continuity';
 import type { StoredGameRecord } from '../library-state/migrations';
@@ -128,13 +130,29 @@ export interface EnqueueAddonTaskParams {
   readonly inputs?: Readonly<Record<string, unknown>>;
 }
 
+export interface GameVariantProfile {
+  readonly engineVariant?: string;
+  readonly gameArch?: 'x64' | 'arm64' | 'x86';
+}
+
+export const MIGRATED_AUTO_INSTALL_ALLOWLIST = new Set<string>([
+  'background-chromium',
+  'xunity-autotranslator',
+]);
+
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
   readonly appVersion: string;
   readonly libraryState: Pick<
     ReturnType<typeof import('../library-state/index').createLibraryState>,
     'loadDB' | 'getGameRecord' | 'pruneAddonFromAllGames' | 'setGameAddonConfig' | 'removeGameAddonConfig'
-  >;
+  > &
+    Partial<
+      Pick<
+        ReturnType<typeof import('../library-state/index').createLibraryState>,
+        'getPendingMigratedAddons' | 'clearPendingMigratedAddon'
+      >
+    >;
   readonly playtimeSessionManager: Pick<PlaytimeSessionManager, 'registerSessionLifecycleHook' | 'isGameActive'>;
   readonly sentRequestsStore?: SentRequestsStore;
   readonly logger?: AddonLogger;
@@ -153,6 +171,9 @@ export interface AddonHostServiceOptions {
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
   readonly targetArch?: 'x64' | 'arm64' | 'x86';
+  readonly inspectExecutable?: (
+    exePath: string
+  ) => Promise<Pick<GameEngineProfile, 'variant' | 'arch'>>;
 }
 
 function getErrCode(err: unknown): string | undefined {
@@ -292,6 +313,9 @@ export class AddonHostService {
   private readonly docFetchTimeoutMs: number;
   private readonly targetPlatform: NodeJS.Platform;
   private readonly targetArch: 'x64' | 'arm64' | 'x86';
+  private readonly inspectExecutable: (
+    exePath: string
+  ) => Promise<Pick<GameEngineProfile, 'variant' | 'arch'>>;
 
   public readonly sentRequestsStore: SentRequestsStore;
   private readonly registryClient: AddonRegistryClient;
@@ -331,6 +355,8 @@ export class AddonHostService {
     this.targetArch =
       options.targetArch ??
       (process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : 'x64');
+    this.inspectExecutable =
+      options.inspectExecutable ?? ((exePath) => YumeEngine.inspectExecutable(exePath));
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
     this.registryCachePath = `${normAddonsDir}/registry-cache.json`;
@@ -533,10 +559,46 @@ export class AddonHostService {
     return run;
   }
 
-  private selectVariantIndex(record: InstalledAddonRecord): number | undefined {
+  private hasPerGameVariantDiscriminators(
+    variants: readonly { readonly engineVariant?: string; readonly arch?: readonly string[] }[] | undefined
+  ): boolean {
+    if (!variants || variants.length === 0) {
+      return false;
+    }
+    const distinctArches = new Set<string>();
+    for (const v of variants) {
+      if (v.engineVariant) {
+        return true;
+      }
+      if (v.arch) {
+        for (const a of v.arch) {
+          distinctArches.add(a);
+        }
+      }
+    }
+    return distinctArches.size > 1;
+  }
+
+  private selectVariantIndex(
+    record: InstalledAddonRecord,
+    gameProfile?: GameVariantProfile
+  ): number | undefined {
     const manifest = record.manifest;
     if (!manifest?.variants || manifest.variants.length === 0) {
       return undefined;
+    }
+    const targetOs = this.resolveTargetOs();
+    if (gameProfile && this.hasPerGameVariantDiscriminators(manifest.variants)) {
+      const effectiveArch = gameProfile.gameArch ?? this.targetArch;
+      const perGameIdx = manifest.variants.findIndex((v) => {
+        const osOk = !v.os || v.os.includes(targetOs);
+        const engineOk = !v.engineVariant || v.engineVariant === gameProfile.engineVariant;
+        const archOk = !v.arch || v.arch.includes(effectiveArch);
+        return osOk && engineOk && archOk;
+      });
+      if (perGameIdx !== -1) {
+        return perGameIdx;
+      }
     }
     if (record.selectedVariant) {
       const idx = manifest.variants.findIndex((v) => v.id === record.selectedVariant);
@@ -544,7 +606,6 @@ export class AddonHostService {
         return idx;
       }
     }
-    const targetOs = this.resolveTargetOs();
     const targetArch = this.targetArch;
     const matchIdx = manifest.variants.findIndex((v) => {
       const osOk = !v.os || v.os.includes(targetOs);
@@ -580,6 +641,43 @@ export class AddonHostService {
       const installedById = new Map(installedEnvelope.addons.map((rec) => [rec.id, rec]));
       const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
 
+      let gameProfile: GameVariantProfile | undefined;
+      const needsPerGameInspection = enabledConfigs.some((cfg) => {
+        const rec = installedById.get(cfg.addonId);
+        return this.hasPerGameVariantDiscriminators(rec?.manifest?.variants);
+      });
+      if (needsPerGameInspection) {
+        try {
+          const inspected = await this.inspectExecutable(context.exePath);
+          gameProfile = {
+            engineVariant: inspected.variant,
+            gameArch:
+              inspected.arch === 'x64' || inspected.arch === 'arm64' || inspected.arch === 'x86'
+                ? inspected.arch
+                : undefined,
+          };
+        } catch (inspectErr) {
+          this.logger.warn(
+            '[ADDONS][LAUNCH] Failed to inspect game executable; falling back to stored engine profile',
+            {
+              gameKey: sanitizeUserPaths(context.gameKey),
+              errorChain: extractSanitizedCauseChain(inspectErr),
+            }
+          );
+          const storedInput = mapStoredEngineToCompatibilityInput(gameRecord?.engine);
+          if (typeof storedInput === 'object' && storedInput !== null) {
+            const storedArch = storedInput.arch;
+            gameProfile = {
+              engineVariant: storedInput.variant,
+              gameArch:
+                storedArch === 'x64' || storedArch === 'arm64' || storedArch === 'x86'
+                  ? storedArch
+                  : undefined,
+            };
+          }
+        }
+      }
+
       const enabledInputs: EnabledAddonInput[] = [];
       for (const cfg of enabledConfigs) {
         const record = installedById.get(cfg.addonId);
@@ -587,11 +685,12 @@ export class AddonHostService {
           continue;
         }
         const installDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
-        const variantIndex = this.selectVariantIndex(record);
+        const variantIndex = this.selectVariantIndex(record, gameProfile);
         enabledInputs.push({
           manifest: record.manifest,
           installDir,
           ...(variantIndex !== undefined ? { variantIndex } : {}),
+          ...(cfg.settings !== undefined ? { settings: cfg.settings } : {}),
         });
       }
 
@@ -789,6 +888,73 @@ export class AddonHostService {
       this.logger.warn('[ADDONS][RECOVERY] Startup crash recovery failed', {
         errorChain: extractSanitizedCauseChain(err),
       });
+    }
+  }
+
+  public async processPendingMigratedAddons(): Promise<void> {
+    if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+      return;
+    }
+    const rawPending = (await this.libraryState.getPendingMigratedAddons?.()) ?? [];
+    if (rawPending.length === 0) {
+      return;
+    }
+
+    const allowlisted = [...new Set(rawPending.filter((id) => MIGRATED_AUTO_INSTALL_ALLOWLIST.has(id)))];
+    if (allowlisted.length === 0) {
+      return;
+    }
+
+    const installedEnvelope = await this.installedStore.load();
+    const installedIds = new Set(installedEnvelope.addons.map((rec) => rec.id));
+    const allowlistedPending: string[] = [];
+
+    for (const addonId of allowlisted) {
+      if (installedIds.has(addonId)) {
+        await this.libraryState.clearPendingMigratedAddon?.(addonId);
+      } else {
+        allowlistedPending.push(addonId);
+      }
+    }
+
+    if (allowlistedPending.length === 0) {
+      return;
+    }
+
+    let catalog: SyncCatalogResult;
+    try {
+      catalog = await this.listCatalog();
+    } catch (syncErr) {
+      this.logger.warn(
+        '[ADDONS][MIGRATION_AUTOINSTALL] Catalog sync failed; keeping migrated add-ons pending for next startup',
+        {
+          pendingAddonIds: allowlistedPending,
+          errorChain: extractSanitizedCauseChain(syncErr),
+        }
+      );
+      return;
+    }
+
+    const catalogIds = new Set(catalog.addons.map((a) => a.id));
+    for (const addonId of allowlistedPending) {
+      if (this.isDisposed || this.disposeAbortController.signal.aborted) {
+        break;
+      }
+      if (!catalogIds.has(addonId)) {
+        continue;
+      }
+      try {
+        await this.install(addonId);
+        await this.libraryState.clearPendingMigratedAddon?.(addonId);
+      } catch (installErr) {
+        this.logger.warn(
+          '[ADDONS][MIGRATION_AUTOINSTALL] Failed to auto-install migrated add-on; keeping pending for next startup',
+          {
+            addonId: sanitizeUserPaths(addonId),
+            errorChain: extractSanitizedCauseChain(installErr),
+          }
+        );
+      }
     }
   }
 

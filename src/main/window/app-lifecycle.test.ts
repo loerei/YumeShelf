@@ -44,7 +44,6 @@ describe('startMainRuntime', () => {
       saveFolderResolver: {},
       saveEditorService: {},
       saveEditorTranslationOrchestrator,
-      translationService: {},
       shell: {},
       startupServices: {},
       createMainWindow,
@@ -102,7 +101,6 @@ describe('startMainRuntime', () => {
       saveFolderResolver: {},
       saveEditorService: {},
       addonHostService,
-      translationService: {},
       shell: {},
       startupServices: {},
       createMainWindow,
@@ -158,7 +156,6 @@ describe('startMainRuntime', () => {
         saveFolderResolver: {},
         saveEditorService: {},
         addonHostService,
-        translationService: {},
         shell: {},
         startupServices: {},
         createMainWindow,
@@ -171,6 +168,86 @@ describe('startMainRuntime', () => {
     expect(logged).not.toContain('alice');
     expect(registerMainIpc).toHaveBeenCalledTimes(1);
     expect(createMainWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('invokes processPendingMigratedAddons without blocking createMainWindow', async () => {
+    let resolveAutoInstall!: () => void;
+    const pendingPromise = new Promise<void>((resolve) => {
+      resolveAutoInstall = resolve;
+    });
+    const processPendingMigratedAddons = vi.fn(() => pendingPromise);
+    const addonHostService = {
+      recoverOnStartup: vi.fn(async () => undefined),
+      processPendingMigratedAddons,
+    } as any;
+    const createMainWindow = vi.fn();
+
+    await startMainRuntime({
+      app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' },
+      appUpdateServices: {},
+      categoryState: {},
+      iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
+      ipcMain: {},
+      languagePackServices: {},
+      libraryState: {},
+      logStartupDiagnostics: vi.fn(),
+      paths: { defaultGamesDir: '/games' },
+      playtimeSessionManager: {},
+      registerMainIpc: vi.fn(),
+      saveFolderResolver: {},
+      saveEditorService: {},
+      addonHostService,
+      shell: {},
+      startupServices: {},
+      createMainWindow,
+    });
+
+    expect(createMainWindow).toHaveBeenCalledTimes(1);
+    expect(processPendingMigratedAddons).toHaveBeenCalledTimes(1);
+    resolveAutoInstall();
+    await pendingPromise;
+  });
+
+  it('catches and logs processPendingMigratedAddons rejection without unhandled rejection', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const rejection = Promise.reject(new Error('offline C:\\Users\\alice\\addons'));
+    const processPendingMigratedAddons = vi.fn(() => rejection);
+    const addonHostService = {
+      recoverOnStartup: vi.fn(async () => undefined),
+      processPendingMigratedAddons,
+    } as any;
+    const createMainWindow = vi.fn();
+
+    await expect(
+      startMainRuntime({
+        app: { getName: () => 'YumeShelf', getVersion: () => '2.11.1' },
+        appUpdateServices: {},
+        categoryState: {},
+        iconPipeline: { registerProtocolHandler: vi.fn(), registerIpcHandler: vi.fn() },
+        ipcMain: {},
+        languagePackServices: {},
+        libraryState: {},
+        logStartupDiagnostics: vi.fn(),
+        paths: { defaultGamesDir: '/games' },
+        playtimeSessionManager: {},
+        registerMainIpc: vi.fn(),
+        saveFolderResolver: {},
+        saveEditorService: {},
+        addonHostService,
+        shell: {},
+        startupServices: {},
+        createMainWindow,
+      })
+    ).resolves.toBeUndefined();
+
+    // Flush microtask queue so the .catch() handler runs
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(createMainWindow).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[addons] Failed to process pending migrated add-ons on startup:',
+      expect.stringContaining('<USER_DIR>')
+    );
   });
 });
 

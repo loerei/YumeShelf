@@ -227,9 +227,13 @@ export function AddonsManagerModal({
     clearSearchDebounce,
   ]);
 
+  const resolvedCatalog =
+    manager.catalogState.status === 'ready' ? manager.catalogState.data : manager.lastCatalogData;
+  const hasKnownCatalog = resolvedCatalog !== null;
+
   const catalogAddons: readonly AddonManifest[] = useMemo(
-    () => (manager.catalogState.status === 'ready' ? manager.catalogState.data.addons : []),
-    [manager.catalogState]
+    () => resolvedCatalog?.addons ?? [],
+    [resolvedCatalog]
   );
 
   const catalogById = useMemo(() => {
@@ -274,8 +278,7 @@ export function AddonsManagerModal({
     return Array.from(engines).sort((a, b) => a.localeCompare(b));
   }, [catalogAddons, detectedGameEngine]);
 
-  const catalogCompatibility =
-    manager.catalogState.status === 'ready' ? manager.catalogState.data.compatibility : undefined;
+  const catalogCompatibility = resolvedCatalog?.compatibility;
 
   const isOfficialYumeShelfAddon = (repositoryUrl: string | undefined): boolean => {
     if (!repositoryUrl) {
@@ -436,7 +439,7 @@ export function AddonsManagerModal({
       listIndex !== undefined
         ? sortedInstalled[listIndex + 1] ?? sortedInstalled[listIndex - 1]
         : undefined;
-    const isLocalOnly = !catalogById.has(addonId);
+    const isLocalOnly = hasKnownCatalog && !catalogById.has(addonId);
     const wasSelectedInDetail = selectedAddonId === addonId;
 
     const removed = await manager.uninstallAddon(addonId);
@@ -486,6 +489,32 @@ export function AddonsManagerModal({
     if (manager.isImportingArchive) return;
     await manager.importLocalArchive();
   };
+
+  const isCheckingUpdates =
+    manager.isCheckingUpdates || manager.catalogState.status === 'loading';
+  const checkUpdatesButton = (
+    <button
+      type="button"
+      className="addons-btn"
+      data-testid="addons-check-updates-btn"
+      aria-disabled={isCheckingUpdates}
+      onClick={() => {
+        if (isCheckingUpdates) return;
+        void manager.checkForUpdates(gameKey);
+      }}
+    >
+      {isCheckingUpdates ? strings.addons_checking_updates : strings.addons_check_updates}
+    </button>
+  );
+
+  const errorBanner = manager.lastError ? (
+    <div className="addons-banner is-error" role="alert" data-testid="addons-error-banner">
+      <span>{manager.lastError}</span>
+      <button type="button" className="addons-btn" onClick={manager.clearLastError}>
+        ×
+      </button>
+    </div>
+  ) : null;
 
   return (
     <Modal
@@ -571,18 +600,47 @@ export function AddonsManagerModal({
         </aside>
 
         <section className="addons-content-pane">
-          {manager.lastError && (
-            <div className="addons-banner is-error" role="alert" data-testid="addons-error-banner">
-              <span>{manager.lastError}</span>
-              <button
-                type="button"
-                className="addons-btn"
-                onClick={manager.clearLastError}
-              >
-                ×
-              </button>
-            </div>
-          )}
+          {activeTab === 'game' && gameKey && !renderGameTab ? (
+            <AddonsGameTab
+              gameKey={gameKey}
+              gameName={gameDisplayName}
+              isGameRunning={Boolean(resolvedGame?.isRunning)}
+              gameAddons={resolvedGame?.addons ?? []}
+              gameAddonsState={manager.gameAddonsState}
+              catalogById={catalogById}
+              appVersion={manager.appVersion}
+              pendingById={manager.pendingById}
+              electronAPI={api}
+              showToast={showToast}
+              strings={strings}
+              headerActions={checkUpdatesButton}
+              topBanner={errorBanner}
+              onSelectAddon={handleSelectAddon}
+              onOpenAddonSettings={(targetAddonId) => {
+                setSelectedAddonId(targetAddonId);
+                setDetailInitialSubTab('settings');
+                setActiveTab('detail');
+              }}
+              onToggleEnabled={(gk, addonId, nextEnabled) =>
+                manager.setGameAddonConfig(gk, { addonId, enabled: nextEnabled })
+              }
+              onTogglePin={handleTogglePin}
+              onUpdateAddon={(addonId) => handleInstallOrUpdate(addonId, 'update')}
+              onUninstallAddon={(addonId) => handleUninstallWithFocus(addonId)}
+              onRetry={() => manager.refreshForGame(gameKey)}
+            />
+          ) : (
+            <>
+              {(activeTab === 'installed' ||
+                (activeTab === 'detail' && Boolean(selectedAddonId)) ||
+                (activeTab === 'game' && Boolean(gameKey))) && (
+                <div className="addons-pane-header is-end" data-testid="addons-pane-header">
+                  {checkUpdatesButton}
+                </div>
+              )}
+
+              <div className="addons-content-body">
+                {errorBanner}
 
           {activeTab === 'marketplace' && (
             <>
@@ -856,7 +914,7 @@ export function AddonsManagerModal({
                               {formatTemplate(strings.addons_by_author, { author })}
                             </span>
                           )}
-                          {!catalogManifest && (
+                          {hasKnownCatalog && !catalogManifest && (
                             <span className="addons-badge">{strings.addons_local_badge}</span>
                           )}
                           {hasUpdate && (
@@ -935,44 +993,15 @@ export function AddonsManagerModal({
             </div>
           )}
 
-          {activeTab === 'game' && gameKey && (
-            renderGameTab ? (
-              <div className="addons-list" data-testid="addons-game-tab-view">
-                {renderGameTab({
-                  gameKey,
-                  gameName: gameDisplayName,
-                  manager,
-                  onSelectAddon: handleSelectAddon,
-                })}
-              </div>
-            ) : (
-              <AddonsGameTab
-                gameKey={gameKey}
-                gameName={gameDisplayName}
-                isGameRunning={Boolean(resolvedGame?.isRunning)}
-                gameAddons={resolvedGame?.addons ?? []}
-                gameAddonsState={manager.gameAddonsState}
-                catalogById={catalogById}
-                appVersion={manager.appVersion}
-                pendingById={manager.pendingById}
-                electronAPI={api}
-                showToast={showToast}
-                strings={strings}
-                onSelectAddon={handleSelectAddon}
-                onOpenAddonSettings={(targetAddonId) => {
-                  setSelectedAddonId(targetAddonId);
-                  setDetailInitialSubTab('settings');
-                  setActiveTab('detail');
-                }}
-                onToggleEnabled={(gk, addonId, nextEnabled) =>
-                  manager.setGameAddonConfig(gk, { addonId, enabled: nextEnabled })
-                }
-                onTogglePin={handleTogglePin}
-                onUpdateAddon={(addonId) => handleInstallOrUpdate(addonId, 'update')}
-                onUninstallAddon={(addonId) => handleUninstallWithFocus(addonId)}
-                onRetry={() => manager.refreshForGame(gameKey)}
-              />
-            )
+          {activeTab === 'game' && gameKey && renderGameTab && (
+            <div className="addons-list" data-testid="addons-game-tab-view">
+              {renderGameTab({
+                gameKey,
+                gameName: gameDisplayName,
+                manager,
+                onSelectAddon: handleSelectAddon,
+              })}
+            </div>
           )}
 
           {activeTab === 'detail' && selectedAddonId && (
@@ -1026,6 +1055,9 @@ export function AddonsManagerModal({
               onOpenExternalUrl={api?.openExternalUrl}
               onShowToast={showToast}
             />
+          )}
+              </div>
+            </>
           )}
         </section>
       </div>

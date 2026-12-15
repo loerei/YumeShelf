@@ -37,16 +37,19 @@ export interface UseAddonsManagerOptions {
 
 export interface UseAddonsManagerResult {
   readonly catalogState: CatalogFetchState;
+  readonly lastCatalogData: AddonCatalogIpcResult | null;
   readonly gameAddonsState: GameAddonsFetchState;
   readonly installed: readonly InstalledAddonRecord[];
   readonly sentRequests: readonly SentAddonRequestIpcRecord[];
   readonly appVersion: string | null;
   readonly pendingById: Readonly<Record<string, AddonPendingAction>>;
   readonly isImportingArchive: boolean;
+  readonly isCheckingUpdates: boolean;
   readonly installProgressById: Readonly<Record<string, AddonInstallProgressEvent>>;
   readonly lastError: string | null;
   readonly clearLastError: () => void;
   readonly refreshCatalog: (targetGameKey?: string) => Promise<void>;
+  readonly checkForUpdates: (targetGameKey?: string) => Promise<void>;
   readonly refreshInstalled: () => Promise<void>;
   readonly refreshForGame: (targetGameKey: string) => Promise<void>;
   readonly refreshSentRequests: () => Promise<void>;
@@ -143,12 +146,14 @@ export function useAddonsManager({
   const store = useContext(LibraryStoreContext);
 
   const [catalogState, setCatalogState] = useState<CatalogFetchState>({ status: 'idle' });
+  const [lastCatalogData, setLastCatalogData] = useState<AddonCatalogIpcResult | null>(null);
   const [gameAddonsState, setGameAddonsState] = useState<GameAddonsFetchState>({ status: 'idle' });
   const [installed, setInstalled] = useState<readonly InstalledAddonRecord[]>([]);
   const [sentRequests, setSentRequests] = useState<readonly SentAddonRequestIpcRecord[]>([]);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [pendingById, setPendingById] = useState<Readonly<Record<string, AddonPendingAction>>>({});
   const [isImportingArchive, setIsImportingArchive] = useState(false);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [installProgressById, setInstallProgressById] = useState<
     Readonly<Record<string, AddonInstallProgressEvent>>
   >({});
@@ -239,14 +244,23 @@ export function useAddonsManager({
     [api]
   );
 
-  const refreshCatalog = useCallback(
-    async (targetGameKey?: string) => {
-      if (!api?.listAddonCatalog) return;
+  const fetchCatalogAndSync = useCallback(
+    async (
+      targetGameKey?: string
+    ): Promise<
+      | { readonly status: 'ready'; readonly result: AddonCatalogIpcResult }
+      | { readonly status: 'error'; readonly error: unknown }
+      | { readonly status: 'stale' }
+    > => {
+      if (!api?.listAddonCatalog) return { status: 'stale' };
       const seq = ++catalogSeqRef.current;
       setCatalogState({ status: 'loading' });
       try {
         const result = await api.listAddonCatalog(targetGameKey);
-        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
+        if (!mountedRef.current || seq !== catalogSeqRef.current) {
+          return { status: 'stale' };
+        }
+        setLastCatalogData(result);
         setCatalogState({ status: 'ready', data: result });
         // syncRegistryAndAutoUpdate() inside listAddonCatalog may auto-update add-ons on disk
         if (!result.offline) {
@@ -255,17 +269,96 @@ export function useAddonsManager({
             void refreshForGame(targetGameKey, { silent: true });
           }
         }
+        return { status: 'ready', result };
       } catch (err) {
-        if (!mountedRef.current || seq !== catalogSeqRef.current) return;
+        if (!mountedRef.current || seq !== catalogSeqRef.current) {
+          return { status: 'stale' };
+        }
         const { message, stack } = sanitizeErrorDetails(err);
         console.error('[useAddonsManager] Failed to load add-ons catalog:', {
           error: message,
           stack,
         });
         setCatalogState({ status: 'error', message });
+        return { status: 'error', error: err };
       }
     },
-    [api, refreshInstalled, refreshForGame]
+    [api, refreshForGame, refreshInstalled]
+  );
+
+  const refreshCatalog = useCallback(
+    async (targetGameKey?: string) => {
+      await fetchCatalogAndSync(targetGameKey);
+    },
+    [fetchCatalogAndSync]
+  );
+
+  const checkForUpdates = useCallback(
+    async (targetGameKey?: string) => {
+      if (!api?.listAddonCatalog) return;
+      setLastError(null);
+      setIsCheckingUpdates(true);
+      try {
+        const outcome = await fetchCatalogAndSync(targetGameKey);
+        if (!mountedRef.current || outcome.status === 'stale') return;
+        if (outcome.status === 'error') {
+          reportError(
+            'Failed to check add-on updates',
+            outcome.error,
+            strings?.addons_toast_check_updates_failed,
+            'Failed to check for updates: {error}'
+          );
+          return;
+        }
+        if (outcome.result.offline) {
+          showToast?.(
+            strings?.addons_toast_check_updates_offline ??
+              'Offline mode: unable to check for updates.'
+          );
+          return;
+        }
+        const summary = outcome.result.updateSummary;
+        const updatedCount = summary?.updatedAddonIds.length ?? 0;
+        const availableCount = summary?.availableAddonIds.length ?? 0;
+
+        if (updatedCount > 0 && availableCount > 0) {
+          const applied = formatTemplate(
+            strings?.addons_toast_updates_applied,
+            'Updated {count} add-on(s).',
+            { count: String(updatedCount) }
+          );
+          const avail = formatTemplate(
+            strings?.addons_toast_updates_available,
+            '{count} update(s) available.',
+            { count: String(availableCount) }
+          );
+          showToast?.(`${applied} ${avail}`);
+        } else if (updatedCount > 0) {
+          showToast?.(
+            formatTemplate(
+              strings?.addons_toast_updates_applied,
+              'Updated {count} add-on(s).',
+              { count: String(updatedCount) }
+            )
+          );
+        } else if (availableCount > 0) {
+          showToast?.(
+            formatTemplate(
+              strings?.addons_toast_updates_available,
+              '{count} update(s) available.',
+              { count: String(availableCount) }
+            )
+          );
+        } else {
+          showToast?.(strings?.addons_toast_up_to_date ?? 'All add-ons are up to date.');
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsCheckingUpdates(false);
+        }
+      }
+    },
+    [api, fetchCatalogAndSync, reportError, showToast, strings]
   );
 
   const refreshSentRequests = useCallback(async () => {
@@ -773,16 +866,19 @@ export function useAddonsManager({
 
   return {
     catalogState,
+    lastCatalogData,
     gameAddonsState,
     installed,
     sentRequests,
     appVersion,
     pendingById,
     isImportingArchive,
+    isCheckingUpdates,
     installProgressById,
     lastError,
     clearLastError,
     refreshCatalog,
+    checkForUpdates,
     refreshInstalled,
     refreshForGame,
     refreshSentRequests,

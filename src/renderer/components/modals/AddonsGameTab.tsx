@@ -38,6 +38,8 @@ export interface AddonsGameTabProps {
   readonly onUpdateAddon: (addonId: string) => Promise<unknown>;
   readonly onUninstallAddon: (addonId: string) => Promise<unknown>;
   readonly onRetry: () => Promise<unknown>;
+  readonly headerActions?: React.ReactNode;
+  readonly topBanner?: React.ReactNode;
 }
 
 function extractTaskErrorCode(err: unknown): string | null {
@@ -83,6 +85,8 @@ export function AddonsGameTab({
   onUpdateAddon,
   onUninstallAddon,
   onRetry,
+  headerActions,
+  topBanner,
 }: AddonsGameTabProps): React.ReactElement {
   const api: Partial<ElectronAPI> | undefined =
     electronAPI ?? (typeof window !== 'undefined' ? window.electronAPI : undefined);
@@ -228,8 +232,8 @@ export function AddonsGameTab({
   };
 
   return (
-    <div className="addons-list" data-testid="addons-game-tab-view">
-      <div className="addons-toolbar">
+    <div className="addons-game-tab" data-testid="addons-game-tab-view">
+      <div className="addons-toolbar addons-pane-header" data-testid="addons-pane-header">
         <label className="addons-checkbox-label" data-interactive="true">
           <input
             type="checkbox"
@@ -238,7 +242,12 @@ export function AddonsGameTab({
           />
           <span>{strings.addons_show_incompatible_toggle}</span>
         </label>
+        {headerActions && <div className="addons-toolbar-actions">{headerActions}</div>}
       </div>
+
+      <div className="addons-content-body">
+        <div className="addons-list">
+          {topBanner}
 
       {isGameRunning && (
         <div
@@ -476,6 +485,8 @@ export function AddonsGameTab({
             </div>
           );
         })}
+        </div>
+      </div>
     </div>
   );
 }

@@ -1222,6 +1222,282 @@ describe('AddonsManagerModal', () => {
 
     expect(await within(installedPane).findByText('v1.0.1')).toBeInTheDocument();
   });
+
+  it('renders fixed Check for Updates header on installed, game, and detail tabs only, prevents concurrent checks, and surfaces result toasts', async () => {
+    const store = createStoreWithGames();
+    let currentInstalled = [
+      makeInstalled({
+        id: 'bg-addon',
+        version: '1.0.0',
+        autoUpdate: true,
+        manifest: makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.0' }),
+      }),
+    ];
+    let catalogMode: 'initial' | 'updated' | 'uptodate' | 'available' | 'offline' = 'initial';
+    let pendingDeferred = createDeferred<AddonCatalogIpcResult>();
+    let holdNextCall = false;
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(async () => {
+        if (holdNextCall) {
+          holdNextCall = false;
+          return pendingDeferred.promise;
+        }
+        if (catalogMode === 'offline') {
+          return {
+            addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' })],
+            lastSyncedAt: '2026-12-15T19:10:00.000Z',
+            offline: true,
+          };
+        }
+        if (catalogMode === 'updated') {
+          currentInstalled = [
+            makeInstalled({
+              id: 'bg-addon',
+              version: '1.0.1',
+              autoUpdate: true,
+              manifest: makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' }),
+            }),
+          ];
+          return {
+            addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' })],
+            lastSyncedAt: '2026-12-15T19:11:00.000Z',
+            offline: false,
+            updateSummary: {
+              updatedAddonIds: ['bg-addon'],
+              availableAddonIds: [],
+              failedAddonIds: [],
+            },
+          };
+        }
+        if (catalogMode === 'available') {
+          return {
+            addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.2' })],
+            lastSyncedAt: '2026-12-15T19:11:30.000Z',
+            offline: false,
+            updateSummary: {
+              updatedAddonIds: [],
+              availableAddonIds: ['bg-addon'],
+              failedAddonIds: [],
+            },
+          };
+        }
+        if (catalogMode === 'uptodate') {
+          return {
+            addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' })],
+            lastSyncedAt: '2026-12-15T19:12:00.000Z',
+            offline: false,
+            updateSummary: {
+              updatedAddonIds: [],
+              availableAddonIds: [],
+              failedAddonIds: [],
+            },
+          };
+        }
+        return {
+          addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.0' })],
+          lastSyncedAt: '2026-12-15T19:00:00.000Z',
+          offline: false,
+          updateSummary: {
+            updatedAddonIds: [],
+            availableAddonIds: [],
+            failedAddonIds: [],
+          },
+        };
+      }),
+      listInstalledAddons: vi.fn(async () => currentInstalled),
+      listAddonsForGame: vi.fn(async () => [
+        { record: currentInstalled[0]!, compatibility: 'exact' as const },
+      ]),
+    });
+
+    const showToast = vi.fn();
+
+    render(
+      <LibraryStateProvider store={store}>
+        <AddonsManagerModal
+          isOpen
+          gameKey="game-unity-1"
+          initialTab="marketplace"
+          onClose={vi.fn()}
+          electronAPI={api}
+          showToast={showToast}
+        />
+      </LibraryStateProvider>
+    );
+
+    // Excluded on Marketplace, Request, and Sent Requests
+    expect(await screen.findByTestId('addons-marketplace-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('addons-check-updates-btn')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Request Add-on for a Tool' }));
+    expect(screen.queryByTestId('addons-check-updates-btn')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Sent Requests/i }));
+    expect(screen.queryByTestId('addons-check-updates-btn')).toBeNull();
+
+    // Present in fixed header on Installed tab
+    fireEvent.click(screen.getByRole('button', { name: /All Installed Add-ons/i }));
+    const installedHeader = await screen.findByTestId('addons-pane-header');
+    const checkBtn = within(installedHeader).getByTestId('addons-check-updates-btn');
+    expect(checkBtn).toHaveTextContent('Check for Updates');
+
+    // Present on Detail tab
+    fireEvent.click(screen.getByTestId('installed-row-bg-addon'));
+    expect(await screen.findByTestId('addons-detail-tab-view')).toBeInTheDocument();
+    expect(screen.getByTestId('addons-check-updates-btn')).toBeInTheDocument();
+
+    // Present inline inside Game tab toolbar (.addons-toolbar)
+    fireEvent.click(screen.getByRole('button', { name: 'Unity Chronicles' }));
+    const gameHeader = await screen.findByTestId('addons-pane-header');
+    expect(gameHeader).toHaveClass('addons-toolbar');
+    expect(within(gameHeader).getByLabelText('Show incompatible / all add-ons')).toBeInTheDocument();
+    expect(within(gameHeader).getByTestId('addons-check-updates-btn')).toBeInTheDocument();
+
+    // Trigger manual check while holding response: disabled state blocks duplicate calls
+    fireEvent.click(screen.getByRole('button', { name: /All Installed Add-ons/i }));
+    const callsBefore = (api.listAddonCatalog as ReturnType<typeof vi.fn>).mock.calls.length;
+    holdNextCall = true;
+    catalogMode = 'updated';
+    pendingDeferred = createDeferred<AddonCatalogIpcResult>();
+
+    fireEvent.click(screen.getByTestId('addons-check-updates-btn'));
+    const loadingBtn = screen.getByTestId('addons-check-updates-btn');
+    expect(loadingBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(loadingBtn).toHaveTextContent('Checking...');
+    // Last-known catalog remains active while re-checking, so registry add-ons never flash Local
+    expect(
+      within(screen.getByTestId('installed-row-bg-addon')).queryByText('Local')
+    ).toBeNull();
+    fireEvent.click(loadingBtn);
+    expect((api.listAddonCatalog as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      callsBefore + 1
+    );
+
+    await act(async () => {
+      currentInstalled = [
+        makeInstalled({
+          id: 'bg-addon',
+          version: '1.0.1',
+          autoUpdate: true,
+          manifest: makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' }),
+        }),
+      ];
+      pendingDeferred.resolve({
+        addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.1' })],
+        lastSyncedAt: '2026-12-15T19:11:00.000Z',
+        offline: false,
+        updateSummary: {
+          updatedAddonIds: ['bg-addon'],
+          availableAddonIds: [],
+          failedAddonIds: [],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(showToast).toHaveBeenCalledWith('Updated 1 add-on(s).');
+    expect(within(screen.getByTestId('addons-installed-list')).getByText('v1.0.1')).toBeInTheDocument();
+
+    // Available update check
+    catalogMode = 'available';
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addons-check-updates-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenLastCalledWith('1 update(s) available.');
+
+    // Up-to-date check
+    catalogMode = 'uptodate';
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addons-check-updates-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenLastCalledWith('All add-ons are up to date.');
+
+    // Offline check
+    catalogMode = 'offline';
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addons-check-updates-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(showToast).toHaveBeenLastCalledWith('Offline mode: unable to check for updates.');
+  });
+
+  it('does not show Local badge before initial catalog resolves or during check-for-updates errors, only for add-ons absent from a known catalog', async () => {
+    const store = createStoreWithGames();
+    const initialDeferred = createDeferred<AddonCatalogIpcResult>();
+    let rejectNext = false;
+
+    const { api } = createMockAddonsApi({
+      listAddonCatalog: vi.fn(() => {
+        if (rejectNext) {
+          return Promise.reject(new Error('network error'));
+        }
+        return initialDeferred.promise;
+      }),
+      listInstalledAddons: vi.fn(async () => [
+        makeInstalled({
+          id: 'bg-addon',
+          version: '1.0.0',
+          manifest: makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.0' }),
+        }),
+        makeInstalled({
+          id: 'local-only',
+          version: '0.5.0',
+          manifest: makeManifest({ id: 'local-only', name: 'Local Only Mod', version: '0.5.0' }),
+        }),
+      ]),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <AddonsManagerModal
+          isOpen
+          initialTab="installed"
+          onClose={vi.fn()}
+          electronAPI={api}
+          showToast={vi.fn()}
+        />
+      </LibraryStateProvider>
+    );
+
+    const bgRow = await screen.findByTestId('installed-row-bg-addon');
+    const localRow = screen.getByTestId('installed-row-local-only');
+
+    // Catalog still loading on initial open: neither row flashes Local prematurely
+    expect(within(bgRow).queryByText('Local')).toBeNull();
+    expect(within(localRow).queryByText('Local')).toBeNull();
+
+    // Once initial catalog resolves, only local-only gets the Local badge
+    await act(async () => {
+      initialDeferred.resolve({
+        addons: [makeManifest({ id: 'bg-addon', name: 'BG Runner', version: '1.0.0' })],
+        lastSyncedAt: '2026-12-15T19:00:00.000Z',
+        offline: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(within(bgRow).queryByText('Local')).toBeNull();
+    expect(within(localRow).getByText('Local')).toBeInTheDocument();
+
+    // Subsequent failing Check for Updates keeps last-known catalog intact
+    rejectNext = true;
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('addons-check-updates-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(within(bgRow).queryByText('Local')).toBeNull();
+    expect(within(localRow).getByText('Local')).toBeInTheDocument();
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
@@ -1243,6 +1519,8 @@ describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
     expect(addonsCss).toContain('.addons-modal-panel');
     expect(addonsCss).toContain('.addons-sidebar-nav');
     expect(addonsCss).toContain('.addons-content-pane');
+    expect(addonsCss).toContain('.addons-pane-header');
+    expect(addonsCss).toContain('.addons-content-body');
     expect(addonsCss).toContain('min-width: 0;');
     expect(addonsCss).toContain('min-height: 0;');
     expect(addonsCss).toContain('flex-shrink: 0;');

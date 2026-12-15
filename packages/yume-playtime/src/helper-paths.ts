@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { ResolvePlaytimeHelperOptions } from './types.js';
+import type { ResolvePlaytimeHelperOptions } from './types.ts';
 
 export function getHelperExeName(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? 'playtime-helper.exe' : 'playtime-helper';

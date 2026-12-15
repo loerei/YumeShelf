@@ -17,7 +17,7 @@ export {
   writeSessionJournal,
   removeSessionJournal,
   aggregateActiveGameState
-} from './journal.js';
+} from './journal.ts';
 
 export {
   getHelperExeName,
@@ -27,16 +27,16 @@ export {
   resolvePackagedHelperPath,
   resolvePlaytimeHelperPath,
   assertPlaytimeHelperExists
-} from './helper-paths.js';
+} from './helper-paths.ts';
 
 export {
   isPidAlive,
   spawnPlaytimeHelper
-} from './helper-process.js';
+} from './helper-process.ts';
 
 export {
   createHeadlessPlaytimeSessionManager
-} from './session-manager.js';
+} from './session-manager.ts';
 
 export type {
   SessionJournal,
@@ -53,4 +53,4 @@ export type {
   HeadlessPlaytimeSessionManagerOptions,
   HeadlessPlaytimeRuntimeSnapshot,
   HeadlessPlaytimeSessionManager
-} from './types.js';
+} from './types.ts';

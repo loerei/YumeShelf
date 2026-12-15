@@ -4,7 +4,7 @@
 PRD: `playtime-helper` Workspace Package Extraction (Epic 21)
 
 ## Status
-planned
+done
 
 ## Blocked by
 None - can start immediately
@@ -150,7 +150,7 @@ None - can start immediately
   - Across all error log sites in `session-manager.ts`, pass the exact message string preserving the trailing colon `:` (`` `Failed to read session journal ${filePath}:` `` alongside `{ filePath, error }`, `'Failed to quarantine unmatched session journal:'`, `'Failed to commit session journal:'`, `'onSessionTerminated hook failed:'` for both `'session-terminated'` and `'launch-rollback'`, `'periodic refresh failed:'`, and `'Session event callback failed:'`), and always pass the raw thrown `unknown` error in `meta.error` (never pre-stringified) alongside raw `gameKey`/`filePath`/`sessionId`/`reason`/`phase` in their typed `PlaytimeErrorLogMeta` fields.
   - `index.ts`: explicit named exports only (no `export *`), exporting `PlaytimeLogger`, `PlaytimeErrorLogMeta`, and all public runtime functions and types.
 
-- [ ] 4. **Add Headless Unit Test Suite for `@yumeshelf/playtime`**:
+- [x] 4. **Add Headless Unit Test Suite for `@yumeshelf/playtime`**:
   - **Files:** **[NEW]** [`packages/yume-playtime/tests/journal.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-playtime/tests/journal.test.ts), **[NEW]** [`packages/yume-playtime/tests/helper-paths.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-playtime/tests/helper-paths.test.ts), **[NEW]** [`packages/yume-playtime/tests/session-manager.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-playtime/tests/session-manager.test.ts), **[NEW]** [`packages/yume-playtime/tests/exports-smoke.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-playtime/tests/exports-smoke.test.ts)
   - All three contract test files (`journal.test.ts`, `helper-paths.test.ts`, and `session-manager.test.ts`) MUST import all runtime symbols and types exclusively from the public entrypoint `../src/index.ts` (banning deep internal imports from `../src/journal.ts`, `../src/helper-paths.ts`, `../src/session-manager.ts`, `../src/internal-io.ts`, or `../src/types.ts`).
   - Verify journal normalization, prototype-pollution env filtering, staleness thresholds, transient read error classification, atomic write/read/remove, multi-OS helper path resolution (`win32`, `linux`, `darwin` packaged vs. dev), session recovery & `unmatched/` quarantine, lifecycle hooks (FIFO `onBeforeLaunch`, LIFO rollback & `onSessionTerminated` outside queue, `isGameActive`, idempotent unsubscribe), `overlayGames`, and silent default `NoOpLogger` (zero `console.log`/`console.error` calls when `logger` is omitted).
@@ -174,11 +174,11 @@ None - can start immediately
 - [x] `packages/yume-playtime` builds dual ESM (`dist/index.js`), CJS (`dist/index.cjs`), and TypeScript declarations (`dist/index.d.ts`, `"composite": true`) with zero Electron imports and zero third-party runtime dependencies.
 - [x] `packages/yume-playtime/src/index.ts` uses explicit named exports and `packages/yume-playtime/package.json` declares `"sideEffects": false` and `"exports"` with `"types"` first.
 - [x] `@yumeshelf/playtime` is registered in `vitest.config.ts` (`resolve.alias`), `vite.config.ts` (`resolve.alias` + `ban-engine-runtime-in-renderer`), and `pnpm-lock.yaml` (synchronized via `pnpm install` so `pnpm install --frozen-lockfile` passes).
-- [ ] All Epic 16 journal durability invariants (`SESSION_SCHEMA_VERSION = 1`, `unmatched/` quarantine, retryable rename with explicit `handle.close()`), relocated helper path contracts (`packages/yume-playtime/native`), `spawnPlaytimeHelper` (`shell: false`, `windowsHide: true`, non-crashing `'error'` listener, and `spawnImpl` unit test), callback-isolation contract (`onGameStopped`/`onPlaytimeUpdated` dispatched outside `sessionQueue` after state commit with per-callback `try/catch`), idempotent in-flight `dispose()` guarantee (zero leaked `refreshTimer` intervals), typed `PlaytimeErrorLogMeta` error-chain preservation, and lifecycle hook contracts (`registerSessionLifecycleHook`, `isGameActive`) are covered by passing tests in `packages/yume-playtime/tests/`.
-- [ ] `packages/yume-playtime/tests/exports-smoke.test.ts` loads both built `dist/index.js` (ESM) and `dist/index.cjs` (CJS) entrypoints and executes core exported functions with zero missing runtime imports.
-- [ ] `packages/yume-playtime/tests/session-manager.test.ts` includes compile-time type contract assertions (generic `TLaunchParams` preservation, `readonly` immutability, and `@ts-expect-error` negative checks) verified by `pnpm --filter @yumeshelf/playtime typecheck`.
-- [ ] Existing `src/main/` and `native/playtime-helper/` remain untouched and green in this ticket.
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/playtime test && pnpm --filter @yumeshelf/playtime typecheck && pnpm run build:main && pnpm run typecheck`.
+- [x] All Epic 16 journal durability invariants (`SESSION_SCHEMA_VERSION = 1`, `unmatched/` quarantine, retryable rename with explicit `handle.close()`), relocated helper path contracts (`packages/yume-playtime/native`), `spawnPlaytimeHelper` (`shell: false`, `windowsHide: true`, non-crashing `'error'` listener, and `spawnImpl` unit test), callback-isolation contract (`onGameStopped`/`onPlaytimeUpdated` dispatched outside `sessionQueue` after state commit with per-callback `try/catch`), idempotent in-flight `dispose()` guarantee (zero leaked `refreshTimer` intervals), typed `PlaytimeErrorLogMeta` error-chain preservation, and lifecycle hook contracts (`registerSessionLifecycleHook`, `isGameActive`) are covered by passing tests in `packages/yume-playtime/tests/`.
+- [x] `packages/yume-playtime/tests/exports-smoke.test.ts` loads both built `dist/index.js` (ESM) and `dist/index.cjs` (CJS) entrypoints and executes core exported functions with zero missing runtime imports.
+- [x] `packages/yume-playtime/tests/session-manager.test.ts` includes compile-time type contract assertions (generic `TLaunchParams` preservation, `readonly` immutability, and `@ts-expect-error` negative checks) verified by `pnpm --filter @yumeshelf/playtime typecheck`.
+- [x] Existing `src/main/` and `native/playtime-helper/` remain untouched and green in this ticket.
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/playtime test && pnpm --filter @yumeshelf/playtime typecheck && pnpm run build:main && pnpm run typecheck`.
 
 ## Verification Command
 ```bash

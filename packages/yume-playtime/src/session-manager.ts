@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { createSerializedQueue, isSafeRecordKey } from './internal-io.js';
+import { createSerializedQueue, isSafeRecordKey } from './internal-io.ts';
 import {
   SESSION_SCHEMA_VERSION,
   aggregateActiveGameState,
@@ -11,8 +11,8 @@ import {
   removeSessionJournal,
   resolveSafeSessionId,
   writeSessionJournal
-} from './journal.js';
-import { isPidAlive, spawnPlaytimeHelper } from './helper-process.js';
+} from './journal.ts';
+import { isPidAlive, spawnPlaytimeHelper } from './helper-process.ts';
 import type {
   ActiveGameState,
   HeadlessPlaytimeRuntimeSnapshot,
@@ -21,7 +21,7 @@ import type {
   PlaytimeLaunchParameters,
   SessionJournal,
   SessionLifecycleHook
-} from './types.js';
+} from './types.ts';
 
 const SESSION_REFRESH_INTERVAL_MS = 5000;
 const SESSION_ATTACH_RETRY_GRACE_MS = 15000;

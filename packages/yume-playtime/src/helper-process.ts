@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { assertPlaytimeHelperExists } from './helper-paths.js';
-import type { SpawnPlaytimeHelperOptions } from './types.js';
+import { assertPlaytimeHelperExists } from './helper-paths.ts';
+import type { SpawnPlaytimeHelperOptions } from './types.ts';
 
 export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {

@@ -468,7 +468,7 @@ describe('GameCard', () => {
         undefined
       );
 
-      // Re-open and toggle pinned add-on -> dispatches 'toggle-addon'
+      // Re-open and toggle pinned add-on -> dispatches 'toggle-addon' while keeping menu open
       listAddonsForGame.mockResolvedValueOnce(entries);
       fireEvent.click(menuBtn);
       const pinnedItem2 = await screen.findByTestId('pinned-addon-item-pinned-ok');
@@ -478,6 +478,8 @@ describe('GameCard', () => {
         expect.objectContaining({ gameKey: 'main::rpg/alpha' }),
         { addonId: 'pinned-ok', enabled: true }
       );
+      expect(screen.getByRole('menu', { name: 'Game options' })).toHaveClass('show');
+      fireEvent.keyDown(document, { key: 'Escape' });
 
       // Running game locks pinned add-on checkboxes
       listAddonsForGame.mockResolvedValueOnce(entries);

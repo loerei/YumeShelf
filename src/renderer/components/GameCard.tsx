@@ -586,7 +586,7 @@ export const GameCard = React.memo(
                   strings={strings}
                   onManageAddons={() => handleMenuSelect('manage-addons')}
                   onToggleAddon={(addonId, enabled) =>
-                    handleMenuSelect('toggle-addon', { addonId, enabled })
+                    onMenuAction?.('toggle-addon', game, { addonId, enabled })
                   }
                   onTriggerTaskAction={(addonId, addonName, taskAction, credentialsSchema) =>
                     handleMenuSelect('run-addon-task', {

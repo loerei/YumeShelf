@@ -23,7 +23,8 @@ import {
 import type { EngineCompatibilityRules, GameAddonConfig } from '@yumeshelf/addons';
 import type { LibraryContext } from './index';
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
+export const XUNITY_AUTOTRANSLATOR_ADDON_ID = 'xunity-autotranslator';
 export const MAX_COMMITTED_SESSION_IDS = 200;
 
 const CHROMIUM_BACKGROUND_ADDON_ID = 'background-chromium';
@@ -76,6 +77,7 @@ export interface LibraryDatabase {
   games: Record<string, StoredGameRecord>;
   archivedGames: Record<string, ArchivedGameRecord>;
   committedSessionIds: string[];
+  pendingMigratedAddons?: string[];
   titleResolutionConfig?: {
     titleDisplayMode?: string;
     displayProductCodes?: boolean;
@@ -731,6 +733,7 @@ export const migrationM0to1: StorageMigrationFunction = async (
       key === 'games' ||
       key === 'archivedGames' ||
       key === 'committedSessionIds' ||
+      key === 'pendingMigratedAddons' ||
       key === 'schemaVersion' ||
       key === 'titleResolutionConfig'
     ) {
@@ -966,7 +969,19 @@ export const migrationM2to3: StorageMigrationFunction = async (db: any) => {
   return db;
 };
 
-function migrateRecordRunInBackgroundToAddon(record: Record<string, any>): void {
+function appendPendingMigratedAddon(db: Record<string, any>, addonId: string): void {
+  const existing = Array.isArray(db.pendingMigratedAddons)
+    ? db.pendingMigratedAddons.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  if (!existing.includes(addonId)) {
+    db.pendingMigratedAddons = [...existing, addonId];
+  } else {
+    db.pendingMigratedAddons = existing;
+  }
+}
+
+function migrateRecordRunInBackgroundToAddon(record: Record<string, any>): boolean {
+  let migrated = false;
   if (
     record.runInBackground === true &&
     matchesEngineCompatibility(
@@ -987,17 +1002,22 @@ function migrateRecordRunInBackgroundToAddon(record: Record<string, any>): void 
     if (nextAddons) {
       record.addons = nextAddons;
     }
+    migrated = true;
   }
   delete record.runInBackground;
+  return migrated;
 }
 
 export const migrationM3to4: StorageMigrationFunction = async (db: any) => {
+  let migratedChromium = false;
   if (isPlainObject(db.games)) {
     for (const [key, record] of Object.entries(db.games)) {
       if (!isSafeRecordKey(key) || !isPlainObject(record)) {
         continue;
       }
-      migrateRecordRunInBackgroundToAddon(record as Record<string, any>);
+      if (migrateRecordRunInBackgroundToAddon(record as Record<string, any>)) {
+        migratedChromium = true;
+      }
     }
   }
 
@@ -1006,8 +1026,67 @@ export const migrationM3to4: StorageMigrationFunction = async (db: any) => {
       if (!isSafeRecordKey(key) || !isPlainObject(record)) {
         continue;
       }
-      migrateRecordRunInBackgroundToAddon(record as Record<string, any>);
+      if (migrateRecordRunInBackgroundToAddon(record as Record<string, any>)) {
+        migratedChromium = true;
+      }
     }
+  }
+
+  if (migratedChromium) {
+    appendPendingMigratedAddon(db as Record<string, any>, CHROMIUM_BACKGROUND_ADDON_ID);
+  }
+
+  return db;
+};
+
+function migrateRecordAutoTranslateToAddon(record: Record<string, any>): boolean {
+  let migrated = false;
+  if (record.autoTranslate === true) {
+    const normalizedExisting = normalizeGameAddons(record.addons) ?? [];
+    const alreadyConfigured = normalizedExisting.some(
+      (entry) => entry.addonId === XUNITY_AUTOTRANSLATOR_ADDON_ID
+    );
+    const nextAddons = alreadyConfigured
+      ? normalizedExisting
+      : normalizeGameAddons([
+          ...normalizedExisting,
+          { addonId: XUNITY_AUTOTRANSLATOR_ADDON_ID, enabled: true }
+        ]);
+    if (nextAddons) {
+      record.addons = nextAddons;
+    }
+    migrated = true;
+  }
+  delete record.autoTranslate;
+  return migrated;
+}
+
+export const migrationM4to5: StorageMigrationFunction = async (db: any) => {
+  let migratedXunity = false;
+  if (isPlainObject(db.games)) {
+    for (const [key, record] of Object.entries(db.games)) {
+      if (!isSafeRecordKey(key) || !isPlainObject(record)) {
+        continue;
+      }
+      if (migrateRecordAutoTranslateToAddon(record as Record<string, any>)) {
+        migratedXunity = true;
+      }
+    }
+  }
+
+  if (isPlainObject(db.archivedGames)) {
+    for (const [key, record] of Object.entries(db.archivedGames)) {
+      if (!isSafeRecordKey(key) || !isPlainObject(record)) {
+        continue;
+      }
+      if (migrateRecordAutoTranslateToAddon(record as Record<string, any>)) {
+        migratedXunity = true;
+      }
+    }
+  }
+
+  if (migratedXunity) {
+    appendPendingMigratedAddon(db as Record<string, any>, XUNITY_AUTOTRANSLATOR_ADDON_ID);
   }
 
   return db;
@@ -1017,7 +1096,8 @@ const BASELINE_MIGRATIONS: Record<number, StorageMigrationFunction> = {
   1: migrationM0to1,
   2: migrationM1to2,
   3: migrationM2to3,
-  4: migrationM3to4
+  4: migrationM3to4,
+  5: migrationM4to5
 };
 
 const MIGRATIONS: Record<number, StorageMigrationFunction> = {

@@ -671,4 +671,107 @@ describe('parseAddonManifest', () => {
       (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
     );
   });
+
+  it('validates shimRoot and shimTemplates in variants[] and top-level manifests', () => {
+    const valid = parseAddonManifest(
+      makeBaseManifest({
+        downloadUrl: undefined,
+        sha256: undefined,
+        shimFiles: undefined,
+        variants: [
+          {
+            id: 'mono-x64',
+            os: ['win32'],
+            arch: ['x64'],
+            engineVariant: 'mono',
+            downloadUrl: 'https://github.com/yumeshelf/addon-xunity/releases/download/v1.0.0/xunity.zip',
+            sha256: VALID_SHA,
+            shimRoot: 'variants/mono-x64',
+            shimFiles: ['winhttp.dll', 'BepInEx/core/BepInEx.dll'],
+            shimTemplates: [
+              {
+                source: 'templates/AutoTranslatorConfig.ini',
+                target: 'BepInEx/config/AutoTranslatorConfig.ini',
+              },
+            ],
+          },
+        ],
+      })
+    );
+    assert.equal(valid.strategy, 'shim');
+    assert.equal(valid.variants[0].shimRoot, 'variants/mono-x64');
+    assert.deepEqual(valid.variants[0].shimTemplates, [
+      {
+        source: 'templates/AutoTranslatorConfig.ini',
+        target: 'BepInEx/config/AutoTranslatorConfig.ini',
+      },
+    ]);
+
+    // Top-level single-variant manifest forwards shimRoot and shimTemplates
+    const topLevel = parseAddonManifest(
+      makeBaseManifest({
+        shimRoot: 'payload/win32',
+        shimFiles: ['winhttp.dll'],
+        shimTemplates: [{ source: 'config.ini.tpl', target: 'config.ini' }],
+      })
+    );
+    assert.equal(topLevel.strategy, 'shim');
+    assert.equal(topLevel.variants[0].shimRoot, 'payload/win32');
+    assert.deepEqual(topLevel.variants[0].shimTemplates, [
+      { source: 'config.ini.tpl', target: 'config.ini' },
+    ]);
+
+    // Composite strategy with shimTemplates and no shimFiles is valid
+    const compositeTemplateOnly = parseAddonManifest(
+      makeBaseManifest({
+        strategy: 'composite',
+        shimFiles: undefined,
+        shimRoot: 'payload',
+        shimTemplates: [{ source: 'tpl.ini', target: 'out.ini' }],
+      })
+    );
+    assert.equal(compositeTemplateOnly.strategy, 'composite');
+
+    // Invalid shimRoot values
+    for (const badRoot of ['', '   ', '/abs/path', '../escape', 'a/../b', 'C:drive', 'foo:bar', 'a\\b', 'bad\0root']) {
+      assert.throws(
+        () => parseAddonManifest(makeBaseManifest({ shimRoot: badRoot })),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected shimRoot "${badRoot}" to be rejected`
+      );
+    }
+
+    // Invalid shimTemplates: traversal, duplicate targets, overlap with shimFiles
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            shimTemplates: [{ source: '../secret.ini', target: 'out.ini' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            shimTemplates: [
+              { source: 'a.tpl', target: 'BepInEx/config/a.ini' },
+              { source: 'b.tpl', target: './BepInEx/config/a.ini' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            shimFiles: ['BepInEx/config/a.ini'],
+            shimTemplates: [{ source: 'a.tpl', target: 'BepInEx/config/a.ini' }],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
 });

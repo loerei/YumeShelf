@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type {
   EngineCompatibilityRule,
   EngineCompatibilityRules,
@@ -17,6 +18,7 @@ import type {
   AddonVariantAsset,
   CompanionVariantAsset,
   CompositeVariantAsset,
+  ShimTemplateSpec,
   ShimVariantAsset,
   TaskVariantAsset,
 } from './types.js';
@@ -304,6 +306,52 @@ function parseSafeRelativePathArray(value: unknown, field: string): readonly str
   return value.map((item, idx) => assertSafeRelativePath(item, `${field}[${idx}]`));
 }
 
+function assertSafeShimRoot(value: unknown, field: string): string {
+  const safe = assertSafeRelativePath(value, field);
+  if (safe.includes('\\')) {
+    throw new AddonError('MANIFEST_INVALID', `Field "${field}" must be a relative POSIX path without backslashes`);
+  }
+  if (safe.includes(':')) {
+    throw new AddonError('MANIFEST_INVALID', `Field "${field}" must not contain ":"`);
+  }
+  return safe;
+}
+
+function normalizeRelativeTarget(target: string): string {
+  return path.posix.normalize(target.replace(/\\/g, '/'));
+}
+
+function parseShimTemplates(
+  value: unknown,
+  field: string,
+  shimFiles?: readonly string[]
+): readonly ShimTemplateSpec[] {
+  if (!Array.isArray(value)) {
+    throw new AddonError('MANIFEST_INVALID', `Field "${field}" must be an array`);
+  }
+  const seenTargets = new Set<string>();
+  if (shimFiles) {
+    for (const file of shimFiles) {
+      seenTargets.add(normalizeRelativeTarget(file));
+    }
+  }
+  return value.map((item, idx) => {
+    const itemField = `${field}[${idx}]`;
+    const obj = assertPlainObject(item, itemField);
+    const source = assertSafeRelativePath(obj.source, `${itemField}.source`);
+    const target = assertSafeRelativePath(obj.target, `${itemField}.target`);
+    const normalizedTarget = normalizeRelativeTarget(target);
+    if (seenTargets.has(normalizedTarget)) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Duplicate or overlapping shim target "${target}" at ${itemField}.target`
+      );
+    }
+    seenTargets.add(normalizedTarget);
+    return { source, target };
+  });
+}
+
 function parseEngineCompatibility(value: unknown): EngineCompatibilityRules {
   if (value === '*') return '*';
   if (!Array.isArray(value) || value.length === 0) {
@@ -381,7 +429,9 @@ function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): Addon
     engineVariant?: string;
     downloadUrl: string;
     sha256: string;
+    shimRoot?: string;
     shimFiles?: readonly string[];
+    shimTemplates?: readonly ShimTemplateSpec[];
     entryPoint?: string;
     companionArgs?: readonly string[];
   } = {
@@ -413,8 +463,14 @@ function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): Addon
   if (obj.engineVariant !== undefined) {
     asset.engineVariant = assertNonEmptyString(obj.engineVariant, `${field}.engineVariant`);
   }
+  if (obj.shimRoot !== undefined) {
+    asset.shimRoot = assertSafeShimRoot(obj.shimRoot, `${field}.shimRoot`);
+  }
   if (obj.shimFiles !== undefined) {
     asset.shimFiles = parseSafeRelativePathArray(obj.shimFiles, `${field}.shimFiles`);
+  }
+  if (obj.shimTemplates !== undefined) {
+    asset.shimTemplates = parseShimTemplates(obj.shimTemplates, `${field}.shimTemplates`, asset.shimFiles);
   }
   if (obj.entryPoint !== undefined) {
     asset.entryPoint = assertSafeRelativePath(obj.entryPoint, `${field}.entryPoint`);
@@ -906,7 +962,9 @@ export function parseAddonManifest(
   const hasExplicitTopLevelAsset = obj.downloadUrl !== undefined || obj.sha256 !== undefined;
   const hasTopLevelAsset =
     hasExplicitTopLevelAsset ||
-    (isLocal && !hasVariants && (obj.shimFiles !== undefined || obj.entryPoint !== undefined));
+    (isLocal &&
+      !hasVariants &&
+      (obj.shimFiles !== undefined || obj.shimTemplates !== undefined || obj.entryPoint !== undefined));
 
   if (hasExplicitTopLevelAsset && hasVariants) {
     throw new AddonError(
@@ -922,7 +980,9 @@ export function parseAddonManifest(
         {
           downloadUrl: obj.downloadUrl,
           sha256: obj.sha256,
+          shimRoot: obj.shimRoot,
           shimFiles: obj.shimFiles,
+          shimTemplates: obj.shimTemplates,
           entryPoint: obj.entryPoint,
           companionArgs: obj.companionArgs,
         },
@@ -1017,7 +1077,10 @@ export function parseAddonManifest(
     (launchArgs !== undefined && launchArgs.length > 0) ||
     (launchEnv !== undefined && Object.keys(launchEnv).length > 0);
   const hasVariantPayload = normalizedVariants.some(
-    (v) => (v.shimFiles !== undefined && v.shimFiles.length > 0) || Boolean(v.entryPoint)
+    (v) =>
+      (v.shimFiles !== undefined && v.shimFiles.length > 0) ||
+      (v.shimTemplates !== undefined && v.shimTemplates.length > 0) ||
+      Boolean(v.entryPoint)
   );
   if (!hasLaunchPayload && !hasVariantPayload) {
     throw new AddonError(

@@ -151,6 +151,7 @@ export {
   type F95EngineTag,
   type GameAddonConfig,
   type InstalledAddonRecord,
+  type ShimTemplateSpec,
   type ShimVariantAsset,
   type TaskAddonManifest,
   type TaskVariantAsset,

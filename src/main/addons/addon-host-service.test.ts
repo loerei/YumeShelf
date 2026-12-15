@@ -1135,11 +1135,15 @@ describe('AddonHostService', () => {
     expect(installedAfter.get('addon-7')).toBe('1.0.0');
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(warnSpy.mock.calls[0])).toContain('addon-3');
+    expect(resRpgm.updateSummary?.updatedAddonIds).toEqual(['addon-1', 'addon-2', 'addon-4', 'addon-5']);
+    expect(resRpgm.updateSummary?.failedAddonIds).toEqual(['addon-3']);
+    expect(resRpgm.updateSummary?.availableAddonIds).toEqual(['addon-7', 'addon-3']);
 
     // 3. Subsequent network failure falls back to written cache with offline: true
     failRegistryNetwork = true;
     const offlineResult = await service.listCatalog();
     expect(offlineResult.offline).toBe(true);
+    expect(offlineResult.updateSummary).toBeUndefined();
     expect(offlineResult.addons).toHaveLength(7);
     expect(JSON.stringify(loggerWarnSpy.mock.calls)).toContain('registry.offlineFallback');
   });

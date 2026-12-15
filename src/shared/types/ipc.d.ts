@@ -1,6 +1,7 @@
 import type { EngineCompatibilityResult } from '@yumeshelf/engine';
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
 import type {
+    AddonCatalogUpdateSummary,
     AddonManifest,
     AddonTaskEvent,
     AddonTaskListSnapshot,
@@ -383,12 +384,13 @@ export interface RunAddonTaskIpcInput {
     readonly inputs?: Readonly<Record<string, string | number | boolean>>;
 }
 
-export type { AddonTaskEvent, AddonTaskListSnapshot, AddonTaskRecord };
+export type { AddonCatalogUpdateSummary, AddonTaskEvent, AddonTaskListSnapshot, AddonTaskRecord };
 
 export interface AddonCatalogIpcResult {
     readonly addons: readonly AddonManifest[];
     readonly lastSyncedAt: string;
     readonly offline: boolean;
+    readonly updateSummary?: AddonCatalogUpdateSummary;
     readonly compatibility?: Readonly<Record<string, EngineCompatibilityResult>>;
 }
 

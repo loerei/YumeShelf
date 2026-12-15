@@ -15,6 +15,7 @@ import {
   TaskRunnerService,
   ZipExtractor,
   compareSemver,
+  executePlannedAddonUpdates,
   interpolateTaskArgs,
   isAddonError,
   isStrictlyContained,
@@ -22,6 +23,7 @@ import {
   resolveRegistryUrlFromEnv,
   safeFetch,
   validateTaskActionInputs,
+  type AddonCatalogUpdateSummary,
   type AddonCredentialField,
   type AddonLogger,
   type AddonManifest,
@@ -100,6 +102,7 @@ export interface SyncCatalogResult {
   readonly addons: readonly AddonManifest[];
   readonly lastSyncedAt: string;
   readonly offline: boolean;
+  readonly updateSummary?: AddonCatalogUpdateSummary;
 }
 
 export interface ListCatalogResult extends SyncCatalogResult {
@@ -1452,59 +1455,38 @@ export class AddonHostService {
       offline = true;
     }
 
+    let updateSummary: AddonCatalogUpdateSummary | undefined;
+
     if (!offline && !this.isDisposed && !signal.aborted) {
       const installed = (await this.installedStore.load()).addons;
-      const catalogById = new Map(envelope.addons.map((item) => [item.id, item]));
-      const candidates: Array<{ readonly addonId: string; readonly manifest: AddonManifest }> = [];
-
-      for (const inst of installed) {
-        if (!inst.autoUpdate) {
-          continue;
-        }
-        const remote = catalogById.get(inst.id);
-        if (!remote) {
-          continue;
-        }
-        if (compareSemver(remote.version, inst.version) <= 0) {
-          continue;
-        }
-        if (remote.minAppVersion && compareSemver(this.appVersion, remote.minAppVersion) < 0) {
-          continue;
-        }
-        if (await this.isAddonUsedByActiveGame(inst.id)) {
-          continue;
-        }
-        if (this.taskRunner.hasTaskForAddon(inst.id)) {
-          continue;
-        }
-        candidates.push({ addonId: inst.id, manifest: remote });
-      }
-
-      for (let i = 0; i < candidates.length; i += MAX_AUTO_UPDATE_CONCURRENCY) {
-        if (this.isDisposed || signal.aborted) {
-          break;
-        }
-        const batch = candidates.slice(i, i + MAX_AUTO_UPDATE_CONCURRENCY);
-        await Promise.allSettled(
-          batch.map(async ({ addonId, manifest }) => {
-            try {
-              await this.runGuardedAutoUpdateForAddon(addonId, manifest);
-            } catch (err) {
-              console.warn('[ADDONS][AUTO_UPDATE] Guarded auto-update failed:', {
-                addonId: sanitizeUserPaths(addonId),
-                targetVersion: manifest.version,
-                errorChain: extractSanitizedCauseChain(err),
-              });
-            }
-          })
-        );
-      }
+      updateSummary = await executePlannedAddonUpdates({
+        installed,
+        catalog: envelope.addons,
+        appVersion: this.appVersion,
+        concurrency: MAX_AUTO_UPDATE_CONCURRENCY,
+        signal,
+        isAddonBlocked: async (addonId) =>
+          (await this.isAddonUsedByActiveGame(addonId)) ||
+          this.taskRunner.hasTaskForAddon(addonId),
+        applyUpdate: async ({ addonId, manifest }) => {
+          const res = await this.runGuardedAutoUpdateForAddon(addonId, manifest);
+          return res !== null && compareSemver(res.version, manifest.version) >= 0;
+        },
+        onUpdateError: ({ addonId, manifest }, err) => {
+          console.warn('[ADDONS][AUTO_UPDATE] Guarded auto-update failed:', {
+            addonId: sanitizeUserPaths(addonId),
+            targetVersion: manifest.version,
+            errorChain: extractSanitizedCauseChain(err),
+          });
+        },
+      });
     }
 
     return {
       addons: envelope.addons,
       lastSyncedAt: envelope.lastSyncedAt,
       offline,
+      ...(updateSummary ? { updateSummary } : {}),
     };
   }
 

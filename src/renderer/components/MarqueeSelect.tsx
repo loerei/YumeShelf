@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { MarqueeText, type MarqueeTextHandle } from './MarqueeText';
 
 export interface MarqueeSelectOption<T extends string = string> {
   readonly value: T;
@@ -14,9 +15,6 @@ export interface MarqueeSelectProps<T extends string = string> {
   className?: string;
   onChange: (nextValue: T) => void;
 }
-
-const MARQUEE_GAP_PX = 28;
-const MARQUEE_SPEED_PX_PER_SEC = 45;
 
 export function MarqueeSelect<T extends string = string>({
   id,
@@ -34,52 +32,14 @@ export function MarqueeSelect<T extends string = string>({
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [isOverflowing, setIsOverflowing] = useState(false);
-  const [durationSec, setDurationSec] = useState(4);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const viewportRef = useRef<HTMLSpanElement | null>(null);
-  const trackRef = useRef<HTMLSpanElement | null>(null);
-  const measureRef = useRef<HTMLSpanElement | null>(null);
+  const marqueeRef = useRef<MarqueeTextHandle | null>(null);
 
   const selectedIndex = options.findIndex((opt) => opt.value === value);
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : options[0];
   const selectedLabel = selectedOption?.label ?? '';
-
-  const recomputeOverflow = () => {
-    const viewport = viewportRef.current;
-    const track = trackRef.current;
-    const measure = measureRef.current;
-    if (!viewport || !track || !measure || viewport.clientWidth <= 0) {
-      setIsOverflowing(false);
-      return;
-    }
-    const rectWidth = measure.getBoundingClientRect().width;
-    const blockScrollWidth = track.scrollWidth;
-    const contentWidth = rectWidth > 0 ? rectWidth : blockScrollWidth;
-    const overflowPx = contentWidth - viewport.clientWidth;
-    if (overflowPx > 2) {
-      setIsOverflowing(true);
-      const travelPx = contentWidth + MARQUEE_GAP_PX;
-      setDurationSec(Math.max(3, Number((travelPx / MARQUEE_SPEED_PX_PER_SEC).toFixed(2))));
-    } else {
-      setIsOverflowing(false);
-    }
-  };
-
-  useLayoutEffect(() => {
-    recomputeOverflow();
-  }, [selectedLabel]);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      recomputeOverflow();
-    });
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, [selectedLabel]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -160,10 +120,6 @@ export function MarqueeSelect<T extends string = string>({
     }
   };
 
-  const marqueeStyle = isOverflowing
-    ? ({ '--marquee-duration': `${durationSec}s` } as React.CSSProperties)
-    : undefined;
-
   return (
     <div
       ref={containerRef}
@@ -180,25 +136,22 @@ export function MarqueeSelect<T extends string = string>({
         aria-controls={listboxId}
         data-value={value}
         disabled={disabled}
-        className={`marquee-select-trigger${isOverflowing ? ' is-overflowing' : ''}`}
+        className={`marquee-select-trigger marquee-host${isOverflowing ? ' is-overflowing' : ''}`}
         onMouseEnter={() => {
-          if (!isOverflowing) recomputeOverflow();
+          if (!isOverflowing) marqueeRef.current?.recompute();
         }}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
       >
-        <span ref={viewportRef} className="marquee-select-viewport">
-          <span ref={trackRef} className="marquee-select-track" style={marqueeStyle}>
-            <span ref={measureRef} className="marquee-select-text">
-              {selectedLabel}
-            </span>
-            {isOverflowing && (
-              <span className="marquee-select-text marquee-select-duplicate" aria-hidden="true">
-                {selectedLabel}
-              </span>
-            )}
-          </span>
-        </span>
+        <MarqueeText
+          ref={marqueeRef}
+          text={selectedLabel}
+          viewportClassName="marquee-select-viewport"
+          trackClassName="marquee-select-track"
+          textClassName="marquee-select-text"
+          duplicateClassName="marquee-select-duplicate"
+          onOverflowChange={setIsOverflowing}
+        />
       </button>
 
       {isOpen && (

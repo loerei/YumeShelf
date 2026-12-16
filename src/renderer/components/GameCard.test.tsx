@@ -133,7 +133,7 @@ describe('GameCard', () => {
       expect(item).toHaveAttribute('type', 'button');
     });
     const submenus = menu.querySelectorAll('.dropdown-item.has-submenu');
-    expect(submenus).toHaveLength(3);
+    expect(submenus).toHaveLength(2);
     submenus.forEach((submenu) => {
       expect(submenu).toHaveAttribute('role', 'menuitem');
       expect(submenu).toHaveAttribute('aria-haspopup', 'menu');
@@ -714,7 +714,7 @@ describe('GameCard', () => {
     }
   });
 
-  it('flips Saves, Add-ons, and nested Pinned Add-ons submenus to open-left when near the right viewport edge', () => {
+  it('flips Saves and Add-ons submenus to open-left when near the right viewport edge and renders Pinned Add-ons inline without a 3rd-level flyout', () => {
     const store = createUiRuntimeState();
     const originalInnerWidth = window.innerWidth;
     const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
@@ -732,10 +732,13 @@ describe('GameCard', () => {
 
       const savesGroup = document.querySelector('.action-saves-group') as HTMLElement;
       const addonsGroup = document.querySelector('.action-addons-group') as HTMLElement;
-      const pinnedGroup = document.querySelector('.action-pinned-addons-group') as HTMLElement;
       const savesSubmenu = savesGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
       const addonsSubmenu = addonsGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
-      const pinnedSubmenu = pinnedGroup.querySelector(':scope > .dropdown-submenu') as HTMLElement;
+
+      // Pinned Add-ons is rendered inline inside Add-ons submenu (no 3rd-level cascading flyout)
+      expect(addonsSubmenu.querySelector('.dropdown-submenu')).toBeNull();
+      expect(screen.getByTestId('pinned-addons-header')).toHaveTextContent('Pinned Add-ons');
+      expect(screen.getByTestId('pinned-addons-list')).toBeInTheDocument();
 
       // Simulate card near the right viewport edge (left=600, right=760, viewport=800 -> only 40px on right)
       vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -750,9 +753,6 @@ describe('GameCard', () => {
 
       fireEvent.mouseEnter(addonsGroup);
       expect(addonsSubmenu.classList.contains('open-left')).toBe(true);
-
-      fireEvent.mouseEnter(pinnedGroup);
-      expect(pinnedSubmenu.classList.contains('open-left')).toBe(true);
 
       // Simulate card near the left viewport edge (left=40, right=200, viewport=800 -> plenty of space on right)
       vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -773,6 +773,141 @@ describe('GameCard', () => {
       });
       HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
       vi.restoreAllMocks();
+    }
+  });
+
+  it('shows inline Pinned Add-ons count badge only when loaded with compatible items and preserves full-name title tooltips', async () => {
+    let resolveFetch!: (entries: GameAddonCompatibilityIpcEntry[]) => void;
+    const listAddonsForGame = vi.fn(
+      () =>
+        new Promise<GameAddonCompatibilityIpcEntry[]>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+    const originalElectronApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      writable: true,
+      value: { ...(originalElectronApi ?? {}), listAddonsForGame },
+    });
+
+    try {
+      const store = createUiRuntimeState();
+      render(
+        <LibraryStateProvider store={store}>
+          <GameCard game={BASE_GAME} />
+        </LibraryStateProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Game options' }));
+
+      // While loading: count badge is hidden
+      expect(screen.getByTestId('pinned-addons-loading')).toBeInTheDocument();
+      expect(screen.queryByTestId('pinned-addons-count')).toBeNull();
+
+      const entries: GameAddonCompatibilityIpcEntry[] = [
+        {
+          record: {
+            id: 'bg-win32',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: true,
+            autoUpdate: false,
+            manifest: {
+              manifestVersion: 1,
+              id: 'bg-win32',
+              name: 'Background Runner (Win32 Hook)',
+              version: '1.0.0',
+              author: 'loerei',
+              description: 'Keep Win32 running',
+              category: 'utility',
+              engineCompatibility: ['RPGM'],
+              strategy: 'shim',
+              variants: [],
+            },
+          },
+          compatibility: 'exact',
+        },
+        {
+          record: {
+            id: 'patcher',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: true,
+            autoUpdate: false,
+            manifest: {
+              manifestVersion: 1,
+              id: 'patcher',
+              name: 'Asset Patcher',
+              version: '1.0.0',
+              author: 'loerei',
+              description: 'Patch assets',
+              category: 'translation',
+              engineCompatibility: ['RPGM'],
+              strategy: 'task',
+              variants: [
+                {
+                  downloadUrl: 'https://example.com/patcher.zip',
+                  sha256: 'a'.repeat(64),
+                  entryPoint: 'run.js',
+                },
+              ],
+              actions: [
+                {
+                  id: 'apply',
+                  label: 'Apply Patch',
+                  description: 'Applies patch files',
+                  argsTemplate: ['--apply'],
+                },
+              ],
+            },
+          },
+          compatibility: 'exact',
+        },
+        {
+          record: {
+            id: 'incompat-pinned',
+            version: '1.0.0',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            pinned: true,
+            autoUpdate: false,
+            manifest: {
+              manifestVersion: 1,
+              id: 'incompat-pinned',
+              name: 'Incompatible Tool',
+              version: '1.0.0',
+              author: 'loerei',
+              description: 'Not compatible',
+              category: 'utility',
+              engineCompatibility: ['Unity'],
+              strategy: 'shim',
+              variants: [],
+            },
+          },
+          compatibility: 'incompatible',
+        },
+      ];
+
+      await act(async () => {
+        resolveFetch(entries);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('pinned-addons-count')).toHaveTextContent('2');
+      expect(screen.getByTestId('pinned-addon-item-bg-win32')).toHaveAttribute(
+        'title',
+        'Background Runner (Win32 Hook)'
+      );
+      expect(screen.getByTestId('pinned-addon-task-patcher-apply')).toHaveAttribute(
+        'title',
+        'Asset Patcher: Apply Patch - Applies patch files'
+      );
+    } finally {
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        writable: true,
+        value: originalElectronApi,
+      });
     }
   });
 

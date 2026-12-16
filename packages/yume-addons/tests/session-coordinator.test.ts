@@ -742,4 +742,192 @@ describe('AddonSessionCoordinator (in-memory headless)', () => {
     await coordinator.recoverCrashedSessions();
     assert.equal(listFoldersCalls, 0);
   });
+
+  it('forwards variant.runtime: "node" and configSchema defaults/optional pruning through enqueueTask to a real TaskRunnerService', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const addonsDir = '/addons';
+    const gameDir = '/games/rpgm-demo';
+    await fs.mkdir(gameDir, { recursive: true });
+
+    const manifest = makeTaskManifest({
+      id: 'node-pretranslator',
+      name: 'Node Pre-Translator',
+      credentialsSchema: undefined,
+      configSchema: [
+        { key: 'gameDir', type: 'string', label: 'Game Dir', default: '/schema/game' },
+        { key: 'targetLang', type: 'string', label: 'Target Lang', default: 'ja', required: false },
+        { key: 'model', type: 'string', label: 'Model', default: 'gpt-4o-mini', required: false },
+        { key: 'provider', type: 'string', label: 'Provider', default: 'openai', required: false },
+        { key: 'glossary', type: 'string', label: 'Glossary', required: false },
+      ],
+      actions: [
+        {
+          id: 'translate',
+          label: 'Translate',
+          argsTemplate: [
+            '--dir',
+            '{{gameDir}}',
+            '--lang',
+            '{{targetLang}}',
+            '--model',
+            '{{model}}',
+            '--provider',
+            '{{provider}}',
+            '--glossary',
+            '{{glossary}}',
+          ],
+          inputSchema: [
+            {
+              key: 'targetLang',
+              type: 'string',
+              label: 'Target Language',
+              required: true,
+            },
+          ],
+          mutatesGameFiles: true,
+        },
+      ],
+      variants: [
+        {
+          id: 'universal-node',
+          os: ['win32', 'linux', 'darwin'],
+          arch: ['x64', 'arm64', 'x86'],
+          downloadUrl: 'https://cdn.example.com/node-task.zip',
+          sha256: 'e'.repeat(64),
+          entryPoint: 'dist/cli.mjs',
+          runtime: 'node',
+        },
+      ],
+    });
+
+    const record = makeInstalledRecord(addonsDir, manifest);
+    await fs.mkdir(`${record.installDir}/dist`, { recursive: true });
+    await fs.writeFile(`${record.installDir}/dist/cli.mjs`, 'console.log("ok");\n');
+
+    const installedStore = new InstalledAddonStore(`${addonsDir}/installed.json`, fs);
+    await installedStore.upsert(record);
+
+    const spawned: Array<{ command: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
+    const taskRunner = new TaskRunnerService({
+      fs,
+      targetPlatform: 'linux',
+      nodeExecutablePath: '/runtime/embedded-node',
+      spawnFn: (command, args, opts) => {
+        spawned.push({ command, args, env: opts.env });
+        const proc = createMockChildProcess(8800);
+        queueMicrotask(() => {
+          Object.defineProperty(proc, 'exitCode', { value: 0, configurable: true });
+          proc.emit('close', 0, null);
+        });
+        return proc;
+      },
+      killTreeFn: async () => {},
+    });
+
+    const lifecycleEngine = new AddonLifecycleEngine(fs, { targetPlatform: 'linux' });
+    const companionSupervisor = new CompanionSupervisor({ fs });
+
+    const gamePort: IAddonSessionGamePort = {
+      getGameRecord: async () => ({
+        folderPath: gameDir,
+        exePath: `${gameDir}/Game.exe`,
+        title: 'RPGM Demo',
+        addons: [
+          {
+            addonId: 'node-pretranslator',
+            enabled: true,
+            settings: {
+              targetLang: 'zh',
+              model: 'claude-3-5-sonnet',
+            },
+          },
+        ],
+      }),
+      listAllGameFolderPaths: async () => [gameDir],
+      isGameActive: () => false,
+    };
+    const credentials: IAddonCredentialReadPort = {
+      getStatus: async () => ({ configured: {} }),
+      resolveEnvForAddon: async () => ({ env: {}, secretValues: [], missingRequired: [] }),
+    };
+
+    const coordinator = new AddonSessionCoordinator({
+      addonsDir,
+      fs,
+      installedStore,
+      lifecycleEngine,
+      companionSupervisor,
+      taskRunner,
+      gamePort,
+      credentials,
+      targetPlatform: 'linux',
+      getBaseEnv: () => ({
+        SAFE_ENV: 'present',
+        Node_Options: '--require /evil.js',
+      }),
+    });
+
+    try {
+      // inputSchema required: true must NOT be bypassed by optional configSchema key
+      await assert.rejects(
+        () =>
+          coordinator.enqueueTask({
+            gameKey: 'rpgm-1',
+            addonId: 'node-pretranslator',
+            actionId: 'translate',
+            inputs: {},
+          }),
+        (err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT'
+      );
+
+      let resolveTerminal!: (status: string) => void;
+      const terminalPromise = new Promise<string>((resolve) => {
+        resolveTerminal = resolve;
+      });
+      const unsub = taskRunner.onTaskEvent((ev) => {
+        if (
+          ev.task.status === 'completed' ||
+          ev.task.status === 'failed' ||
+          ev.task.status === 'cancelled'
+        ) {
+          resolveTerminal(ev.task.status);
+        }
+      });
+
+      try {
+        await coordinator.enqueueTask({
+          gameKey: 'rpgm-1',
+          addonId: 'node-pretranslator',
+          actionId: 'translate',
+          inputs: { targetLang: 'en' },
+        });
+        const terminalStatus = await terminalPromise;
+        assert.equal(terminalStatus, 'completed');
+      } finally {
+        unsub();
+      }
+
+      assert.equal(spawned.length, 1);
+      assert.equal(spawned[0].command, '/runtime/embedded-node');
+      assert.deepEqual(spawned[0].args, [
+        '/addons/node-pretranslator/dist/cli.mjs',
+        '--dir',
+        '/games/rpgm-demo',
+        '--lang',
+        'en',
+        '--model',
+        'claude-3-5-sonnet',
+        '--provider',
+        'openai',
+      ]);
+      assert.equal(spawned[0].env?.ELECTRON_RUN_AS_NODE, '1');
+      assert.equal(spawned[0].env?.SAFE_ENV, 'present');
+      assert.equal(
+        Object.keys(spawned[0].env ?? {}).some((k) => k.toUpperCase() === 'NODE_OPTIONS'),
+        false
+      );
+    } finally {
+      await taskRunner.dispose();
+    }
+  });
 });

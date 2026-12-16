@@ -628,6 +628,7 @@ export class AddonSessionCoordinator {
       actionInputs: validatedInputs,
       addonSettings: gameAddonCfg?.settings,
       inputSchema: action.inputSchema,
+      configSchema: record.manifest.configSchema,
     });
 
     const credSchema = record.manifest.credentialsSchema;
@@ -680,6 +681,7 @@ export class AddonSessionCoordinator {
       actionLabel: action.label,
       addonDir,
       ...(variant?.entryPoint !== undefined ? { entryPoint: variant.entryPoint } : {}),
+      ...(variant?.runtime !== undefined ? { runtime: variant.runtime } : {}),
       ...(record.externalExecutablePath !== undefined
         ? { externalExecutablePath: record.externalExecutablePath }
         : {}),

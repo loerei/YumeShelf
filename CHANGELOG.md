@@ -6,6 +6,29 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.0.0] - 2026-12-16 — released
+
+### What Changed
+- Added the Add-ons Manager and Marketplace for community tools.
+- Added Pinned Add-ons quick toggles inside game card menus.
+- Added task add-on actions with a progress drawer and encrypted credential storage.
+- Added persistent add-on data folders and custom paths for external tools.
+- Moved XUnity.AutoTranslator and Chromium background run to Marketplace add-ons with auto-migration.
+- Removed built-in Pre-Translate and built-in Win32 background-run support.
+- Updated app update and language-pack links to the yumeshelf GitHub organization.
+
+### For the Nerds
+- [addons] Added headless `@yumeshelf/addons` workspace package (`packages/yume-addons/`) covering versioned `AddonManifest` parsing, SSRF-guarded registry/installer, ZIP64 streaming `ZipExtractor` with disk-space pre-checks, 4-phase shim lifecycle with `shimRoot`/`shimTemplates` and crash recovery, `CompanionSupervisor` with reserved `YUMESHELF_*` launch env contract, FIFO `TaskRunnerService` with MultiOS process-tree cancellation, persistent `addon-data/<addonId>/` storage, opt-in `externalExecutable` binding, and headless catalog/session/doc/request coordinators.
+- [addons] Added thin Electron host layer (`AddonHostService`, `AddonsIpcController`, and multi-tenant `AddonCredentialVault` using `safeStorage` with env-only injection and output scrubbing) wiring `@yumeshelf/addons` to IPC, native file pickers, active-game locks, and guarded `autoUpdate`.
+- [engine] Added `evaluateEngineCompatibility` and `matchesEngineCompatibility` (`packages/yume-engine/src/rules/compatibility.ts`) for profile, variant (`mono`/`il2cpp`), and architecture (`x86`/`x64`) matching.
+- [playtime] Extracted headless playtime tracking, journaling, and session orchestration into `@yumeshelf/playtime` (`packages/yume-playtime/`), relocated the Rust `playtime-helper` crate under `packages/yume-playtime/native/`, and wired FIFO/LIFO add-on launch/termination hooks.
+- [library-state] Added normalized per-game `game.addons` persistence with rescan preservation, uninstall pruning across active and archived libraries, and one-way `schemaVersion` `3 -> 4 -> 5` migrations converting `runInBackground` (Chromium/NW.js engines) and `autoTranslate` (Unity) into `game.addons` entries with conditional startup auto-install.
+- [breaking] Removed the legacy C++ background-run injector (`native/background-injector/`), `toggle-run-in-background` IPC/preload wiring, `src/main/translation/`, and Pre-Translate UI (`TranslationSyncBanner`), shifting XUnity.AutoTranslator and Chromium background running to Marketplace add-ons.
+- [ui] Added 4-tab `AddonsManagerModal` (Marketplace with official `yumeshelf/*` Discover pinning, per-game tab, installed list, and detail/settings/credentials/license/Raw JSON views), `FloatingTaskDrawer`, `AddonTaskInputModal`, width-constrained inline `Pinned Add-ons` section inside `GameCard`, and shared `MarqueeText` hover-marquee helper across all 5 locales.
+- [release] Updated GitHub repository and publish owner URLs from `loerei/YumeShelf` to `yumeshelf/YumeShelf` across `package.json`, updater, language packs, renderer, release scripts, and CI workflows.
+
+---
+
 ## [2.11.1] - 2026-12-14 — released
 
 ### What Changed

@@ -36,6 +36,10 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'validateExternalExecutablePath',
       'planAddonUpdates',
       'executePlannedAddonUpdates',
+      'SentRequestsStore',
+      'validateHttpOrHttpsUrl',
+      'buildGitHubSearchIssueUrl',
+      'buildGitHubDraftIssueUrl',
     ] as const;
 
     for (const key of requiredExports) {
@@ -51,6 +55,8 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES, 16 * 1024 ** 3);
     assert.equal(esm.DEFAULT_MAX_ENTRY_BUFFER_BYTES, 16 * 1024 * 1024);
     assert.equal(cjs.DEFAULT_MAX_ENTRY_BUFFER_BYTES, 16 * 1024 * 1024);
+    assert.equal(esm.SENT_REQUESTS_SCHEMA_VERSION, 1);
+    assert.equal(cjs.SENT_REQUESTS_SCHEMA_VERSION, 1);
 
     const cjsErr = new cjs.AddonError('MANIFEST_INVALID', 'x');
     const esmCollision = new esm.ShimFileCollisionError(['a', 'b'], 'foo.dll');

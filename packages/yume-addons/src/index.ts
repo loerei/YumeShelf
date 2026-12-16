@@ -60,6 +60,25 @@ export {
 } from './installed-store.js';
 
 export {
+  ADDON_REGISTRY_REPO_BASE_URL,
+  MAX_SENT_REQUEST_DESCRIPTION_LENGTH,
+  MAX_SENT_REQUEST_TARGET_ENGINES_LENGTH,
+  MAX_SENT_REQUEST_TOOL_NAME_LENGTH,
+  MAX_SENT_REQUEST_URL_LENGTH,
+  SENT_REQUESTS_SCHEMA_VERSION,
+  SentRequestsStore,
+  buildGitHubDraftIssueUrl,
+  buildGitHubSearchIssueUrl,
+  validateHttpOrHttpsUrl,
+  type CreateSentRequestInput,
+  type CreateSentRequestResult,
+  type SentRequestRecord,
+  type SentRequestToggleAnswer,
+  type SentRequestsEnvelope,
+  type SentRequestsStoreOptions,
+} from './sent-requests-store.js';
+
+export {
   DEFAULT_DISK_SPACE_HEADROOM_BYTES,
   DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
   DEFAULT_MAX_COMPRESSION_RATIO,

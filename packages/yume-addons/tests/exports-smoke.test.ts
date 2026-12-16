@@ -46,6 +46,10 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.DEFAULT_FETCH_TIMEOUT_MS, 30_000);
     assert.equal(esm.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
     assert.equal(cjs.DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS, 5_000);
+    assert.equal(esm.DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES, 16 * 1024 ** 3);
+    assert.equal(cjs.DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES, 16 * 1024 ** 3);
+    assert.equal(esm.DEFAULT_MAX_ENTRY_BUFFER_BYTES, 16 * 1024 * 1024);
+    assert.equal(cjs.DEFAULT_MAX_ENTRY_BUFFER_BYTES, 16 * 1024 * 1024);
 
     const cjsErr = new cjs.AddonError('MANIFEST_INVALID', 'x');
     const esmCollision = new esm.ShimFileCollisionError(['a', 'b'], 'foo.dll');

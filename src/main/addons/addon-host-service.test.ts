@@ -3259,4 +3259,429 @@ describe('AddonHostService persistent addon-data provisioning, env injection & u
       await allowedHarness.service.dispose();
     }
   });
+
+  it('validates and persists externalExecutablePath via setExternalExecutable and preserves it across install, importLocalArchive, and auto-update', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/tools/luna', { recursive: true });
+    await memFs.writeFile('/tools/luna/LunaTranslator.exe', Buffer.from('MZ'));
+    await memFs.writeFile('/tools/luna/other.exe', Buffer.from('MZ'));
+    await memFs.writeFile('/tools/luna/bad.bat', Buffer.from('@echo off'));
+
+    const v1ManifestRaw = {
+      manifestVersion: 1,
+      id: 'ext-tool',
+      name: 'External Tool',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'External executable companion',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator Executable',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    };
+    const v2ManifestRaw = { ...v1ManifestRaw, version: '2.0.0' };
+    const v3ManifestRaw = { ...v1ManifestRaw, version: '3.0.0' };
+    const v4ManifestRaw = { ...v1ManifestRaw, version: '4.0.0' };
+
+    const v3Archive = buildZipBuffer([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(v3ManifestRaw), 'utf8') },
+    ]);
+    await memFs.mkdir('/archives', { recursive: true });
+    await memFs.writeFile('/archives/ext-tool-v3.zip', v3Archive);
+
+    const catalogPayload = {
+      registryVersion: 1,
+      updatedAt: '2026-04-01T00:00:00.000Z',
+      addons: [v4ManifestRaw],
+    };
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      fetchFn: vi.fn(async () =>
+        new Response(JSON.stringify(catalogPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      ) as unknown as typeof fetch,
+      ssrfValidator: {
+        validateUrl: vi.fn(async (url: string) => ({ url: new URL(url), resolvedAddresses: ['1.1.1.1'] })),
+      } as unknown as SSRFValidator,
+    });
+
+    // 1. Install v1 (manifest-only)
+    const r1 = await harness.service.install(parseAddonManifest(v1ManifestRaw));
+    expect(r1.version).toBe('1.0.0');
+    expect('externalExecutablePath' in r1).toBe(false);
+
+    // 2. Rejects .bat and disallowed basename
+    await expect(
+      harness.service.setExternalExecutable('ext-tool', '/tools/luna/bad.bat')
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID');
+    await expect(
+      harness.service.setExternalExecutable('ext-tool', '/tools/luna/other.exe')
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID');
+
+    // 3. Accepts valid executable
+    const boundList = await harness.service.setExternalExecutable(
+      'ext-tool',
+      '/tools/luna/LunaTranslator.exe'
+    );
+    expect(boundList.find((e) => e.id === 'ext-tool')?.externalExecutablePath).toBe(
+      '/tools/luna/LunaTranslator.exe'
+    );
+
+    // 4. Preserved across install() upgrade (v1 -> v2)
+    const r2 = await harness.service.install(parseAddonManifest(v2ManifestRaw));
+    expect(r2.version).toBe('2.0.0');
+    expect(r2.externalExecutablePath).toBe('/tools/luna/LunaTranslator.exe');
+
+    // 5. Preserved across importLocalArchive() upgrade (v2 -> v3)
+    const r3 = await harness.service.importLocalArchive('/archives/ext-tool-v3.zip');
+    expect(r3.version).toBe('3.0.0');
+    expect(r3.externalExecutablePath).toBe('/tools/luna/LunaTranslator.exe');
+
+    // 6. Preserved across guarded auto-update (v3 -> v4)
+    await harness.service.listCatalog();
+    const afterAuto = await harness.service.listInstalled();
+    const r4 = afterAuto.find((e) => e.id === 'ext-tool');
+    expect(r4?.version).toBe('4.0.0');
+    expect(r4?.externalExecutablePath).toBe('/tools/luna/LunaTranslator.exe');
+
+    // 7. Clear removes property key completely (no explicit undefined)
+    const clearedList = await harness.service.setExternalExecutable('ext-tool', null);
+    const clearedRecord = clearedList.find((e) => e.id === 'ext-tool');
+    expect(clearedRecord).toBeDefined();
+    expect('externalExecutablePath' in clearedRecord!).toBe(false);
+
+    // Upgrading when unset still omits key
+    const r4Reinstall = await harness.service.install(parseAddonManifest(v4ManifestRaw));
+    expect('externalExecutablePath' in r4Reinstall).toBe(false);
+
+    await harness.service.dispose();
+  });
+
+  it('supports direct-launch and wrapper-mode externalExecutable companions with cwd handling, env injection, and allowedFileNames enforcement', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/tools/luna', { recursive: true });
+    await memFs.writeFile('/tools/luna/LunaTranslator.exe', Buffer.from('MZ'));
+    await memFs.writeFile('/tools/luna/rogue.exe', Buffer.from('MZ'));
+    await memFs.mkdir('/addons/wrap-comp/bin', { recursive: true });
+    await memFs.writeFile('/addons/wrap-comp/bin/wrapper.exe', Buffer.from('MZ'));
+    await memFs.mkdir('/games/rpg-ext', { recursive: true });
+
+    const directManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'direct-comp',
+      name: 'Direct Companion',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Direct launch companion',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'Luna',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+
+    const dummyZip = buildZipBuffer([{ name: 'bin/wrapper.exe', data: Buffer.from('MZ') }]);
+    const wrapperManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'wrap-comp',
+      name: 'Wrapper Companion',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Wrapper companion',
+      engineCompatibility: ['RPGM'],
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'Luna',
+        allowedFileNames: ['LunaTranslator.exe'],
+      },
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/wrap-comp.zip',
+          sha256: sha256Hex(dummyZip),
+          entryPoint: 'bin/wrapper.exe',
+        },
+      ],
+    });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: directManifest.id,
+      version: directManifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/direct-comp',
+      externalExecutablePath: '/tools/luna/LunaTranslator.exe',
+      manifest: directManifest,
+    });
+    await installedStore.upsert({
+      id: wrapperManifest.id,
+      version: wrapperManifest.version,
+      installedAt: '2026-01-02T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/wrap-comp',
+      externalExecutablePath: '/tools/luna/LunaTranslator.exe',
+      manifest: wrapperManifest,
+    });
+
+    const spawned: Array<{ cmd: string; cwd?: string; env?: NodeJS.ProcessEnv }> = [];
+    const companionSupervisor = new CompanionSupervisor({
+      fs: memFs,
+      gracefulShutdownTimeoutMs: 10,
+      killTreeFn: vi.fn(),
+      spawnFn: (cmd, _args, opts) => {
+        spawned.push({ cmd, cwd: opts.cwd, env: opts.env });
+        return createFakeChildProcess(9700 + spawned.length);
+      },
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      companionSupervisor,
+      initialGames: {
+        'g-ext': {
+          folderPath: '/games/rpg-ext',
+          addons: [
+            { addonId: 'direct-comp', enabled: true },
+            { addonId: 'wrap-comp', enabled: true },
+          ],
+        },
+      },
+    });
+
+    await harness.hooks[0].onBeforeLaunch!({
+      gameKey: 'g-ext',
+      exePath: '/games/rpg-ext/Game.exe',
+      launchParams: {
+        command: '/games/rpg-ext/Game.exe',
+        args: [],
+        cwd: '/games/rpg-ext',
+        env: { yumeshelf_external_exe: '/spoofed/evil.exe' },
+        runnerMode: 'native',
+        targetPlatform: 'windows',
+      },
+    });
+
+    expect(spawned).toHaveLength(2);
+    // Direct launch: command is external exe, cwd is dirname(externalExeReal)
+    expect(spawned[0].cmd).toBe('/tools/luna/LunaTranslator.exe');
+    expect(spawned[0].cwd).toBe('/tools/luna');
+    expect(spawned[0].env?.YUMESHELF_EXTERNAL_EXE).toBe('/tools/luna/LunaTranslator.exe');
+    expect(spawned[0].env?.yumeshelf_external_exe).toBeUndefined();
+
+    // Wrapper launch: command is addon wrapper, cwd is addonDir, env has collision-stripped YUMESHELF_EXTERNAL_EXE
+    expect(spawned[1].cmd).toBe('/addons/wrap-comp/bin/wrapper.exe');
+    expect(spawned[1].cwd).toBe('/addons/wrap-comp');
+    expect(spawned[1].env?.YUMESHELF_EXTERNAL_EXE).toBe('/tools/luna/LunaTranslator.exe');
+    expect(spawned[1].env?.yumeshelf_external_exe).toBeUndefined();
+
+    await harness.hooks[0].onSessionTerminated!({ gameKey: 'g-ext' });
+
+    // Tampered installed record violating allowedFileNames rejects handleBeforeLaunch with EXTERNAL_EXECUTABLE_INVALID
+    await installedStore.setExternalExecutablePath('direct-comp', '/tools/luna/rogue.exe');
+    await expect(
+      harness.hooks[0].onBeforeLaunch!({
+        gameKey: 'g-ext',
+        exePath: '/games/rpg-ext/Game.exe',
+        launchParams: {
+          command: '/games/rpg-ext/Game.exe',
+          args: [],
+          cwd: '/games/rpg-ext',
+          env: {},
+          runnerMode: 'native',
+          targetPlatform: 'windows',
+        },
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+
+    await harness.service.dispose();
+  });
+
+  it('supports manifest-only and wrapper-mode externalExecutable tasks with {{externalExe}}, YUMESHELF_EXTERNAL_EXE, cwd handling, and allowedFileNames enforcement', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    await memFs.mkdir('/tools/ocr', { recursive: true });
+    await memFs.writeFile('/tools/ocr/ocr-cli.exe', Buffer.from('MZ'));
+    await memFs.writeFile('/tools/ocr/rogue.exe', Buffer.from('MZ'));
+    await memFs.mkdir('/addons/wrap-task/bin', { recursive: true });
+    await memFs.writeFile('/addons/wrap-task/bin/run-task.exe', Buffer.from('MZ'));
+    await memFs.mkdir('/games/rpg-task', { recursive: true });
+
+    const directTaskManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'direct-task',
+      name: 'Direct Task',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Manifest-only direct task',
+      engineCompatibility: ['RPGM'],
+      category: 'utility',
+      strategy: 'task',
+      externalExecutable: {
+        label: 'OCR CLI',
+        allowedFileNames: ['ocr-cli.exe'],
+      },
+      actions: [
+        {
+          id: 'scan',
+          label: 'Scan',
+          argsTemplate: ['--dir', '{{gameDir}}', '--exe', '{{externalExe}}'],
+        },
+      ],
+    });
+
+    const dummyZip = buildZipBuffer([{ name: 'bin/run-task.exe', data: Buffer.from('MZ') }]);
+    const wrapperTaskManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'wrap-task',
+      name: 'Wrapper Task',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Wrapper task with externalExecutable',
+      engineCompatibility: ['RPGM'],
+      category: 'utility',
+      strategy: 'task',
+      externalExecutable: {
+        label: 'OCR CLI',
+        allowedFileNames: ['ocr-cli.exe'],
+      },
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/wrap-task.zip',
+          sha256: sha256Hex(dummyZip),
+          entryPoint: 'bin/run-task.exe',
+        },
+      ],
+      actions: [
+        {
+          id: 'wrap-scan',
+          label: 'Wrap Scan',
+          argsTemplate: ['--tool', '{{externalExe}}'],
+        },
+      ],
+    });
+
+    const installedStore = new InstalledAddonStore('/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: directTaskManifest.id,
+      version: directTaskManifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/direct-task',
+      externalExecutablePath: '/tools/ocr/ocr-cli.exe',
+      manifest: directTaskManifest,
+    });
+    await installedStore.upsert({
+      id: wrapperTaskManifest.id,
+      version: wrapperTaskManifest.version,
+      installedAt: '2026-01-02T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/addons/wrap-task',
+      externalExecutablePath: '/tools/ocr/ocr-cli.exe',
+      manifest: wrapperTaskManifest,
+    });
+
+    const spawned: Array<{ cmd: string; args: readonly string[]; cwd?: string; env?: NodeJS.ProcessEnv }> = [];
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      killTreeFn: vi.fn(),
+      spawnFn: (cmd, args, opts) => {
+        spawned.push({ cmd, args: [...args], cwd: opts.cwd, env: opts.env });
+        const child = createFakeChildProcess(9800 + spawned.length);
+        setTimeout(() => child.emit('close', 0, null), 5);
+        return child;
+      },
+    });
+
+    const prevCollision = process.env.yumeshelf_external_exe;
+    process.env.yumeshelf_external_exe = '/spoofed/from-env.exe';
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-task': {
+          folderPath: '/games/rpg-task',
+          exePath: '/games/rpg-task/Game.exe',
+          addons: [],
+        },
+      },
+    });
+
+    try {
+      const t1 = await harness.service.enqueueAddonTask({
+        gameKey: 'g-task',
+        addonId: 'direct-task',
+        actionId: 'scan',
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].cmd).toBe('/tools/ocr/ocr-cli.exe');
+      expect(spawned[0].cwd).toBe('/tools/ocr');
+      expect(spawned[0].args).toContain('/tools/ocr/ocr-cli.exe');
+      expect(spawned[0].env?.YUMESHELF_EXTERNAL_EXE).toBe('/tools/ocr/ocr-cli.exe');
+      expect(spawned[0].env?.yumeshelf_external_exe).toBeUndefined();
+      expect(harness.service.listAddonTasks().recent.find((r) => r.taskId === t1.taskId)?.status).toBe(
+        'completed'
+      );
+
+      const t2 = await harness.service.enqueueAddonTask({
+        gameKey: 'g-task',
+        addonId: 'wrap-task',
+        actionId: 'wrap-scan',
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(spawned).toHaveLength(2);
+      expect(spawned[1].cmd).toBe('/addons/wrap-task/bin/run-task.exe');
+      expect(spawned[1].cwd).toBe('/addons/wrap-task');
+      expect(spawned[1].args).toEqual(['--tool', '/tools/ocr/ocr-cli.exe']);
+      expect(spawned[1].env?.YUMESHELF_EXTERNAL_EXE).toBe('/tools/ocr/ocr-cli.exe');
+      expect(spawned[1].env?.yumeshelf_external_exe).toBeUndefined();
+      expect(harness.service.listAddonTasks().recent.find((r) => r.taskId === t2.taskId)?.status).toBe(
+        'completed'
+      );
+
+      // Tampered externalExecutablePath violating allowedFileNames fails the task with EXTERNAL_EXECUTABLE_INVALID
+      await installedStore.setExternalExecutablePath('direct-task', '/tools/ocr/rogue.exe');
+      const t3 = await harness.service.enqueueAddonTask({
+        gameKey: 'g-task',
+        addonId: 'direct-task',
+        actionId: 'scan',
+      });
+      await new Promise((r) => setTimeout(r, 30));
+
+      const failedRec = harness.service.listAddonTasks().recent.find((r) => r.taskId === t3.taskId);
+      expect(failedRec?.status).toBe('failed');
+      if (failedRec?.status === 'failed') {
+        expect(failedRec.errorCode).toBe('EXTERNAL_EXECUTABLE_INVALID');
+      }
+    } finally {
+      if (prevCollision === undefined) {
+        delete process.env.yumeshelf_external_exe;
+      } else {
+        process.env.yumeshelf_external_exe = prevCollision;
+      }
+      await harness.service.dispose();
+    }
+  });
 });

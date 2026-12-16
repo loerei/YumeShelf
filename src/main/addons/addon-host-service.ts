@@ -23,6 +23,7 @@ import {
   resolveContainedAddonDataPath,
   resolveRegistryUrlFromEnv,
   safeFetch,
+  validateExternalExecutablePath,
   validateTaskActionInputs,
   type AddonCatalogUpdateSummary,
   type AddonCredentialField,
@@ -74,6 +75,7 @@ const RESERVED_COMPANION_HOST_ENV_KEYS = new Set([
   'YUMESHELF_GAME_KEY',
   'YUMESHELF_HOST_PID',
   'YUMESHELF_ADDON_DATA_DIR',
+  'YUMESHELF_EXTERNAL_EXE',
 ]);
 
 const SENSITIVE_LOG_KEYS = new Set([
@@ -796,14 +798,23 @@ export class AddonHostService {
             YUMESHELF_GAME_KEY: context.gameKey,
             YUMESHELF_HOST_PID: String(process.pid),
             YUMESHELF_ADDON_DATA_DIR: addonDataDir,
+            ...(compRecord?.externalExecutablePath !== undefined
+              ? { YUMESHELF_EXTERNAL_EXE: compRecord.externalExecutablePath }
+              : {}),
           };
 
           await this.companionSupervisor.launch(context.gameKey, {
             addonId: comp.addonId,
             addonDir: comp.addonDir,
-            entryPoint: comp.entryPoint,
+            ...(comp.entryPoint !== undefined ? { entryPoint: comp.entryPoint } : {}),
+            ...(compRecord?.externalExecutablePath !== undefined
+              ? { externalExecutablePath: compRecord.externalExecutablePath }
+              : {}),
+            ...(comp.externalExecutableSpec !== undefined
+              ? { externalExecutableSpec: comp.externalExecutableSpec }
+              : {}),
             args: comp.args,
-            cwd: comp.addonDir,
+            ...(comp.entryPoint !== undefined ? { cwd: comp.addonDir } : {}),
             env: companionEnv,
           });
         }
@@ -1167,6 +1178,9 @@ export class AddonHostService {
             pinned: existing.pinned,
             autoUpdate: existing.autoUpdate,
             installedAt: existing.installedAt,
+            ...(existing.externalExecutablePath !== undefined
+              ? { externalExecutablePath: existing.externalExecutablePath }
+              : {}),
           };
           await this.installedStore.upsert(finalRecord);
         }
@@ -1258,6 +1272,9 @@ export class AddonHostService {
           pinned: existing.pinned,
           autoUpdate: existing.autoUpdate,
           installedAt: existing.installedAt,
+          ...(existing.externalExecutablePath !== undefined
+            ? { externalExecutablePath: existing.externalExecutablePath }
+            : {}),
         };
         await this.installedStore.upsert(preserved);
         return preserved;
@@ -1338,6 +1355,49 @@ export class AddonHostService {
 
     return this.enqueueForAddon(addonId, async () => {
       const envelope = await this.installedStore.setAutoUpdate(addonId, autoUpdate);
+      return [...envelope.addons];
+    });
+  }
+
+  public async setExternalExecutable(
+    addonId: string,
+    exePath: string | null
+  ): Promise<InstalledAddonRecord[]> {
+    assertValidAddonId(addonId);
+    if (exePath !== null && typeof exePath !== 'string') {
+      throw new Error('Invalid external executable path: expected string or null');
+    }
+
+    return this.enqueueForAddon(addonId, async () => {
+      if (exePath === null) {
+        const envelope = await this.installedStore.setExternalExecutablePath(addonId, null);
+        return [...envelope.addons];
+      }
+
+      const existing = (await this.installedStore.load()).addons.find(
+        (entry) => entry.id === addonId
+      );
+      if (!existing || !existing.manifest) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_INVALID',
+          `Add-on "${addonId}" is not installed`,
+          { addonId }
+        );
+      }
+      if (!existing.manifest.externalExecutable) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_INVALID',
+          `Add-on "${addonId}" does not declare externalExecutable`,
+          { addonId }
+        );
+      }
+
+      const validatedPath = await validateExternalExecutablePath(
+        this.fs,
+        exePath,
+        existing.manifest.externalExecutable
+      );
+      const envelope = await this.installedStore.setExternalExecutablePath(addonId, validatedPath);
       return [...envelope.addons];
     });
   }
@@ -1449,6 +1509,9 @@ export class AddonHostService {
         pinned: existing.pinned,
         autoUpdate: existing.autoUpdate,
         installedAt: existing.installedAt,
+        ...(existing.externalExecutablePath !== undefined
+          ? { externalExecutablePath: existing.externalExecutablePath }
+          : {}),
       };
       await this.installedStore.upsert(preserved);
       return preserved;
@@ -1875,9 +1938,14 @@ export class AddonHostService {
 
     const validatedInputs = validateTaskActionInputs(action.inputSchema, params.inputs);
 
+    const variants = record.manifest.variants;
     const variantIndex = this.selectVariantIndex(record) ?? 0;
-    const variant = record.manifest.variants?.[variantIndex];
-    if (!variant || !variant.entryPoint) {
+    const variant = variants?.[variantIndex];
+    const hasExternalExeSpec = record.manifest.externalExecutable !== undefined;
+    if (
+      (variants && variants.length > 0 && !variant) ||
+      (!hasExternalExeSpec && !variant?.entryPoint)
+    ) {
       throw new AddonError(
         'VARIANT_NOT_FOUND',
         `No runnable variant found for add-on "${params.addonId}"`,
@@ -1928,6 +1996,9 @@ export class AddonHostService {
         gameKey: params.gameKey,
         addonDir,
         addonDataDir,
+        ...(record.externalExecutablePath !== undefined
+          ? { externalExe: record.externalExecutablePath }
+          : {}),
       },
       actionInputs: validatedInputs,
       addonSettings: gameAddonCfg?.settings,
@@ -1966,11 +2037,15 @@ export class AddonHostService {
 
     const taskBaseEnv: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(taskBaseEnv)) {
-      if (key.toUpperCase() === 'YUMESHELF_ADDON_DATA_DIR') {
+      const upper = key.toUpperCase();
+      if (upper === 'YUMESHELF_ADDON_DATA_DIR' || upper === 'YUMESHELF_EXTERNAL_EXE') {
         delete taskBaseEnv[key];
       }
     }
     taskBaseEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+    if (record.externalExecutablePath !== undefined) {
+      taskBaseEnv.YUMESHELF_EXTERNAL_EXE = record.externalExecutablePath;
+    }
 
     return this.taskRunner.enqueue({
       gameKey: params.gameKey,
@@ -1980,9 +2055,15 @@ export class AddonHostService {
       actionId: action.id,
       actionLabel: action.label,
       addonDir,
-      entryPoint: variant.entryPoint,
+      ...(variant?.entryPoint !== undefined ? { entryPoint: variant.entryPoint } : {}),
+      ...(record.externalExecutablePath !== undefined
+        ? { externalExecutablePath: record.externalExecutablePath }
+        : {}),
+      ...(record.manifest.externalExecutable !== undefined
+        ? { externalExecutableSpec: record.manifest.externalExecutable }
+        : {}),
       args,
-      cwd: addonDir,
+      ...(variant?.entryPoint !== undefined ? { cwd: addonDir } : {}),
       env: taskBaseEnv,
       ...(action.progressFormat !== undefined ? { progressFormat: action.progressFormat } : {}),
       ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
@@ -2015,11 +2096,15 @@ export class AddonHostService {
               }
               const safeCredEnv: Record<string, string> = {};
               for (const [key, val] of Object.entries(resolved.env)) {
-                if (key.toUpperCase() !== 'YUMESHELF_ADDON_DATA_DIR') {
+                const upper = key.toUpperCase();
+                if (upper !== 'YUMESHELF_ADDON_DATA_DIR' && upper !== 'YUMESHELF_EXTERNAL_EXE') {
                   safeCredEnv[key] = val;
                 }
               }
               safeCredEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+              if (record.externalExecutablePath !== undefined) {
+                safeCredEnv.YUMESHELF_EXTERNAL_EXE = record.externalExecutablePath;
+              }
               return { env: safeCredEnv, secretValues: resolved.secretValues };
             },
           }

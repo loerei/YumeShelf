@@ -95,6 +95,12 @@ function createHarness(overrides: {
     setAutoUpdate: vi.fn(async (addonId: string, autoUpdate: boolean) => [
       { ...createSampleRecord(addonId), autoUpdate },
     ]),
+    setExternalExecutable: vi.fn(async (addonId: string, exePath: string | null) => [
+      {
+        ...createSampleRecord(addonId),
+        ...(exePath !== null ? { externalExecutablePath: exePath } : {}),
+      },
+    ]),
     setGameAddonConfig: vi.fn(async (_gameKey: string, config: GameAddonConfig) => [config]),
     removeGameAddonConfig: vi.fn(async () => []),
     getDoc: vi.fn(async () => '# Sample Doc'),
@@ -979,5 +985,92 @@ describe('AddonsIpcController', () => {
     await expect(
       handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon', { removeData: true, extra: 1 })
     ).rejects.toThrow('Disallowed property');
+  });
+
+  it('handles addons:pick-external-executable and addons:clear-external-executable with dialog validation and senderFrame checks', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const updatedRecords = [
+      {
+        id: 'luna-addon',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        pinned: false,
+        autoUpdate: true,
+        externalExecutablePath: 'C:/Tools/LunaTranslator.exe',
+      },
+    ];
+    const clearedRecords = [
+      {
+        id: 'luna-addon',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        pinned: false,
+        autoUpdate: true,
+      },
+    ];
+
+    const showOpenDialog = vi
+      .fn()
+      .mockResolvedValueOnce({ canceled: false, filePaths: ['C:/Tools/LunaTranslator.exe'] })
+      .mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      .mockRejectedValueOnce(new Error('dialog crashed at C:\\Users\\Alice\\tools'));
+
+    const setExternalExecutable = vi.fn(async (_addonId: string, exePath: string | null) =>
+      exePath === null ? clearedRecords : updatedRecords
+    );
+
+    const { handlers } = createHarness({
+      dialog: { showOpenDialog },
+      addonHostService: { setExternalExecutable },
+    });
+
+    const mockEvt = createMockEvent();
+    const evilEvt = createMockEvent({ frameUrl: 'https://evil.example.com' });
+
+    // Rejects untrusted senderFrame
+    await expect(
+      handlers.get('addons:pick-external-executable')!(evilEvt.event, 'luna-addon')
+    ).rejects.toThrow();
+    await expect(
+      handlers.get('addons:clear-external-executable')!(evilEvt.event, 'luna-addon')
+    ).rejects.toThrow();
+
+    // 1. Successful pick
+    const pickRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(pickRes).toEqual({
+      cancelled: false,
+      path: 'C:/Tools/LunaTranslator.exe',
+      installed: updatedRecords,
+    });
+    expect(setExternalExecutable).toHaveBeenCalledWith('luna-addon', 'C:/Tools/LunaTranslator.exe');
+
+    // 2. Cancelled dialog
+    const cancelRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(cancelRes).toEqual({ cancelled: true });
+
+    // 3. Dialog rejection logs sanitized cause chain and returns cancelled: true
+    const errRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(errRes).toEqual({ cancelled: true });
+    expect(warnSpy).toHaveBeenCalled();
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('Alice');
+
+    // 4. Clear binding
+    const clearRes = await handlers.get('addons:clear-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(clearRes).toEqual(clearedRecords);
+    expect(setExternalExecutable).toHaveBeenLastCalledWith('luna-addon', null);
   });
 });

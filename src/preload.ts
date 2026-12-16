@@ -176,6 +176,10 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('addons:set-pin', { addonId, pinned }),
     setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) =>
         ipcRenderer.invoke('addons:set-auto-update', { addonId, autoUpdate }),
+    pickAddonExternalExecutable: (addonId: string) =>
+        ipcRenderer.invoke('addons:pick-external-executable', addonId),
+    clearAddonExternalExecutable: (addonId: string) =>
+        ipcRenderer.invoke('addons:clear-external-executable', addonId),
     setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
         ipcRenderer.invoke('addons:set-game-config', { gameKey, config }),
     removeGameAddonConfig: (gameKey: string, addonId: string) =>

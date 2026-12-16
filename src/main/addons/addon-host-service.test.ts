@@ -22,7 +22,9 @@ import {
   isAddonError,
   parseAddonManifest,
   type AddonManifest,
+  type AddonTaskRecord,
   type GameAddonConfig,
+  type TaskSpawnFn,
 } from '@yumeshelf/addons';
 import type { SessionLifecycleHook } from '../playtime-session-manager';
 import {
@@ -3792,5 +3794,533 @@ describe('AddonHostService uninstall credential clear adapter', () => {
     );
 
     await harness.service.dispose();
+  });
+});
+
+function makeNodeTaskManifest(
+  zipBuf: Buffer,
+  overrides: Record<string, unknown> = {}
+): AddonManifest {
+  const id = typeof overrides.id === 'string' ? overrides.id : 'node-task-addon';
+  return parseAddonManifest({
+    manifestVersion: 1,
+    id,
+    name: `Node Task ${id}`,
+    version: '1.0.0',
+    author: 'YumeShelf',
+    description: 'Node runtime task add-on',
+    engineCompatibility: ['RPGM'],
+    category: 'translation',
+    strategy: 'task',
+    variants: [
+      {
+        id: 'default',
+        downloadUrl: `https://addons.example.com/${id}.zip`,
+        sha256: sha256Hex(zipBuf),
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+      },
+    ],
+    configSchema: [
+      {
+        key: 'provider',
+        label: 'Provider',
+        type: 'string',
+        default: 'openai',
+        required: false,
+      },
+      {
+        key: 'model',
+        label: 'Model',
+        type: 'string',
+        required: false,
+      },
+      {
+        key: 'batchSize',
+        label: 'Batch Size',
+        type: 'number',
+        default: 16,
+        required: false,
+      },
+    ],
+    actions: [
+      {
+        id: 'translate',
+        label: 'Translate',
+        argsTemplate: [
+          'run',
+          '--game',
+          '{{gameDir}}',
+          '--provider',
+          '{{provider}}',
+          '--model',
+          '{{model}}',
+          '--batch',
+          '{{batchSize}}',
+        ],
+        progressFormat: 'json-stream',
+        mutatesGameFiles: false,
+        cancellable: true,
+      },
+    ],
+    ...overrides,
+  });
+}
+
+async function seedInstalledNodeTaskAddon(
+  memFs: InMemoryAddonFileSystem,
+  manifest: AddonManifest
+): Promise<InstalledAddonStore> {
+  const addonDir = `/addons/${manifest.id}`;
+  await memFs.mkdir(`${addonDir}/dist`, { recursive: true });
+  await memFs.writeFileAtomic(`${addonDir}/dist/cli.mjs`, Buffer.from('console.log("ok");\n'));
+  const store = new InstalledAddonStore('/addons/installed.json', memFs);
+  await store.upsert({
+    id: manifest.id,
+    version: manifest.version,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    pinned: false,
+    autoUpdate: true,
+    installDir: addonDir,
+    manifest,
+  });
+  return store;
+}
+
+function createSessionMemoryVault(): AddonCredentialVault {
+  return new AddonCredentialVault({
+    safeStorage: {
+      isEncryptionAvailable: () => false,
+      encryptString: () => Buffer.alloc(0),
+      decryptString: () => '',
+    },
+    credentialsFilePath: '/addons/credentials.enc',
+  });
+}
+
+describe('AddonHostService runtime: "node" task integration', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('forwards nodeExecutablePath, scrubs inherited Node env vars, interpolates configSchema defaults/optionals without saved gameRecord.addons, and completes cleanly on close(0, null)', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'dist/cli.mjs', data: Buffer.from('console.log(1);') }]);
+    const manifest = makeNodeTaskManifest(zipBuf, {
+      credentialsSchema: [
+        {
+          key: 'optional_token',
+          label: 'Optional Token',
+          envVar: 'OPT_TOKEN',
+          required: false,
+        },
+      ],
+    });
+    const installedStore = await seedInstalledNodeTaskAddon(memFs, manifest);
+    const expectedEntryReal = await memFs.realpath(`/addons/${manifest.id}/dist/cli.mjs`);
+    const credentialVault = createSessionMemoryVault();
+
+    const prevEnvSnapshot = { ...process.env };
+    const spawnCalls: Array<{
+      command: string;
+      args: readonly string[];
+      env?: NodeJS.ProcessEnv;
+    }> = [];
+    let activeChild: (ChildProcess & EventEmitter) | undefined;
+    let childSettled = false;
+    const spawnDeferred = createDeferred<ChildProcess & EventEmitter>();
+    const terminalDeferred = createDeferred<AddonTaskRecord>();
+    const warnSpy = vi.fn();
+
+    const mockSpawn: TaskSpawnFn = (command, args, opts) => {
+      spawnCalls.push({ command, args, env: opts.env });
+      const child = createMockTaskChild(5101);
+      activeChild = child;
+      spawnDeferred.resolve(child);
+      return child;
+    };
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      nodeExecutablePath: '/custom/electron-runtime',
+      taskSpawnFn: mockSpawn,
+      taskKillTreeFn: vi.fn(),
+      logger: { warn: warnSpy },
+      getBaseEnv: () => ({
+        Node_Options: '--require /evil.js',
+        NODE_EXTRA_CA_CERTS: '/evil.pem',
+        ELECTRON_RUN_AS_NODE: '0',
+        SAFE_HOST_VAR: 'keep',
+      }),
+      initialGames: {
+        'g-node': { folderPath: '/games/rpg-node' },
+      },
+    });
+
+    harness.service.onTaskEvent((ev) => {
+      if (
+        ev.task.status === 'completed' ||
+        ev.task.status === 'failed' ||
+        ev.task.status === 'cancelled'
+      ) {
+        childSettled = true;
+        terminalDeferred.resolve(ev.task);
+      }
+    });
+
+    try {
+      const enqueued = await harness.service.enqueueAddonTask({
+        gameKey: 'g-node',
+        addonId: manifest.id,
+        actionId: 'translate',
+      });
+      const child = await spawnDeferred.promise;
+
+      expect(spawnCalls).toHaveLength(1);
+      expect(spawnCalls[0].command).toBe('/custom/electron-runtime');
+      expect(spawnCalls[0].args).toEqual([
+        expectedEntryReal,
+        'run',
+        '--game',
+        '/games/rpg-node',
+        '--provider',
+        'openai',
+        '--batch',
+        '16',
+      ]);
+      expect(spawnCalls[0].env?.ELECTRON_RUN_AS_NODE).toBe('1');
+      expect(spawnCalls[0].env?.SAFE_HOST_VAR).toBe('keep');
+      expect(spawnCalls[0].env?.Node_Options).toBeUndefined();
+      expect(spawnCalls[0].env?.NODE_OPTIONS).toBeUndefined();
+      expect(spawnCalls[0].env?.NODE_EXTRA_CA_CERTS).toBeUndefined();
+      expect(spawnCalls[0].env?.OPT_TOKEN).toBeUndefined();
+      expect(process.env).toEqual(prevEnvSnapshot);
+
+      child.emit('close', 0, null);
+      const terminal = await terminalDeferred.promise;
+      expect(terminal.taskId).toBe(enqueued.taskId);
+      expect(terminal.status).toBe('completed');
+    } finally {
+      if (activeChild && !childSettled) {
+        activeChild.emit('close', 0, null);
+      }
+      await harness.service.dispose();
+    }
+  });
+
+  it('rejects unset required credential with CREDENTIAL_MISSING without spawning and injects configured credentials while scrubbing inherited Node env vars', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'dist/cli.mjs', data: Buffer.from('console.log(1);') }]);
+    const manifest = makeNodeTaskManifest(zipBuf, {
+      id: 'node-cred-addon',
+      credentialsSchema: [
+        {
+          key: 'api_key',
+          label: 'API Key',
+          envVar: 'TRANSLATOR_API_KEY',
+          required: true,
+        },
+        {
+          key: 'optional_org',
+          label: 'Optional Org',
+          envVar: 'TRANSLATOR_ORG',
+          required: false,
+        },
+      ],
+    });
+    const installedStore = await seedInstalledNodeTaskAddon(memFs, manifest);
+    const credentialVault = createSessionMemoryVault();
+
+    const prevEnvSnapshot = { ...process.env };
+    const spawnCalls: Array<{
+      command: string;
+      args: readonly string[];
+      env?: NodeJS.ProcessEnv;
+    }> = [];
+    let activeChild: (ChildProcess & EventEmitter) | undefined;
+    let childSettled = false;
+    const spawnDeferred = createDeferred<ChildProcess & EventEmitter>();
+    const terminalDeferred = createDeferred<AddonTaskRecord>();
+
+    const mockSpawn = vi.fn<TaskSpawnFn>((command, args, opts) => {
+      spawnCalls.push({ command, args, env: opts.env });
+      const child = createMockTaskChild(5201);
+      activeChild = child;
+      spawnDeferred.resolve(child);
+      return child;
+    });
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      nodeExecutablePath: '/custom/electron-runtime',
+      taskSpawnFn: mockSpawn,
+      taskKillTreeFn: vi.fn(),
+      logger: { warn: vi.fn() },
+      getBaseEnv: () => ({
+        Node_Options: '--require /evil.js',
+        NODE_EXTRA_CA_CERTS: '/evil.pem',
+        ELECTRON_RUN_AS_NODE: '0',
+        SAFE_HOST_VAR: 'keep',
+      }),
+      initialGames: {
+        'g-cred': { folderPath: '/games/rpg-cred' },
+      },
+    });
+
+    harness.service.onTaskEvent((ev) => {
+      if (
+        ev.task.status === 'completed' ||
+        ev.task.status === 'failed' ||
+        ev.task.status === 'cancelled'
+      ) {
+        childSettled = true;
+        terminalDeferred.resolve(ev.task);
+      }
+    });
+
+    try {
+      await expect(
+        harness.service.enqueueAddonTask({
+          gameKey: 'g-cred',
+          addonId: manifest.id,
+          actionId: 'translate',
+        })
+      ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_MISSING');
+      expect(mockSpawn).not.toHaveBeenCalled();
+
+      const secretValue = 'sk-host-secret-9999';
+      await credentialVault.setCredential(manifest.id, 'api_key', secretValue);
+
+      await harness.service.enqueueAddonTask({
+        gameKey: 'g-cred',
+        addonId: manifest.id,
+        actionId: 'translate',
+      });
+      const child = await spawnDeferred.promise;
+
+      expect(mockSpawn).toHaveBeenCalledTimes(1);
+      expect(spawnCalls[0].env?.TRANSLATOR_API_KEY).toBe(secretValue);
+      expect(spawnCalls[0].env?.TRANSLATOR_ORG).toBeUndefined();
+      expect(spawnCalls[0].env?.ELECTRON_RUN_AS_NODE).toBe('1');
+      expect(spawnCalls[0].env?.SAFE_HOST_VAR).toBe('keep');
+      expect(spawnCalls[0].env?.Node_Options).toBeUndefined();
+      expect(spawnCalls[0].env?.NODE_OPTIONS).toBeUndefined();
+      expect(spawnCalls[0].env?.NODE_EXTRA_CA_CERTS).toBeUndefined();
+      expect(process.env).toEqual(prevEnvSnapshot);
+
+      child.emit('close', 0, null);
+      const terminal = await terminalDeferred.promise;
+      expect(terminal.status).toBe('completed');
+    } finally {
+      if (activeChild && !childSettled) {
+        activeChild.emit('close', 0, null);
+      }
+      await harness.service.dispose();
+    }
+  });
+
+  it('redacts configured secrets in stdout json-stream progress, non-zero stderr failure, and structured Task execution failed warnSpy metadata', async () => {
+    const secretValue = 'sk-host-secret-9999';
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'dist/cli.mjs', data: Buffer.from('console.log(1);') }]);
+    const manifest = makeNodeTaskManifest(zipBuf, {
+      id: 'node-redact-addon',
+      credentialsSchema: [
+        {
+          key: 'api_key',
+          label: 'API Key',
+          envVar: 'TRANSLATOR_API_KEY',
+          required: true,
+        },
+      ],
+    });
+    const installedStore = await seedInstalledNodeTaskAddon(memFs, manifest);
+    const credentialVault = createSessionMemoryVault();
+    await credentialVault.setCredential(manifest.id, 'api_key', secretValue);
+
+    let activeChild: (ChildProcess & EventEmitter) | undefined;
+    let childSettled = false;
+    const spawnDeferred = createDeferred<ChildProcess & EventEmitter>();
+    const progressDeferred = createDeferred<string>();
+    const terminalDeferred = createDeferred<AddonTaskRecord>();
+    const warnSpy = vi.fn();
+
+    const mockSpawn: TaskSpawnFn = () => {
+      const child = createMockTaskChild(5301);
+      activeChild = child;
+      spawnDeferred.resolve(child);
+      return child;
+    };
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      nodeExecutablePath: '/custom/electron-runtime',
+      taskSpawnFn: mockSpawn,
+      taskKillTreeFn: vi.fn(),
+      logger: { warn: warnSpy },
+      getBaseEnv: () => ({
+        Node_Options: '--require /evil.js',
+        NODE_EXTRA_CA_CERTS: '/evil.pem',
+        ELECTRON_RUN_AS_NODE: '0',
+        SAFE_HOST_VAR: 'keep',
+      }),
+      initialGames: {
+        'g-redact': { folderPath: '/games/rpg-redact' },
+      },
+    });
+
+    harness.service.onTaskEvent((ev) => {
+      if (ev.task.status === 'running' && ev.task.step !== null) {
+        progressDeferred.resolve(ev.task.step);
+      }
+      if (
+        ev.task.status === 'completed' ||
+        ev.task.status === 'failed' ||
+        ev.task.status === 'cancelled'
+      ) {
+        childSettled = true;
+        terminalDeferred.resolve(ev.task);
+      }
+    });
+
+    try {
+      warnSpy.mockClear();
+      const failedTask = await harness.service.enqueueAddonTask({
+        gameKey: 'g-redact',
+        addonId: manifest.id,
+        actionId: 'translate',
+      });
+      const child = await spawnDeferred.promise;
+
+      (child.stdout as PassThrough).write(`{"percent": 40, "step": "key=${secretValue}"}\n`);
+      const runningStep = await progressDeferred.promise;
+      expect(runningStep).toContain('[REDACTED]');
+      expect(runningStep).not.toContain(secretValue);
+
+      (child.stderr as PassThrough).write(
+        `Fatal failure key=${secretValue} at C:\\Users\\alice\\game\\data.json\n`
+      );
+      child.emit('close', 1, null);
+
+      const terminal = await terminalDeferred.promise;
+      expect(terminal.status).toBe('failed');
+      if (terminal.status === 'failed') {
+        expect(terminal.errorMessage).toContain('[REDACTED]');
+        expect(terminal.errorMessage).not.toContain(secretValue);
+        expect(terminal.errorMessage).not.toContain('alice');
+      }
+
+      const failWarnCall = warnSpy.mock.calls.find(
+        ([msg, meta]) =>
+          msg === 'Task execution failed' &&
+          meta !== null &&
+          typeof meta === 'object' &&
+          (meta as Record<string, unknown>).taskId === failedTask.taskId
+      );
+      expect(failWarnCall).toBeDefined();
+      const meta = failWarnCall?.[1] as Record<string, unknown>;
+      expect(meta.operation).toBe('task.run');
+      expect(meta.runtime).toBe('node');
+      expect(meta.exitCode).toBe(1);
+      expect(meta.signal).toBeNull();
+      expect(meta.finishedAt).toBe(1_700_000_000_000);
+      expect(typeof meta.error).toBe('string');
+      expect(meta.error as string).toContain('[REDACTED]');
+      expect(meta.error as string).toContain('<USER_DIR>');
+      const serializedMeta = JSON.stringify(meta);
+      expect(serializedMeta).not.toContain(secretValue);
+      expect(serializedMeta).not.toContain('alice');
+    } finally {
+      if (activeChild && !childSettled) {
+        activeChild.emit('close', 1, null);
+      }
+      await harness.service.dispose();
+    }
+  });
+
+  it('cancels a live runtime: "node" task through the injected taskKillTreeFn DI seam without overriding options.taskRunner', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const zipBuf = buildZipBuffer([{ name: 'dist/cli.mjs', data: Buffer.from('console.log(1);') }]);
+    const manifest = makeNodeTaskManifest(zipBuf, { id: 'node-cancel-addon' });
+    const installedStore = await seedInstalledNodeTaskAddon(memFs, manifest);
+    const credentialVault = createSessionMemoryVault();
+
+    let activeChild: (ChildProcess & EventEmitter) | undefined;
+    let childSettled = false;
+    const spawnDeferred = createDeferred<ChildProcess & EventEmitter>();
+    const terminalDeferred = createDeferred<AddonTaskRecord>();
+    const taskKillTreeFn = vi.fn(async (_pid: number) => {
+      activeChild?.emit('close', null, 'SIGKILL');
+    });
+    const mockSpawn: TaskSpawnFn = (command) => {
+      if (command === 'taskkill') {
+        const killer = createMockTaskChild(9999);
+        queueMicrotask(() => killer.emit('close', 0, null));
+        return killer;
+      }
+      const child = createMockTaskChild(5432);
+      activeChild = child;
+      spawnDeferred.resolve(child);
+      return child;
+    };
+
+    const harness = createMemoryHarness({
+      fs: memFs,
+      installedStore,
+      credentialVault,
+      nodeExecutablePath: '/custom/electron-runtime',
+      taskSpawnFn: mockSpawn,
+      taskKillTreeFn,
+      logger: { warn: vi.fn() },
+      getBaseEnv: () => ({
+        Node_Options: '--require /evil.js',
+        NODE_EXTRA_CA_CERTS: '/evil.pem',
+        ELECTRON_RUN_AS_NODE: '0',
+        SAFE_HOST_VAR: 'keep',
+      }),
+      initialGames: {
+        'g-cancel': { folderPath: '/games/rpg-cancel' },
+      },
+    });
+
+    harness.service.onTaskEvent((ev) => {
+      if (
+        ev.task.status === 'completed' ||
+        ev.task.status === 'failed' ||
+        ev.task.status === 'cancelled'
+      ) {
+        childSettled = true;
+        terminalDeferred.resolve(ev.task);
+      }
+    });
+
+    try {
+      const enqueued = await harness.service.enqueueAddonTask({
+        gameKey: 'g-cancel',
+        addonId: manifest.id,
+        actionId: 'translate',
+      });
+      await spawnDeferred.promise;
+
+      const cancelled = await harness.service.cancelAddonTask(enqueued.taskId);
+      const terminal = await terminalDeferred.promise;
+
+      expect(cancelled).toBe(true);
+      expect(taskKillTreeFn).toHaveBeenCalledTimes(1);
+      expect(taskKillTreeFn).toHaveBeenCalledWith(5432);
+      expect(terminal.status).toBe('cancelled');
+      expect(harness.service.listAddonTasks().active).toBeNull();
+    } finally {
+      if (activeChild && !childSettled) {
+        activeChild.emit('close', 0, null);
+      }
+      await harness.service.dispose();
+    }
   });
 });

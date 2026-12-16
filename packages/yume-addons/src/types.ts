@@ -81,8 +81,11 @@ export type CompositeVariantAsset = AddonVariantAsset & {
   readonly companionArgs?: readonly string[];
 };
 
+export type AddonTaskRuntime = 'native' | 'node';
+
 export type TaskVariantAsset = AddonVariantAsset & {
   readonly entryPoint?: string;
+  readonly runtime?: AddonTaskRuntime;
 };
 
 export type AddonActionProgressFormat = 'json-stream' | 'percent' | 'regex';

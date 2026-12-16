@@ -224,6 +224,7 @@ export {
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type AddonTaskRuntime,
   type AddonVariantAsset,
   type CompanionVariantAsset,
   type CompositeVariantAsset,

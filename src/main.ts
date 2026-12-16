@@ -214,7 +214,8 @@ const addonHostService = new AddonHostService({
     appVersion: app.getVersion(),
     libraryState,
     playtimeSessionManager,
-    credentialVault: addonCredentialVault
+    credentialVault: addonCredentialVault,
+    nodeExecutablePath: process.execPath
 });
 
 logBootDiagnostics(app);

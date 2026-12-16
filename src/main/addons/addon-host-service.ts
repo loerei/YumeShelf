@@ -104,6 +104,7 @@ export interface AddonHostServiceOptions {
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
   readonly taskRunner?: TaskRunnerService;
+  readonly nodeExecutablePath?: string;
   readonly taskSpawnFn?: TaskSpawnFn;
   readonly taskKillTreeFn?: KillTreeFn;
   readonly getBaseEnv?: () => Readonly<Record<string, string | undefined>>;
@@ -317,6 +318,9 @@ export class AddonHostService {
         nowFn: this.nowFn,
         logger: this.logger,
         redactOutput: (line) => sanitizeUserPaths(line),
+        ...(options.nodeExecutablePath !== undefined
+          ? { nodeExecutablePath: options.nodeExecutablePath }
+          : {}),
         ...(options.taskSpawnFn !== undefined ? { spawnFn: options.taskSpawnFn } : {}),
         ...(options.taskKillTreeFn !== undefined ? { killTreeFn: options.taskKillTreeFn } : {}),
         ...(options.getBaseEnv !== undefined ? { getBaseEnv: options.getBaseEnv } : {}),

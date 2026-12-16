@@ -27,7 +27,7 @@ Add structural task-spawner, kill-tree, and `getBaseEnv` DI seams to `AddonHostS
     ```
   - Forward `taskSpawnFn` and `taskKillTreeFn` into the default `new TaskRunnerService({ ... })` constructor (`src/main/addons/addon-host-service.ts:307-315`), and forward `...(options.getBaseEnv !== undefined ? { getBaseEnv: options.getBaseEnv } : {})` into **both** the default `new TaskRunnerService({ ... })` constructor and `new AddonSessionCoordinator({ ... })` (`src/main/addons/addon-host-service.ts:418-463`).
 
-- [ ] 2. **Expose `nodeExecutablePath` on `AddonHostService` and Pass from `src/main.ts` ($B$)**:
+- [x] 2. **Expose `nodeExecutablePath` on `AddonHostService` and Pass from `src/main.ts` ($B$)**:
   - **Files:** **[MODIFY]** [addon-host-service.ts](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts), **[MODIFY]** [main.ts](file:///d:/Projects/YumeShelf/src/main.ts)
   - Add `readonly nodeExecutablePath?: string;` to `AddonHostServiceOptions` and forward it alongside the structural seams into the default `TaskRunnerService` constructor:
     ```ts

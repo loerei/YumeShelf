@@ -32,6 +32,8 @@ type AddonsTestElectronAPI = Pick<
   | 'uninstallAddon'
   | 'setAddonPinned'
   | 'setAddonAutoUpdate'
+  | 'pickAddonExternalExecutable'
+  | 'clearAddonExternalExecutable'
   | 'setGameAddonConfig'
   | 'removeGameAddonConfig'
   | 'onAddonInstallProgress'
@@ -129,6 +131,8 @@ function createMockAddonsApi(
     uninstallAddon: vi.fn(async () => ({ ok: true as const })),
     setAddonPinned: vi.fn(async () => []),
     setAddonAutoUpdate: vi.fn(async () => []),
+    pickAddonExternalExecutable: vi.fn(async () => ({ cancelled: true as const })),
+    clearAddonExternalExecutable: vi.fn(async () => []),
     setGameAddonConfig: vi.fn(async (_gameKey: string, config: GameAddonConfig) => [config]),
     removeGameAddonConfig: vi.fn(async () => []),
     onAddonInstallProgress: vi.fn((cb) => {
@@ -1673,6 +1677,107 @@ describe('AddonsManagerModal', () => {
     expect(api.uninstallAddon).toHaveBeenCalledWith('addon-second');
     expect(document.activeElement).toBe(screen.getByTestId('addons-installed-empty'));
   });
+
+  it('wires externalExecutable browse/clear in AddonDetailView and reports sanitized EXTERNAL_EXECUTABLE_INVALID errors while clearing pending state', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const showToast = vi.fn();
+
+    const extManifest = makeManifest({
+      id: 'luna-ext',
+      name: 'LunaTranslator',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator Executable',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+    const unboundRecord = makeInstalled({ id: 'luna-ext', manifest: extManifest });
+    const boundRecord = makeInstalled({
+      id: 'luna-ext',
+      manifest: extManifest,
+      externalExecutablePath: 'C:/Tools/Luna/LunaTranslator.exe',
+    });
+
+    const pickDeferred = createDeferred<
+      | { readonly cancelled: true }
+      | { readonly cancelled: false; readonly path: string; readonly installed: InstalledAddonRecord[] }
+    >();
+
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => [unboundRecord]),
+      pickAddonExternalExecutable: vi
+        .fn()
+        .mockImplementationOnce(() => pickDeferred.promise)
+        .mockResolvedValueOnce({
+          cancelled: false as const,
+          path: 'C:/Tools/Luna/LunaTranslator.exe',
+          installed: [boundRecord],
+        }),
+      clearAddonExternalExecutable: vi.fn(async () => [unboundRecord]),
+    });
+
+    render(
+      <OverlayProvider>
+        <LibraryStateProvider>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            initialTab="installed"
+            electronAPI={api}
+            showToast={showToast}
+          />
+        </LibraryStateProvider>
+      </OverlayProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open detail view for luna-ext
+    fireEvent.click(screen.getByTestId('installed-row-luna-ext'));
+    const browseBtn = screen.getByTestId('addon-external-exe-browse');
+
+    // 1. Trigger Browse -> enters pending aria-disabled state -> rejects with EXTERNAL_EXECUTABLE_INVALID
+    fireEvent.click(browseBtn);
+    expect(browseBtn).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      pickDeferred.reject(
+        new Error('EXTERNAL_EXECUTABLE_INVALID: Batch scripts (.bat/.cmd) are forbidden at C:\\Users\\Alice\\bad.bat')
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(browseBtn).toHaveAttribute('aria-disabled', 'false');
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('EXTERNAL_EXECUTABLE_INVALID'));
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining('Alice'));
+    expect(screen.getByRole('alert')).toHaveTextContent('EXTERNAL_EXECUTABLE_INVALID');
+
+    // 2. Retry Browse -> succeeds and displays bound path
+    await act(async () => {
+      fireEvent.click(browseBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('addon-external-exe-path')).toHaveTextContent(
+      'C:/Tools/Luna/LunaTranslator.exe'
+    );
+
+    // 3. Clear -> unmounts Clear and hands focus to Browse
+    const clearBtn = screen.getByTestId('addon-external-exe-clear');
+    clearBtn.focus();
+    await act(async () => {
+      fireEvent.click(clearBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
@@ -1701,5 +1806,10 @@ describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
     expect(addonsCss).toContain('flex-shrink: 0;');
     expect(addonsCss).toContain('overflow-y: auto;');
     expect(addonsCss).toContain('scrollbar-gutter: stable;');
+    expect(addonsCss).toContain('.addons-external-exe-section');
+    expect(addonsCss).toContain('.addons-external-exe-row');
+    expect(addonsCss).toContain('.addons-external-exe-path');
+    expect(addonsCss).toContain('text-overflow: ellipsis;');
+    expect(addonsCss).toContain('white-space: nowrap;');
   });
 });

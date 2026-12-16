@@ -750,6 +750,12 @@
     "addons_task_error_generic": "タスクの開始に失敗しました: {error}",
     "addons_task_action_run_aria": "{action} を実行 ({addon})",
     "addons_task_started_toast": "{game} の {action} を開始しました。",
-    "addons_task_missing_credentials_toast": "{action} を実行するには {addon} の認証情報が必要です。"
+    "addons_task_missing_credentials_toast": "{action} を実行するには {addon} の認証情報が必要です。",
+    "addons_external_exe_browse": "参照...",
+    "addons_external_exe_clear": "クリア",
+    "addons_external_exe_not_configured": "未設定",
+    "addons_external_exe_optional_not_configured": "未設定（任意）",
+    "addons_toast_external_exe_failed": "実行ファイルの選択に失敗しました: {error}",
+    "addons_toast_external_exe_clear_failed": "実行ファイルのクリアに失敗しました: {error}"
   }
 }

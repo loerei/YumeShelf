@@ -26,7 +26,13 @@ export type GameAddonsFetchState =
   | { readonly status: 'ready'; readonly entries: readonly GameAddonCompatibilityIpcEntry[] }
   | { readonly status: 'error'; readonly message: string };
 
-export type AddonPendingAction = 'install' | 'update' | 'uninstall' | 'pin' | 'autoUpdate';
+export type AddonPendingAction =
+  | 'install'
+  | 'update'
+  | 'uninstall'
+  | 'pin'
+  | 'autoUpdate'
+  | 'externalExe';
 
 export interface UseAddonsManagerOptions {
   readonly isOpen: boolean;
@@ -59,6 +65,8 @@ export interface UseAddonsManagerResult {
   readonly uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) => Promise<boolean>;
   readonly setPinned: (addonId: string, pinned: boolean) => Promise<boolean>;
   readonly setAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<boolean>;
+  readonly pickExternalExecutable: (addonId: string) => Promise<boolean>;
+  readonly clearExternalExecutable: (addonId: string) => Promise<boolean>;
   readonly setGameAddonConfig: (targetGameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[] | null>;
   readonly saveGameAddonSettings: (
     targetGameKey: string,
@@ -674,6 +682,87 @@ export function useAddonsManager({
     [api, reportError, setPendingAction, strings]
   );
 
+  const pickExternalExecutable = useCallback(
+    async (addonId: string): Promise<boolean> => {
+      if (!api?.pickAddonExternalExecutable) return false;
+      setPendingAction(addonId, 'externalExe');
+      setLastError(null);
+      try {
+        const result = await api.pickAddonExternalExecutable(addonId);
+        if (!result || result.cancelled) {
+          return false;
+        }
+        if (mountedRef.current) {
+          setInstalled(result.installed);
+          setGameAddonsState((prev) => {
+            if (prev.status !== 'ready') return prev;
+            const byId = new Map(result.installed.map((r) => [r.id, r]));
+            return {
+              status: 'ready',
+              entries: prev.entries.map((entry) => ({
+                ...entry,
+                record: byId.get(entry.record.id) ?? entry.record,
+              })),
+            };
+          });
+        }
+        return true;
+      } catch (err) {
+        reportError(
+          `Failed to select external executable for ${addonId}`,
+          err,
+          strings?.addons_toast_external_exe_failed,
+          'Failed to select executable: {error}'
+        );
+        return false;
+      } finally {
+        if (mountedRef.current) {
+          setPendingAction(addonId, null);
+        }
+      }
+    },
+    [api, reportError, setPendingAction, strings]
+  );
+
+  const clearExternalExecutable = useCallback(
+    async (addonId: string): Promise<boolean> => {
+      if (!api?.clearAddonExternalExecutable) return false;
+      setPendingAction(addonId, 'externalExe');
+      setLastError(null);
+      try {
+        const updatedRecords = await api.clearAddonExternalExecutable(addonId);
+        if (mountedRef.current) {
+          setInstalled(updatedRecords);
+          setGameAddonsState((prev) => {
+            if (prev.status !== 'ready') return prev;
+            const byId = new Map(updatedRecords.map((r) => [r.id, r]));
+            return {
+              status: 'ready',
+              entries: prev.entries.map((entry) => ({
+                ...entry,
+                record: byId.get(entry.record.id) ?? entry.record,
+              })),
+            };
+          });
+        }
+        return true;
+      } catch (err) {
+        reportError(
+          `Failed to clear external executable for ${addonId}`,
+          err,
+          strings?.addons_toast_external_exe_clear_failed,
+          'Failed to clear executable: {error}'
+        );
+        return false;
+      } finally {
+        if (mountedRef.current) {
+          setPendingAction(addonId, null);
+        }
+      }
+    },
+    [api, reportError, setPendingAction, strings]
+  );
+
   const runSerializedGameAddonMutation = useCallback(
     async <T,>(targetGameKey: string, addonId: string, task: () => Promise<T>): Promise<T> => {
       const lockKey = `${targetGameKey}::${addonId}`;
@@ -892,6 +981,8 @@ export function useAddonsManager({
     uninstallAddon,
     setPinned,
     setAutoUpdate,
+    pickExternalExecutable,
+    clearExternalExecutable,
     setGameAddonConfig,
     saveGameAddonSettings,
     removeGameAddonConfig,

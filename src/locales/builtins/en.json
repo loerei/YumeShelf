@@ -750,6 +750,12 @@
     "addons_task_error_generic": "Failed to start task: {error}",
     "addons_task_action_run_aria": "Run {action} ({addon})",
     "addons_task_started_toast": "Started {action} for {game}.",
-    "addons_task_missing_credentials_toast": "{addon} requires credentials to run {action}."
+    "addons_task_missing_credentials_toast": "{addon} requires credentials to run {action}.",
+    "addons_external_exe_browse": "Browse...",
+    "addons_external_exe_clear": "Clear",
+    "addons_external_exe_not_configured": "Not configured",
+    "addons_external_exe_optional_not_configured": "Not configured (optional)",
+    "addons_toast_external_exe_failed": "Failed to select executable: {error}",
+    "addons_toast_external_exe_clear_failed": "Failed to clear executable: {error}"
   }
 }

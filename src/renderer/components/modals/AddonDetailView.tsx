@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AddonManifest, GameAddonConfig, InstalledAddonRecord } from '@yumeshelf/addons';
 import { sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type { AddonDocType, AddonInstallProgressEvent, ElectronAPI } from '../../../shared/types/ipc';
@@ -65,6 +65,8 @@ export interface AddonDetailViewProps {
   readonly onUninstall: (addonId: string) => Promise<unknown>;
   readonly onTogglePin: (record: InstalledAddonRecord) => Promise<unknown>;
   readonly onToggleAutoUpdate: (record: InstalledAddonRecord) => Promise<unknown>;
+  readonly onPickExternalExecutable?: (addonId: string) => Promise<boolean>;
+  readonly onClearExternalExecutable?: (addonId: string) => Promise<boolean>;
   readonly onSaveSettings: (
     gameKey: string,
     addonId: string,
@@ -97,6 +99,8 @@ export function AddonDetailView({
   onUninstall,
   onTogglePin,
   onToggleAutoUpdate,
+  onPickExternalExecutable,
+  onClearExternalExecutable,
   onSaveSettings,
 }: AddonDetailViewProps): React.ReactElement {
   const api: Partial<ElectronAPI> | undefined =
@@ -105,6 +109,7 @@ export function AddonDetailView({
   const [activeSubTab, setActiveSubTab] = useState<AddonDetailSubTab>(initialSubTab ?? 'details');
   const [docReloadCount, setDocReloadCount] = useState(0);
   const [docState, setDocState] = useState<DocFetchState>({ status: 'idle' });
+  const browseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -134,6 +139,18 @@ export function AddonDetailView({
     : false;
   const versionLocked = isAppVersionTooOld(catalogManifest?.minAppVersion, appVersion);
   const isPending = Boolean(pendingAction);
+  const externalExeSpec = installedRecord?.manifest?.externalExecutable;
+  const boundExternalExe = installedRecord?.externalExecutablePath;
+
+  const handleClearExternalExe = async () => {
+    if (isPending || !boundExternalExe) return;
+    const cleared = await onClearExternalExecutable?.(addonId);
+    if (cleared) {
+      queueMicrotask(() => {
+        browseBtnRef.current?.focus();
+      });
+    }
+  };
   const downloadPercent =
     installProgress && installProgress.status === 'downloading' && installProgress.percent !== null
       ? Math.max(0, Math.min(100, Math.round(installProgress.percent)))
@@ -377,6 +394,70 @@ export function AddonDetailView({
           )}
         </div>
       </div>
+
+      {installedRecord && externalExeSpec && (
+        <div className="addons-external-exe-section" data-testid="addon-external-exe-section">
+          <div className="addons-external-exe-header">
+            <span className="addons-external-exe-label">{externalExeSpec.label}</span>
+            {externalExeSpec.description && (
+              <p className="addons-external-exe-desc">{externalExeSpec.description}</p>
+            )}
+          </div>
+          <div className="addons-external-exe-row">
+            {boundExternalExe ? (
+              <span
+                className="addons-external-exe-path"
+                title={boundExternalExe}
+                data-testid="addon-external-exe-path"
+              >
+                {boundExternalExe}
+              </span>
+            ) : externalExeSpec.required !== false ? (
+              <span
+                className="addons-badge is-warning"
+                data-testid="addon-external-exe-missing"
+              >
+                {strings.addons_external_exe_not_configured}
+              </span>
+            ) : (
+              <span
+                className="addons-external-exe-path"
+                data-testid="addon-external-exe-optional"
+              >
+                {strings.addons_external_exe_optional_not_configured}
+              </span>
+            )}
+            <div className="addons-row-actions">
+              <button
+                ref={browseBtnRef}
+                type="button"
+                className="addons-btn"
+                aria-disabled={isPending}
+                data-testid="addon-external-exe-browse"
+                onClick={() => {
+                  if (isPending) return;
+                  void onPickExternalExecutable?.(addonId);
+                }}
+              >
+                {strings.addons_external_exe_browse}
+              </button>
+              {boundExternalExe && (
+                <button
+                  type="button"
+                  className="addons-btn"
+                  aria-disabled={isPending}
+                  data-testid="addon-external-exe-clear"
+                  onClick={() => {
+                    void handleClearExternalExe();
+                  }}
+                >
+                  {strings.addons_external_exe_clear}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="addons-detail-subtabs" role="tablist">
         <button

@@ -751,6 +751,12 @@
     "addons_task_error_generic": "启动任务失败：{error}",
     "addons_task_action_run_aria": "运行 {action}（{addon}）",
     "addons_task_started_toast": "已为 {game} 启动 {action}。",
-    "addons_task_missing_credentials_toast": "{addon} 需要配置凭据后才能运行 {action}。"
+    "addons_task_missing_credentials_toast": "{addon} 需要配置凭据后才能运行 {action}。",
+    "addons_external_exe_browse": "浏览...",
+    "addons_external_exe_clear": "清除",
+    "addons_external_exe_not_configured": "未配置",
+    "addons_external_exe_optional_not_configured": "未配置（可选）",
+    "addons_toast_external_exe_failed": "选择可执行文件失败：{error}",
+    "addons_toast_external_exe_clear_failed": "清除可执行文件失败：{error}"
   }
 }

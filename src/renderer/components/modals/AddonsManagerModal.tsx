@@ -1084,6 +1084,8 @@ export function AddonsManagerModal({
                 onUninstall={(id) => handleUninstallWithFocus(id)}
                 onTogglePin={handleTogglePin}
                 onToggleAutoUpdate={handleToggleAutoUpdate}
+                onPickExternalExecutable={manager.pickExternalExecutable}
+                onClearExternalExecutable={manager.clearExternalExecutable}
                 onSaveSettings={async (gk, id, nextSettings) => {
                   const res = await manager.saveGameAddonSettings(gk, id, nextSettings);
                   return res !== null;

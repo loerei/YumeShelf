@@ -1,10 +1,15 @@
 import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { AddonActionSpec, AddonCredentialField } from '@yumeshelf/addons';
+import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import { LibraryStoreContext } from '../context/LibraryStateContext';
 import { buildDuplicateChipLabel, buildPathSubtitle } from '../game-annotations';
-import { useCardMenu } from '../hooks/useCardMenu';
+import { isInteractiveDescendant, useCardMenu } from '../hooks/useCardMenu';
+import { useSubmenuDirection } from '../hooks/useSubmenuDirection';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { GameEntry } from '../types/game';
 import { formatBytes, formatPlaytime, timeSince } from '../utils/formatting';
+import { GameCardAddonsSubmenu } from './GameCardAddonsSubmenu';
 import { GameIcon } from './GameIcon';
 
 export type GameCardMenuAction =
@@ -13,14 +18,18 @@ export type GameCardMenuAction =
   | 'open-saves'
   | 'set-save-folder'
   | 'reset-save-folder'
-  | 'toggle-live-tl'
-  | 'tl-sync'
-  | 'toggle-bg'
+  | 'manage-addons'
+  | 'toggle-addon'
+  | 'run-addon-task'
   | 'delete';
 
 export interface GameCardMenuPayload {
   readonly newName?: string;
-  readonly targetLang?: string;
+  readonly addonId?: string;
+  readonly addonName?: string;
+  readonly enabled?: boolean;
+  readonly taskAction?: AddonActionSpec;
+  readonly credentialsSchema?: readonly AddonCredentialField[];
 }
 
 export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -29,17 +38,12 @@ export interface GameCardProps extends React.HTMLAttributes<HTMLDivElement> {
   showDuplicateChip?: boolean;
   showPath?: boolean;
   isBetaExposed?: boolean;
+  isTaskBlocking?: boolean;
+  onTaskLaunchBlocked?: (message: string, game: GameEntry) => void;
   onToggleFavorite?: (game: GameEntry) => void;
   onLaunch?: (game: GameEntry) => void;
   onMenuAction?: (action: GameCardMenuAction, game: GameEntry, payload?: GameCardMenuPayload) => void;
   onOpenSaveEditor?: (gameKey: string) => void;
-}
-
-function isInteractiveDescendant(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false;
-  return Boolean(
-    target.closest('button, a, input, select, textarea, [role="button"], [data-interactive]')
-  );
 }
 
 const DEFAULT_TIME_STRINGS = {
@@ -61,6 +65,8 @@ export const GameCard = React.memo(
       showDuplicateChip = false,
       showPath = false,
       isBetaExposed,
+      isTaskBlocking = false,
+      onTaskLaunchBlocked,
       onToggleFavorite,
       onLaunch,
       onMenuAction,
@@ -77,19 +83,26 @@ export const GameCard = React.memo(
   ) {
     const store = useContext(LibraryStoreContext);
     const strings = useLocaleStrings();
-    const resolvedBetaExposed =
-      isBetaExposed ?? Boolean(store?.getSnapshot().currentLibraryConfig?.exposeBetaOptions);
 
     const displayName = game.name || game.title || game.folderName || '';
     const gameKey = game.gameKey || game.gameId || '';
     const isFavorited = Boolean(game.favorite);
 
     const [openSubmenu, setOpenSubmenu] = useState<'saves' | 'addons' | null>(null);
-    const [translationSupported, setTranslationSupported] = useState<boolean | null>(null);
+    const [pinnedAddons, setPinnedAddons] = useState<
+      readonly GameAddonCompatibilityIpcEntry[] | null
+    >(null);
+    const [isLoadingPinnedAddons, setIsLoadingPinnedAddons] = useState(false);
     const [isRenaming, setIsRenaming] = useState(false);
     const [draftName, setDraftName] = useState(displayName);
 
     const cardRef = useRef<HTMLDivElement | null>(null);
+    const savesTriggerRef = useRef<HTMLDivElement | null>(null);
+    const savesSubmenuRef = useRef<HTMLDivElement | null>(null);
+    const addonsTriggerRef = useRef<HTMLDivElement | null>(null);
+    const addonsSubmenuRef = useRef<HTMLDivElement | null>(null);
+    const savesOpenLeft = useSubmenuDirection(openSubmenu === 'saves', savesTriggerRef, savesSubmenuRef);
+    const addonsOpenLeft = useSubmenuDirection(openSubmenu === 'addons', addonsTriggerRef, addonsSubmenuRef);
     const {
       isMenuOpen,
       setIsMenuOpen,
@@ -130,18 +143,27 @@ export const GameCard = React.memo(
 
       const api = typeof window !== 'undefined' ? window.electronAPI : undefined;
       let cancelled = false;
-      if (gameKey && typeof api?.checkTranslationSupport === 'function') {
-        void Promise.resolve(api.checkTranslationSupport(gameKey))
-          .then((result: unknown) => {
+
+      if (!gameKey || typeof api?.listAddonsForGame !== 'function') {
+        setPinnedAddons([]);
+        setIsLoadingPinnedAddons(false);
+      } else {
+        setPinnedAddons(null);
+        setIsLoadingPinnedAddons(true);
+        void Promise.resolve(api.listAddonsForGame(gameKey))
+          .then((entries) => {
             if (cancelled) return;
-            const supported =
-              result && typeof result === 'object'
-                ? (result as { supported?: unknown }).supported !== false
-                : true;
-            setTranslationSupported(supported);
+            setPinnedAddons(Array.isArray(entries) ? entries : []);
+            setIsLoadingPinnedAddons(false);
           })
-          .catch(() => {
-            if (!cancelled) setTranslationSupported(true);
+          .catch((err) => {
+            if (cancelled) return;
+            console.warn('[GameCard] Failed to load pinned addons:', {
+              gameKey: sanitizeUserPaths(gameKey),
+              error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
+            });
+            setIsLoadingPinnedAddons(false);
+            setPinnedAddons([]);
           });
       }
 
@@ -192,11 +214,28 @@ export const GameCard = React.memo(
       onMenuAction?.(action, game, payload);
     };
 
+    const taskConflictMessage =
+      typeof strings.addons_task_play_conflict === 'string'
+        ? strings.addons_task_play_conflict
+        : 'Cannot launch while an add-on task is modifying this game.';
+    const taskInProgressLabel =
+      typeof strings.addons_task_in_progress_badge === 'string'
+        ? strings.addons_task_in_progress_badge
+        : 'Task running';
+
+    const attemptLaunch = () => {
+      if (isTaskBlocking) {
+        onTaskLaunchBlocked?.(taskConflictMessage, game);
+        return;
+      }
+      onLaunch?.(game);
+    };
+
     const handleCardClick = (e: React.MouseEvent<HTMLDivElement>) => {
       onClick?.(e);
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (launchMode === 'single') {
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -204,7 +243,7 @@ export const GameCard = React.memo(
       onDoubleClick?.(e);
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (launchMode === 'double') {
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -213,7 +252,7 @@ export const GameCard = React.memo(
       if (e.defaultPrevented || isInteractiveDescendant(e.target)) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onLaunch?.(game);
+        attemptLaunch();
       }
     };
 
@@ -221,6 +260,7 @@ export const GameCard = React.memo(
       'game-card',
       isFavorited ? 'favorited' : '',
       game.isRunning ? 'running' : '',
+      isTaskBlocking ? 'task-blocking' : '',
       className,
     ]
       .filter(Boolean)
@@ -249,6 +289,7 @@ export const GameCard = React.memo(
         className={combinedClassName}
         style={style}
         data-game-key={gameKey}
+        data-task-blocking={isTaskBlocking ? 'true' : undefined}
         data-tooltip={displayName || undefined}
         data-tooltip-meta={tooltipMeta}
         data-tooltip-subtitle={tooltipSubtitle}
@@ -293,7 +334,13 @@ export const GameCard = React.memo(
         </button>
 
         {isMenuOpen && (
-          <div ref={menuRef} className="dropdown-menu show" role="menu" aria-label="Game options">
+          <div
+            ref={menuRef}
+            className="dropdown-menu show"
+            role="menu"
+            aria-label="Game options"
+            onDoubleClick={(e) => e.preventDefault()}
+          >
             <button
               type="button"
               role="menuitem"
@@ -339,6 +386,7 @@ export const GameCard = React.memo(
             </button>
 
             <div
+              ref={savesTriggerRef}
               role="menuitem"
               tabIndex={0}
               aria-haspopup="menu"
@@ -353,10 +401,12 @@ export const GameCard = React.memo(
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+                const openKey = savesOpenLeft ? 'ArrowLeft' : 'ArrowRight';
+                const closeKey = savesOpenLeft ? 'ArrowRight' : 'ArrowLeft';
+                if (e.key === 'Enter' || e.key === ' ' || e.key === openKey) {
                   e.preventDefault();
                   setOpenSubmenu('saves');
-                } else if (e.key === 'ArrowLeft') {
+                } else if (e.key === closeKey) {
                   e.preventDefault();
                   setOpenSubmenu(null);
                 }
@@ -375,7 +425,12 @@ export const GameCard = React.memo(
                 <polyline points="7 3 7 8 15 8" />
               </svg>
               <span>{strings.action_saves_group || 'Saves'}</span>
-              <div className={`dropdown-submenu${openSubmenu === 'saves' ? ' show' : ''}`} role="menu" aria-label="Saves">
+              <div
+                ref={savesSubmenuRef}
+                className={`dropdown-submenu${openSubmenu === 'saves' ? ' show' : ''}${savesOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+                aria-label="Saves"
+              >
                 <button
                   type="button"
                   role="menuitem"
@@ -475,6 +530,7 @@ export const GameCard = React.memo(
             </div>
 
             <div
+              ref={addonsTriggerRef}
               role="menuitem"
               tabIndex={0}
               aria-haspopup="menu"
@@ -489,10 +545,12 @@ export const GameCard = React.memo(
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') {
+                const openKey = addonsOpenLeft ? 'ArrowLeft' : 'ArrowRight';
+                const closeKey = addonsOpenLeft ? 'ArrowRight' : 'ArrowLeft';
+                if (e.key === 'Enter' || e.key === ' ' || e.key === openKey) {
                   e.preventDefault();
                   setOpenSubmenu('addons');
-                } else if (e.key === 'ArrowLeft') {
+                } else if (e.key === closeKey) {
                   e.preventDefault();
                   setOpenSubmenu(null);
                 }
@@ -512,107 +570,31 @@ export const GameCard = React.memo(
                 <line x1="12" y1="22.08" x2="12" y2="12" />
               </svg>
               <span>{strings.action_addons_group || 'Add-ons'}</span>
-              <div className={`dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}`} role="menu" aria-label="Add-ons">
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={Boolean(game.autoTranslate)}
-                  aria-disabled={translationSupported === false || undefined}
-                  disabled={translationSupported === false}
-                  className={`dropdown-item action-live-translate${translationSupported === false ? ' disabled' : ''}`}
-                  style={translationSupported === false ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    if (translationSupported === false) return;
-                    handleMenuSelect('toggle-live-tl');
-                  }}
-                >
-                  <svg
-                    className="dropdown-item-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    aria-hidden="true"
-                  >
-                    {game.autoTranslate ? (
-                      <>
-                        <polyline points="9 11 12 14 22 4" />
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-                      </>
-                    ) : (
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                    )}
-                  </svg>
-                  <span>
-                    {translationSupported === false
-                      ? strings.not_supported || 'Not yet supported'
-                      : strings.action_live_translate || 'Live Translation'}
-                  </span>
-                </button>
-
-                {resolvedBetaExposed && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-disabled={translationSupported === false || undefined}
-                    disabled={translationSupported === false}
-                    className={`dropdown-item action-pre-translate${translationSupported === false ? ' disabled' : ''}`}
-                    style={translationSupported === false ? { opacity: 0.4, cursor: 'not-allowed' } : undefined}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      if (translationSupported === false) return;
-                      handleMenuSelect('tl-sync');
-                    }}
-                  >
-                    <svg
-                      className="dropdown-item-icon"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      aria-hidden="true"
-                    >
-                      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
-                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                    </svg>
-                    <span>
-                      {translationSupported === false
-                        ? strings.not_supported || 'Not yet supported'
-                        : strings.action_pre_translate || 'Pre-Translate Game'}
-                    </span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={Boolean(game.runInBackground)}
-                  className="dropdown-item action-background-run"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleMenuSelect('toggle-bg');
-                  }}
-                >
-                  <svg
-                    className="dropdown-item-icon"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    aria-hidden="true"
-                  >
-                    {game.runInBackground ? (
-                      <>
-                        <polyline points="9 11 12 14 22 4" />
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-                      </>
-                    ) : (
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                    )}
-                  </svg>
-                  <span>{strings.action_background_run || 'Run in Background'}</span>
-                </button>
+              <div
+                ref={addonsSubmenuRef}
+                className={`dropdown-submenu addons-dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}${addonsOpenLeft ? ' open-left' : ''}`}
+                role="menu"
+                aria-label="Add-ons"
+              >
+                <GameCardAddonsSubmenu
+                  isGameRunning={Boolean(game.isRunning)}
+                  gameAddons={game.addons ?? []}
+                  pinnedAddons={pinnedAddons}
+                  isLoadingPinnedAddons={isLoadingPinnedAddons}
+                  strings={strings}
+                  onManageAddons={() => handleMenuSelect('manage-addons')}
+                  onToggleAddon={(addonId, enabled) =>
+                    onMenuAction?.('toggle-addon', game, { addonId, enabled })
+                  }
+                  onTriggerTaskAction={(addonId, addonName, taskAction, credentialsSchema) =>
+                    handleMenuSelect('run-addon-task', {
+                      addonId,
+                      addonName,
+                      taskAction,
+                      credentialsSchema,
+                    })
+                  }
+                />
               </div>
             </div>
 
@@ -643,6 +625,19 @@ export const GameCard = React.memo(
         <GameIcon game={game} />
 
         {duplicateChip && <div className="game-duplicate-chip">{duplicateChip}</div>}
+
+        {isTaskBlocking && (
+          <div
+            className="game-card-task-indicator"
+            data-testid="game-card-task-indicator"
+            title={taskConflictMessage}
+            data-tooltip={taskConflictMessage}
+            aria-label={taskConflictMessage}
+          >
+            <span className="game-card-task-indicator-dot" aria-hidden="true" />
+            <span>{taskInProgressLabel}</span>
+          </div>
+        )}
 
         {isRenaming ? (
           <input

@@ -20,14 +20,20 @@ test('getHelperExeName returns platform-specific binary name', () => {
     assert.equal(getHelperExeName('darwin'), 'playtime-helper');
 });
 
-test('getNativeHelperReleasePath returns release binary path matching platform', () => {
+test('getNativeHelperProjectDir and getNativeHelperReleasePath point to packages/yume-playtime/native', () => {
+    const projectDir = getNativeHelperProjectDir();
+    assert.ok(projectDir.endsWith(path.join('packages', 'yume-playtime', 'native')));
+
     const winPath = getNativeHelperReleasePath('win32');
+    assert.equal(winPath, path.join(projectDir, 'target', 'release', getHelperExeName('win32')));
     assert.match(winPath, /[\\/]target[\\/]release[\\/]playtime-helper\.exe$/);
 
     const linuxPath = getNativeHelperReleasePath('linux');
+    assert.equal(linuxPath, path.join(projectDir, 'target', 'release', getHelperExeName('linux')));
     assert.match(linuxPath, /[\\/]target[\\/]release[\\/]playtime-helper$/);
 
     const darwinPath = getNativeHelperReleasePath('darwin');
+    assert.equal(darwinPath, path.join(projectDir, 'target', 'release', getHelperExeName('darwin')));
     assert.match(darwinPath, /[\\/]target[\\/]release[\\/]playtime-helper$/);
 });
 
@@ -75,16 +81,19 @@ test('resolvePlaytimeHelperPath handles packaged vs development mode across plat
     assert.equal(packagedDarwin, path.join(mockResources, 'native', 'playtime-helper', 'playtime-helper'));
 
     // Dev mode
+    const projectDir = getNativeHelperProjectDir();
     const devLinux = resolvePlaytimeHelperPath({
         app: { isPackaged: false },
         platform: 'linux'
     });
+    assert.equal(devLinux, path.join(projectDir, 'target', 'release', getHelperExeName('linux')));
     assert.match(devLinux, /[\\/]target[\\/]release[\\/]playtime-helper$/);
 
     const devDarwin = resolvePlaytimeHelperPath({
         app: { isPackaged: false },
         platform: 'darwin'
     });
+    assert.equal(devDarwin, path.join(projectDir, 'target', 'release', getHelperExeName('darwin')));
     assert.match(devDarwin, /[\\/]target[\\/]release[\\/]playtime-helper$/);
 });
 

@@ -1,0 +1,1221 @@
+/* src/styles/addons.css */
+
+.addons-modal-panel {
+  width: min(960px, 92vw);
+  max-width: 960px;
+  height: min(640px, 84vh);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.addons-modal-shell {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.addons-sidebar {
+  width: 220px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.addons-sidebar-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 10px;
+}
+
+.addons-sidebar-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-color);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.addons-sidebar-tab {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.addons-sidebar-tab:hover {
+  background: var(--hover-bg);
+  color: var(--text-main);
+}
+
+.addons-sidebar-tab.is-active {
+  background: var(--hover-bg);
+  color: var(--text-main);
+  border-color: var(--border-color);
+  font-weight: 600;
+}
+
+.addons-sidebar-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-sidebar-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.addons-sidebar-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-sub);
+}
+
+.addons-content-pane {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.addons-content-body {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.addons-game-tab {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.addons-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.addons-pane-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--card-bg);
+  min-width: 0;
+}
+
+.addons-pane-header.is-end {
+  justify-content: flex-end;
+}
+
+.addons-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.addons-search-wrap {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.addons-search-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px 32px 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--field-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.addons-search-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-search-clear-btn {
+  position: absolute;
+  right: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text-sub);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.addons-search-clear-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text-main);
+}
+
+.addons-engine-select {
+  flex-shrink: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--field-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.addons-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.addons-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  font-size: 12px;
+}
+
+.addons-filter-chip-clear {
+  background: transparent;
+  border: none;
+  color: var(--text-sub);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.addons-filter-chip-clear:hover {
+  color: var(--text-main);
+}
+
+.addons-banner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--hover-bg);
+  color: var(--text-main);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.addons-banner.is-error {
+  border-color: var(--danger-btn-bg);
+}
+
+.addons-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.addons-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.addons-row.is-clickable {
+  cursor: pointer;
+}
+
+.addons-row.is-clickable:hover {
+  background: var(--hover-bg);
+}
+
+.addons-row-meta {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.addons-row-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.addons-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+  min-width: 0;
+}
+
+.addons-row-version,
+.addons-row-author {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.addons-row-link {
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.addons-row-link:hover,
+.addons-row-link:focus-visible {
+  text-decoration: underline;
+}
+
+.addons-row-desc {
+  font-size: 12px;
+  color: var(--text-sub);
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addons-row-url {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.addons-detail-doc-link {
+  flex-shrink: 0;
+}
+
+.addons-detail-desc {
+  font-size: 12px;
+  color: var(--text-sub);
+  line-height: 1.4;
+  margin: 0;
+}
+
+.addons-row-notice {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.addons-row-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.addons-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border-color);
+  background: var(--chip-bg);
+  color: var(--text-main);
+}
+
+.addons-badge.is-update {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.addons-badge.is-lock {
+  border-color: var(--danger-btn-bg);
+  color: var(--text-sub);
+}
+
+.addons-btn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--hover-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.addons-btn:hover {
+  background: var(--menu-active-bg);
+}
+
+.addons-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.addons-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.addons-btn.is-danger {
+  border-color: var(--danger-btn-bg);
+  color: var(--text-main);
+}
+
+.addons-btn.is-active {
+  border-color: var(--accent);
+  background: var(--menu-active-bg);
+}
+
+.addons-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.addons-progress-wrap.is-detail-banner {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.addons-progress-wrap.is-detail-banner .addons-progress-track {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-progress-wrap.is-detail-banner .addons-progress-label {
+  flex-shrink: 0;
+  min-width: 32px;
+}
+
+.addons-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hover-bg);
+  overflow: hidden;
+}
+
+.addons-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+.addons-progress-label {
+  font-size: 11px;
+  color: var(--text-sub);
+  text-align: right;
+}
+
+.addons-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.addons-skeleton-row {
+  height: 64px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--hover-bg);
+  opacity: 0.55;
+}
+
+.addons-empty-state {
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--text-sub);
+  font-size: 13px;
+  border: 1px dashed var(--border-color);
+  border-radius: 8px;
+  outline: none;
+}
+
+.addons-empty-state:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Request Add-on Form & Sent Requests */
+.addons-request-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.addons-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.addons-form-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.addons-form-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.addons-form-counter {
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.addons-form-counter.is-over {
+  color: var(--danger-btn-bg);
+}
+
+.addons-form-input,
+.addons-form-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--field-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.addons-form-textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.addons-form-input:focus-visible,
+.addons-form-textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-form-error {
+  font-size: 12px;
+  color: var(--danger-btn-bg);
+  margin: 0;
+}
+
+.addons-triage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.addons-triage-helper {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-sub);
+}
+
+.addons-triage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.addons-triage-question {
+  flex: 1 1 0%;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.addons-triage-toggle-group {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.addons-triage-toggle-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--field-bg);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.addons-triage-toggle-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.addons-triage-toggle-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-inline-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.addons-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.addons-badge.is-warning {
+  border-color: #d97706;
+  color: #f59e0b;
+}
+
+/* Addon Detail & Settings Views */
+.addons-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+  min-width: 0;
+}
+
+.addons-detail-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-detail-icon {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--hover-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--text-main);
+}
+
+.addons-detail-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.addons-detail-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 8px;
+}
+
+.addons-detail-subtab {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.addons-detail-subtab:hover {
+  background: var(--hover-bg);
+  color: var(--text-main);
+}
+
+.addons-detail-subtab.is-active {
+  background: var(--hover-bg);
+  border-color: var(--border-color);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.addons-detail-markdown {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.addons-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.addons-settings-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.addons-settings-json-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  min-height: 180px;
+}
+
+.addons-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-color);
+}
+
+.dropdown-item.is-empty-state {
+  opacity: 0.65;
+  cursor: default;
+  pointer-events: none;
+}
+
+.dropdown-submenu.addons-dropdown-submenu {
+  width: 16rem;
+  max-width: 16rem;
+  box-sizing: border-box;
+}
+
+.addons-dropdown-submenu .dropdown-item {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.addons-pinned-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px 2px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-sub, #a0aec0);
+  user-select: none;
+}
+
+.addons-pinned-count-badge {
+  font-size: 0.6875rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--hover-bg, rgba(255, 255, 255, 0.08));
+  color: var(--text-sub, #a0aec0);
+}
+
+.addons-pinned-list {
+  width: 100%;
+  max-height: 9.5rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+/* Floating Add-on Task Drawer */
+.addons-task-drawer {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  width: clamp(18rem, 28vw, 24rem);
+  max-height: min(60vh, 28rem);
+  z-index: var(--zIndex-notification, 1800);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: var(--menu-shadow);
+  overflow: hidden;
+  color: var(--text-main);
+}
+
+.addons-task-drawer-header {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.addons-task-drawer.is-collapsed .addons-task-drawer-header {
+  border-bottom: none;
+}
+
+.addons-task-drawer-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.addons-task-drawer-toggle:hover {
+  background: var(--hover-bg);
+}
+
+.addons-task-drawer-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.addons-task-drawer-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.addons-task-drawer-chevron {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  color: var(--text-sub);
+}
+
+.addons-task-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.addons-task-inline-error {
+  padding: 0.45rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--danger-btn-bg);
+  background: var(--hover-bg);
+  color: var(--text-main);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.addons-task-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.addons-task-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.addons-task-section-heading {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-sub);
+}
+
+.addons-task-card,
+.addons-task-item {
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--chip-bg);
+  min-width: 0;
+}
+
+.addons-task-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.addons-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.addons-task-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.addons-task-meta {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-task-title {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.addons-task-step {
+  font-size: 0.75rem;
+  color: var(--text-sub);
+}
+
+.addons-task-title,
+.addons-task-step {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addons-task-error-msg {
+  margin-top: 0.2rem;
+  font-size: 0.72rem;
+  color: var(--danger-btn-bg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.addons-task-actions {
+  flex-shrink: 0;
+}
+
+.addons-task-btn {
+  padding: 0.25rem 0.55rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.addons-task-btn:hover {
+  background: var(--hover-bg);
+}
+
+.addons-task-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.addons-task-btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.addons-task-progress-track {
+  position: relative;
+  width: 100%;
+  height: 0.35rem;
+  border-radius: 999px;
+  background: var(--hover-bg);
+  overflow: hidden;
+}
+
+.addons-task-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.12s linear;
+}
+
+.addons-task-progress-fill.is-indeterminate {
+  width: 35%;
+  animation: addons-task-indeterminate 1.2s ease-in-out infinite;
+}
+
+.addons-task-progress-meta {
+  justify-content: space-between;
+}
+
+.addons-task-percent {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes addons-task-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+/* GameCard task-in-progress indicator */
+.game-card-task-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--chip-bg);
+  color: var(--text-sub);
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.game-card-task-indicator-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Add-on Credentials Section & Task Input Modal */
+.addons-settings-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.addons-credentials-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  min-width: 0;
+}
+
+.addons-credentials-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.addons-credentials-heading {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.addons-credentials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.addons-credential-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+.addons-credential-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.addons-credential-controls .addons-form-input {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.addons-task-action-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.addons-task-input-modal-panel {
+  width: min(32rem, 92vw);
+  max-width: 32rem;
+}
+
+.addons-task-input-form {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.addons-task-input-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  min-width: 0;
+}
+
+/* External Executable Binding Section */
+.addons-external-exe-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  min-width: 0;
+}
+
+.addons-external-exe-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.addons-external-exe-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.addons-external-exe-desc {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-sub);
+}
+
+.addons-external-exe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.addons-external-exe-path {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-main);
+}

@@ -44,8 +44,6 @@ function makeGame(overrides: Partial<GameEntry> = {}): GameEntry {
     favorite: overrides.favorite ?? false,
     playtime: overrides.playtime ?? 0,
     isRunning: overrides.isRunning ?? false,
-    runInBackground: overrides.runInBackground ?? false,
-    autoTranslate: overrides.autoTranslate ?? false,
     ...overrides,
   };
 }
@@ -79,16 +77,12 @@ function createMockElectronAPI(overrides: Partial<ElectronAPI> = {}): ElectronAP
     openSaveFolder: vi.fn().mockResolvedValue({ ok: true }),
     selectSaveFolder: vi.fn().mockResolvedValue({ canceled: false, folderPath: 'C:\\Saves\\g1' }),
     setSaveFolderOverride: vi.fn().mockResolvedValue({ ok: true }),
-    toggleAutoTranslate: vi.fn().mockResolvedValue(true),
-    startTranslationSync: vi.fn().mockResolvedValue(undefined),
-    toggleRunInBackground: vi.fn().mockResolvedValue(true),
     deleteGame: vi.fn().mockResolvedValue({ ok: true }),
     openSaveEditorWindow: vi.fn().mockResolvedValue({ ok: true }),
     onGameStarted: vi.fn().mockReturnValue(() => {}),
     onGameStopped: vi.fn().mockReturnValue(() => {}),
     onPlaytimeUpdated: vi.fn().mockReturnValue(() => {}),
     onAppUpdateStatus: vi.fn().mockReturnValue(() => {}),
-    onTranslationStatus: vi.fn().mockReturnValue(() => {}),
     onLibraryUpdated: vi.fn().mockReturnValue(() => {}),
     clearSaveEs3Password: vi.fn().mockResolvedValue({ ok: true }),
     ...overrides,
@@ -428,7 +422,7 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     expect(screen.getAllByRole('dialog').length).toBe(1);
   });
 
-  it('executes card context menu actions (rename true/false/reject, reveal, open/set/reset save folder with AC 23 path sanitization, toggle-live-tl, tl-sync BCP-47 fallback & rejection, toggle-bg, launch, save-editor)', async () => {
+  it('executes card context menu actions (rename true/false/reject, reveal, open/set/reset save folder with AC 23 path sanitization, launch, save-editor)', async () => {
     const store = createUiRuntimeState();
     const storage = createMemoryStorage({
       yumeshelf_lang: 'invalid_lang_$$',
@@ -444,7 +438,6 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
             gameKey: 'g1',
             name: 'Alpha',
             exePath: 'C:\\Games\\g1\\Alpha.exe',
-            runInBackground: true,
             saveFolderOverride: 'C:\\CustomSaves\\g1',
           }),
         ],
@@ -477,10 +470,6 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
         })
         .mockResolvedValueOnce({ ok: true })
         .mockResolvedValueOnce({ ok: true }),
-      startTranslationSync: vi
-        .fn()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('Network error at /Users/Alice/tl')),
     });
 
     render(<App store={store} electronAPI={api} launcher={launcher} storage={storage} />);
@@ -570,33 +559,7 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
     expect(store.getSnapshot().allGames[0]?.saveFolderOverride).toBeNull();
 
-    // 8. Live Translation toggle & Run in Background toggle
-    openCardMenu();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Live Translation' }));
-    });
-    expect(store.getSnapshot().allGames[0]?.autoTranslate).toBe(true);
-
-    openCardMenu();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Run in Background' }));
-    });
-    expect(store.getSnapshot().allGames[0]?.runInBackground).toBe(true);
-
-    // 9. Sync Translations / Pre-Translate Game (BCP-47 invalid stored lang -> falls back to 'en', then second call rejects -> toast)
-    openCardMenu();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Pre-Translate Game' }));
-    });
-    expect(api.startTranslationSync).toHaveBeenCalledWith({ gameKey: 'g1', targetLang: 'en' });
-
-    openCardMenu();
-    await act(async () => {
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Pre-Translate Game' }));
-    });
-    expect(screen.getByText('Failed to start translation sync')).toBeTruthy();
-
-    // 10. Save Editor rejection toast
+    // 8. Save Editor rejection toast
     openCardMenu();
     await act(async () => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'Open Save Editor' }));
@@ -606,13 +569,12 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     expect(saveEditorToast).toContain('<USER_DIR>');
     expect(saveEditorToast).not.toContain('Bob');
 
-    // 11. Card double-click launches game with runInBackground preference
+    // 11. Card double-click launches game
     const cardEl = screen.getByRole('article');
     fireEvent.doubleClick(cardEl);
     expect(api.launchYume).toHaveBeenCalledWith({
       gameKey: 'g1',
       exePath: 'C:\\Games\\g1\\Alpha.exe',
-      runInBackground: true,
     });
   });
 

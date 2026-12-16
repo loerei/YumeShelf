@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "id": "background-chromium",
+  "name": "Background Runner (Chromium / NW.js)",
+  "version": "1.0.0",
+  "author": "YumeShelf",
+  "description": "Prevents Chromium and NW.js games (RPG Maker MV/MZ, HTML) from throttling timers or pausing when unfocused.",
+  "category": "utility",
+  "engineCompatibility": [
+    { "tag": "RPGM", "variants": ["mv", "mz"] },
+    "HTML"
+  ],
+  "strategy": "launch-args",
+  "launchArgs": [
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows"
+  ],
+  "readmeUrl": "https://raw.githubusercontent.com/yumeshelf/addon-background-chromium/main/README.md"
+}

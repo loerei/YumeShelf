@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useCardMenu } from '../hooks/useCardMenu';
+import { isInteractiveDescendant, useCardMenu } from '../hooks/useCardMenu';
 import { useLocaleStrings } from '../i18n/locale-strings';
 import type { LibraryViewItem } from '../library-stacks';
 import type { GameEntry } from '../types/game';
@@ -23,13 +23,6 @@ export interface StackCardProps extends React.HTMLAttributes<HTMLDivElement> {
   onOpenStack?: (stack: LibraryViewItem) => void;
   onToggleFavorite?: (stack: LibraryViewItem) => void;
   onMenuAction?: (action: GameCardMenuAction, game: GameEntry, payload?: GameCardMenuPayload) => void;
-}
-
-function isInteractiveDescendant(target: EventTarget | null): boolean {
-  if (!target || !(target instanceof HTMLElement)) return false;
-  return Boolean(
-    target.closest('button, a, input, select, textarea, [role="button"], [data-interactive]')
-  );
 }
 
 export const StackCard = React.memo(
@@ -225,7 +218,13 @@ export const StackCard = React.memo(
         </button>
 
         {isMenuOpen && (
-          <div ref={menuRef} className="dropdown-menu show" role="menu" aria-label="Stack options">
+          <div
+            ref={menuRef}
+            className="dropdown-menu show"
+            role="menu"
+            aria-label="Stack options"
+            onDoubleClick={(e) => e.preventDefault()}
+          >
             <button
               type="button"
               role="menuitem"

@@ -17,6 +17,8 @@ export interface SortableGameCardProps {
   readonly onToggleFavoriteGame?: (game: GameEntry) => void;
   readonly onToggleFavoriteStack?: (stack: LibraryViewItem) => void;
   readonly onLaunch?: (game: GameEntry) => void;
+  readonly isTaskBlocking?: boolean;
+  readonly onTaskLaunchBlocked?: (message: string, game: GameEntry) => void;
   readonly onOpenStack?: (stack: LibraryViewItem) => void;
   readonly onOpenSaveEditor?: (gameKey: string) => void;
   readonly onMenuAction?: (
@@ -40,6 +42,8 @@ export const SortableGameCard = React.memo(
       onToggleFavoriteGame,
       onToggleFavoriteStack,
       onLaunch,
+      isTaskBlocking,
+      onTaskLaunchBlocked,
       onOpenStack,
       onOpenSaveEditor,
       onMenuAction,
@@ -130,6 +134,8 @@ export const SortableGameCard = React.memo(
         onKeyDown={handleKeyDown}
         onToggleFavorite={onToggleFavoriteGame}
         onLaunch={onLaunch}
+        isTaskBlocking={isTaskBlocking}
+        onTaskLaunchBlocked={onTaskLaunchBlocked}
         onOpenSaveEditor={onOpenSaveEditor}
         onMenuAction={onMenuAction}
       />

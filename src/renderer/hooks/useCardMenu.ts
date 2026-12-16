@@ -6,6 +6,18 @@ export interface UseCardMenuOptions {
   readonly onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
 }
 
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  'button, a, input, select, textarea, .dropdown-menu, [role="button"], [role="menu"], [role="menuitem"], [role="menuitemcheckbox"], [role="separator"], [data-interactive]';
+
+/**
+ * Returns true when an event target resides inside an interactive control or card menu surface
+ * (including SVG elements within buttons/menu items) so card-level click/dblclick/key handlers ignore it.
+ */
+export function isInteractiveDescendant(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof Element)) return false;
+  return Boolean(target.closest(INTERACTIVE_DESCENDANT_SELECTOR));
+}
+
 export interface UseCardMenuResult {
   readonly isMenuOpen: boolean;
   readonly setIsMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;

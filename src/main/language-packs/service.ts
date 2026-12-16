@@ -10,8 +10,8 @@ import {
     downloadBuffer
 } from '../core/shared-io';
 
-const LANGUAGE_PACK_REPO_URL = 'https://github.com/loerei/YumeShelf/blob/main/TRANSLATION.md';
-const LANGUAGE_PACK_MANIFEST_URL = 'https://raw.githubusercontent.com/loerei/YumeShelf/main/language-packs/manifest.json';
+const LANGUAGE_PACK_REPO_URL = 'https://github.com/yumeshelf/YumeShelf/blob/main/TRANSLATION.md';
+const LANGUAGE_PACK_MANIFEST_URL = 'https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/manifest.json';
 const LANGUAGE_PACK_TIMEOUT_MS = 8000;
 const LOCALE_REQUIRED_STRING_KEYS = ['title', 'settings', 'lang', 'welcome', 'welcome_desc', 'placeholders'];
 

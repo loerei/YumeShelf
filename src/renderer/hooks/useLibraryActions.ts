@@ -24,6 +24,8 @@ export interface UseLibraryActionsOptions {
   readonly storage?: UiStorageAdapter;
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly launchingGameTemplate?: string;
+  readonly blockingGameKeys?: ReadonlySet<string>;
+  readonly taskPlayConflictMessage?: string;
   readonly openModal: OverlayContextValue['openModal'];
   readonly closeModal: OverlayContextValue['closeModal'];
   readonly isModalOpen: OverlayContextValue['isModalOpen'];
@@ -201,6 +203,8 @@ export function useLibraryActions({
   storage,
   showToast,
   launchingGameTemplate,
+  blockingGameKeys,
+  taskPlayConflictMessage,
   openModal,
   closeModal,
   isModalOpen,
@@ -281,12 +285,50 @@ export function useLibraryActions({
       if (!game) return;
       const resolvedKey = game.primaryInstance?.gameKey || game.gameKey;
       const resolvedExe = game.primaryInstance?.exePath || game.exePath;
-      const resolvedRunInBg = game.primaryInstance?.runInBackground ?? game.runInBackground;
-      api?.launchYume?.({
-        gameKey: resolvedKey,
-        exePath: resolvedExe,
-        runInBackground: resolvedRunInBg,
-      });
+      const conflictMessage =
+        taskPlayConflictMessage || 'Cannot launch while an add-on task is modifying this game.';
+
+      if (resolvedKey && blockingGameKeys?.has(resolvedKey)) {
+        showToast(conflictMessage);
+        return;
+      }
+
+      const isTaskConflictError = (err: unknown): boolean => {
+        if (!err) return false;
+        if (
+          typeof err === 'object' &&
+          'code' in err &&
+          (err as { code?: unknown }).code === 'GAME_LAUNCH_TASK_CONFLICT'
+        ) {
+          return true;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        return message.includes('GAME_LAUNCH_TASK_CONFLICT');
+      };
+
+      try {
+        const launchResult: unknown = api?.launchYume?.({
+          gameKey: resolvedKey,
+          exePath: resolvedExe,
+        });
+        if (
+          launchResult &&
+          typeof (launchResult as Promise<unknown>).catch === 'function'
+        ) {
+          void (launchResult as Promise<unknown>).catch((err: unknown) => {
+            if (isTaskConflictError(err)) {
+              showToast(conflictMessage);
+            }
+          });
+        }
+      } catch (err: unknown) {
+        if (isTaskConflictError(err)) {
+          showToast(conflictMessage);
+          return;
+        }
+        throw err;
+      }
+
       const displayName =
         game.primaryInstance?.name || game.name || game.folderName || resolvedKey;
       if (api?.launchYume && resolvedExe && displayName) {
@@ -294,7 +336,7 @@ export function useLibraryActions({
         showToast(template.replace('{name}', displayName));
       }
     },
-    [api, launchingGameTemplate, showToast]
+    [api, blockingGameKeys, taskPlayConflictMessage, launchingGameTemplate, showToast]
   );
 
   const handleOpenSaveEditor = useCallback(
@@ -397,70 +439,111 @@ export function useLibraryActions({
             }
             break;
           }
-          case 'toggle-live-tl': {
-            if (!key || !api?.toggleAutoTranslate) return;
-            const nextAutoTranslate = await api.toggleAutoTranslate(key);
-            store.updateGame(key, { autoTranslate: Boolean(nextAutoTranslate) });
+          case 'manage-addons': {
+            if (!key) return;
+            openModal('addons-manager', { gameKey: key, initialTab: 'game' });
             break;
           }
-          case 'tl-sync': {
-            if (!key || !api?.startTranslationSync) return;
-            const BCP47_REGEX = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
-            let targetLang = 'en';
-            const explicitRaw =
-              typeof payload?.targetLang === 'string'
-                ? payload.targetLang.trim().toLowerCase()
-                : '';
-            if (explicitRaw) {
-              targetLang = BCP47_REGEX.test(explicitRaw) ? explicitRaw : 'en';
-            } else {
-              let storedLang = 'en';
-              try {
-                const rawStored = storage?.getItem?.('yumeshelf_lang');
-                const trimmed =
-                  typeof rawStored === 'string' ? rawStored.trim().toLowerCase() : '';
-                storedLang = BCP47_REGEX.test(trimmed) ? trimmed : 'en';
-              } catch (err) {
-                console.warn('[AppShell] Failed to read yumeshelf_lang from storage:', {
-                  error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-                });
-              }
-              if (api.getLanguageState) {
-                try {
-                  const langState = await api.getLanguageState();
-                  const availableCodes = new Set(
-                    [...(langState?.builtIn ?? []), ...(langState?.installed ?? [])]
-                      .map((p) => String(p.code || '').trim().toLowerCase())
-                      .filter(Boolean)
-                  );
-                  targetLang =
-                    availableCodes.size > 0 && !availableCodes.has(storedLang) ? 'en' : storedLang;
-                } catch (err) {
-                  console.warn(
-                    '[AppShell] Failed to get active language state for tl-sync, preserving stored language:',
-                    {
-                      candidate: storedLang,
-                      error: sanitizeUserPaths(err instanceof Error ? err.message : String(err)),
-                    }
-                  );
-                  targetLang = storedLang;
-                }
-              } else {
-                targetLang = storedLang;
-              }
+          case 'toggle-addon': {
+            const addonId = payload?.addonId;
+            const nextEnabled = payload?.enabled;
+            if (!key || !addonId || typeof nextEnabled !== 'boolean' || !api?.setGameAddonConfig) {
+              return;
             }
             try {
-              await api.startTranslationSync({ gameKey: key, targetLang });
+              const currentGame = findGameEntryByKey(store.getSnapshot().allGames, key);
+              const existing = currentGame?.addons?.find((a) => a.addonId === addonId);
+              const updatedAddons = await api.setGameAddonConfig(key, {
+                addonId,
+                enabled: nextEnabled,
+                ...(existing?.settings ? { settings: existing.settings } : {}),
+              });
+              store.updateGame(key, { addons: updatedAddons });
             } catch (err) {
-              console.error('[AppShell] Failed to start translation sync:', formatErr(err));
-              showToast('Failed to start translation sync');
+              console.error(
+                `[AppShell] Failed to toggle addon "${sanitizeUserPaths(addonId)}" for gameKey "${sanitizeUserPaths(key)}":`,
+                formatErr(err)
+              );
+              showToast('Failed to update add-on state');
             }
             break;
           }
-          case 'toggle-bg': {
-            if (!key || !api?.toggleRunInBackground) return;
-            const nextRunInBg = await api.toggleRunInBackground(key);
-            store.updateGame(key, { runInBackground: Boolean(nextRunInBg) });
+          case 'run-addon-task': {
+            const addonId = payload?.addonId;
+            const taskAction = payload?.taskAction;
+            if (!key || !addonId || !taskAction) return;
+            const addonName = payload?.addonName || addonId;
+            const gameName = game.name || game.title || game.folderName || key;
+            const credentialsSchema = payload?.credentialsSchema;
+
+            if (taskAction.inputSchema && taskAction.inputSchema.length > 0) {
+              openModal('addon-task-input', {
+                gameKey: key,
+                gameName,
+                addonId,
+                addonName,
+                action: taskAction,
+                credentialsSchema,
+              });
+              break;
+            }
+
+            const requiredCreds = (credentialsSchema ?? []).filter((f) => f.required);
+            if (requiredCreds.length > 0 && api?.getAddonCredentialsStatus) {
+              try {
+                const status = await api.getAddonCredentialsStatus(addonId);
+                const configured = status?.configured ?? {};
+                const hasMissing = requiredCreds.some((f) => !configured[f.key]);
+                if (hasMissing) {
+                  openModal('addon-task-input', {
+                    gameKey: key,
+                    gameName,
+                    addonId,
+                    addonName,
+                    action: taskAction,
+                    credentialsSchema,
+                  });
+                  break;
+                }
+              } catch {
+                // Fall through to runAddonTask so backend performs authoritative check
+              }
+            }
+
+            if (!api?.runAddonTask) return;
+            try {
+              await api.runAddonTask({
+                gameKey: key,
+                addonId,
+                actionId: taskAction.id,
+              });
+              showToast(`Started ${taskAction.label} for ${gameName}.`);
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code ?? '')
+                  : '';
+              const msg = err instanceof Error ? err.message : String(err ?? '');
+              if (code === 'CREDENTIAL_MISSING' || msg.includes('CREDENTIAL_MISSING')) {
+                openModal('addon-task-input', {
+                  gameKey: key,
+                  gameName,
+                  addonId,
+                  addonName,
+                  action: taskAction,
+                  credentialsSchema,
+                });
+              } else if (
+                code === 'TASK_GAME_ACTIVE_CONFLICT' ||
+                msg.includes('TASK_GAME_ACTIVE_CONFLICT')
+              ) {
+                showToast('Cannot run this task while the game is running.');
+              } else if (code === 'TASK_QUEUE_FULL' || msg.includes('TASK_QUEUE_FULL')) {
+                showToast('Task queue is full. Wait for existing tasks to finish.');
+              } else {
+                showToast(`Failed to start task: ${sanitizeUserPaths(msg) || 'Unknown error'}`);
+              }
+            }
             break;
           }
           case 'delete': {

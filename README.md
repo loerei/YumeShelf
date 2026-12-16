@@ -67,8 +67,8 @@ YumeShelf/
 │   ├── renderer/            # Frontend UI (React 19, TypeScript, CSS)
 │   ├── preload.ts           # Context bridge
 │   └── shared/              # Shared types and interfaces
-├── native/
-│   └── playtime-helper/     # Cross-platform Rust helper (Windows Win32 / Linux /proc)
+├── packages/
+│   └── yume-playtime/native/ # Cross-platform Rust helper (Windows Win32 / Linux /proc / macOS)
 └── package.json
 ```
 

@@ -1,0 +1,992 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import {
+  DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+  type KillTreeFn,
+} from './companion-supervisor.js';
+import { AddonError, isAddonError, type AddonErrorCode } from './errors.js';
+import { validateExternalExecutablePath } from './external-executable.js';
+import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
+import {
+  dirnameCrossPlatform,
+  isStrictlyContained,
+  resolveCrossPlatformPath,
+  toPosixPath,
+} from './path-utils.js';
+import {
+  LineBufferedProgressParser,
+  MAX_TASK_STEP_CHARS,
+  createSecretRedactor,
+  truncateTaskStep,
+} from './task-parser.js';
+import {
+  NOOP_LOGGER,
+  safeLog,
+  type AddonActionProgressFormat,
+  type AddonLogger,
+  type AddonTaskEvent,
+  type AddonTaskListSnapshot,
+  type AddonTaskRecord,
+  type ExternalExecutableSpec,
+} from './types.js';
+
+export const MAX_STDERR_TAIL_BYTES = 16 * 1024;
+export const MAX_TASK_ERROR_CHARS = 2048;
+export const DEFAULT_MAX_QUEUE_LENGTH = 50;
+export const DEFAULT_MAX_RECENT_HISTORY = 20;
+export const TASK_PROGRESS_THROTTLE_MS = 100;
+
+const BLOCKED_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
+
+export type ProcessKillFn = (pid: number, signal?: NodeJS.Signals | number) => boolean | void;
+
+export interface TaskSpawnOptions {
+  readonly shell: false;
+  readonly windowsHide: true;
+  readonly stdio: ['ignore', 'pipe', 'pipe'] | 'ignore';
+  readonly cwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly detached?: boolean;
+}
+
+export type TaskSpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: TaskSpawnOptions
+) => ChildProcess;
+
+export interface TaskResolvedEnv {
+  readonly env: Record<string, string>;
+  readonly secretValues: readonly string[];
+}
+
+export interface TaskEnqueueRequest {
+  readonly gameKey: string;
+  readonly gameName?: string;
+  readonly addonId: string;
+  readonly addonName: string;
+  readonly actionId: string;
+  readonly actionLabel: string;
+  readonly addonDir: string;
+  readonly entryPoint?: string;
+  readonly externalExecutablePath?: string;
+  readonly externalExecutableSpec?: ExternalExecutableSpec;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly progressFormat?: AddonActionProgressFormat;
+  readonly progressRegex?: string;
+  readonly mutatesGameFiles?: boolean;
+  readonly cancellable?: boolean;
+  readonly resolveEnv?: () => Promise<TaskResolvedEnv>;
+}
+
+export interface TaskRunnerServiceOptions {
+  readonly fs?: IAddonFileSystem;
+  readonly spawnFn?: TaskSpawnFn;
+  readonly killTreeFn?: KillTreeFn;
+  readonly processKillFn?: ProcessKillFn;
+  readonly targetPlatform?: NodeJS.Platform;
+  readonly gracefulShutdownTimeoutMs?: number;
+  readonly maxQueueLength?: number;
+  readonly maxRecentHistory?: number;
+  readonly nowFn?: () => number;
+  readonly logger?: AddonLogger;
+  readonly redactOutput?: (line: string) => string;
+}
+
+export interface DefaultKillTreeOptions {
+  readonly targetPlatform: NodeJS.Platform;
+  readonly spawnFn: TaskSpawnFn;
+  readonly processKillFn: ProcessKillFn;
+  readonly gracefulShutdownTimeoutMs: number;
+}
+
+type QueuedTaskRecord = AddonTaskRecord & { readonly status: 'queued' };
+type RunningTaskRecord = AddonTaskRecord & { readonly status: 'running' };
+type TerminalTaskRecord = AddonTaskRecord & {
+  readonly status: 'completed' | 'failed' | 'cancelled';
+};
+
+interface QueuedEntry {
+  readonly record: QueuedTaskRecord;
+  readonly request: TaskEnqueueRequest;
+}
+
+interface ActiveEntry {
+  record: RunningTaskRecord;
+  readonly request: TaskEnqueueRequest;
+  cancelling: boolean;
+  settled: boolean;
+  child?: ChildProcess;
+  readonly exitAbortController: AbortController;
+  throttleTimer?: ReturnType<typeof setTimeout>;
+  lastProgressEmitAt: number;
+  pendingProgressEmit: boolean;
+  redactSecrets: (text: string) => string;
+}
+
+function getErrCode(err: unknown): string | undefined {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code)
+    : undefined;
+}
+
+function defaultSpawnFn(
+  command: string,
+  args: readonly string[],
+  options: TaskSpawnOptions
+): ChildProcess {
+  return spawn(command, [...args], {
+    shell: options.shell,
+    windowsHide: options.windowsHide,
+    stdio: options.stdio,
+    cwd: options.cwd,
+    env: options.env,
+    detached: options.detached,
+  });
+}
+
+function truncateErrorTail(text: string, maxChars = MAX_TASK_ERROR_CHARS): string {
+  return text.length > maxChars ? text.slice(text.length - maxChars) : text;
+}
+
+function tryProcessKill(
+  processKillFn: ProcessKillFn,
+  pid: number,
+  signal: NodeJS.Signals
+): boolean {
+  try {
+    processKillFn(pid, signal);
+    return true;
+  } catch (err) {
+    if (getErrCode(err) === 'ESRCH') {
+      return false;
+    }
+    return false;
+  }
+}
+
+export function createDefaultKillTreeFn(
+  options: DefaultKillTreeOptions,
+  getAbortSignal?: () => AbortSignal | undefined
+): KillTreeFn {
+  const { targetPlatform, spawnFn, processKillFn, gracefulShutdownTimeoutMs } = options;
+
+  return async (pid: number): Promise<void> => {
+    const signal = getAbortSignal?.();
+
+    if (targetPlatform === 'win32') {
+      let killerChild: ChildProcess;
+      try {
+        killerChild = spawnFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          shell: false,
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+      } catch {
+        tryProcessKill(processKillFn, pid, 'SIGKILL');
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = () => finish();
+
+        if (signal?.aborted) {
+          finish();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        killerChild.once('error', () => {
+          tryProcessKill(processKillFn, pid, 'SIGKILL');
+          finish();
+        });
+        killerChild.once('close', (code) => {
+          if (code !== 0 && code !== null) {
+            tryProcessKill(processKillFn, pid, 'SIGKILL');
+          }
+          finish();
+        });
+      });
+      return;
+    }
+
+    // POSIX: process group kill (-pid) with SIGTERM -> SIGKILL escalation
+    let sentSigterm = false;
+    try {
+      processKillFn(-pid, 'SIGTERM');
+      sentSigterm = true;
+    } catch (err) {
+      if (getErrCode(err) === 'ESRCH') {
+        return;
+      }
+      // Fallback to direct pid if group kill failed unexpectedly
+      tryProcessKill(processKillFn, pid, 'SIGTERM');
+      sentSigterm = true;
+    }
+
+    if (!sentSigterm || signal?.aborted) {
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let done = false;
+
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+
+      const onAbort = () => {
+        finish();
+      };
+
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!signal?.aborted) {
+          tryProcessKill(processKillFn, -pid, 'SIGKILL');
+        }
+        finish();
+      }, gracefulShutdownTimeoutMs);
+      timer.unref?.();
+    });
+  };
+}
+
+export class TaskRunnerService implements AsyncDisposable {
+  private readonly fs: IAddonFileSystem;
+  private readonly spawnFn: TaskSpawnFn;
+  private readonly customKillTreeFn: KillTreeFn | undefined;
+  private readonly processKillFn: ProcessKillFn;
+  private readonly targetPlatform: NodeJS.Platform;
+  private readonly gracefulShutdownTimeoutMs: number;
+  private readonly maxQueueLength: number;
+  private readonly maxRecentHistory: number;
+  private readonly nowFn: () => number;
+  private readonly logger: AddonLogger;
+  private readonly redactOutput: ((line: string) => string) | undefined;
+
+  private seq = 0;
+  private active: ActiveEntry | null = null;
+  private readonly queued: QueuedEntry[] = [];
+  private readonly recent: TerminalTaskRecord[] = [];
+  private readonly listeners = new Set<(event: AddonTaskEvent) => void>();
+  private isDisposed = false;
+  private disposePromise?: Promise<void>;
+
+  constructor(options?: TaskRunnerServiceOptions) {
+    const timeoutMs = options?.gracefulShutdownTimeoutMs ?? DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError(
+        `gracefulShutdownTimeoutMs must be a finite positive number (got ${String(timeoutMs)})`
+      );
+    }
+
+    const maxQueue = options?.maxQueueLength ?? DEFAULT_MAX_QUEUE_LENGTH;
+    if (!Number.isInteger(maxQueue) || maxQueue <= 0) {
+      throw new RangeError(
+        `maxQueueLength must be a positive integer (got ${String(maxQueue)})`
+      );
+    }
+
+    const maxRecent = options?.maxRecentHistory ?? DEFAULT_MAX_RECENT_HISTORY;
+    if (!Number.isInteger(maxRecent) || maxRecent < 0) {
+      throw new RangeError(
+        `maxRecentHistory must be a non-negative integer (got ${String(maxRecent)})`
+      );
+    }
+
+    this.fs = options?.fs ?? new NodeAddonFileSystem();
+    this.spawnFn = options?.spawnFn ?? defaultSpawnFn;
+    this.customKillTreeFn = options?.killTreeFn;
+    this.processKillFn = options?.processKillFn ?? ((pid, signal) => process.kill(pid, signal));
+    this.targetPlatform = options?.targetPlatform ?? process.platform;
+    this.gracefulShutdownTimeoutMs = timeoutMs;
+    this.maxQueueLength = maxQueue;
+    this.maxRecentHistory = maxRecent;
+    this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.logger = options?.logger ?? NOOP_LOGGER;
+    this.redactOutput = options?.redactOutput;
+  }
+
+  private sanitizeText(text: string, entry?: ActiveEntry): string {
+    let out = entry ? entry.redactSecrets(text) : text;
+    if (this.redactOutput) {
+      try {
+        out = this.redactOutput(out);
+      } catch {
+        // Never allow output redactor failures to break task lifecycle
+      }
+    }
+    return out;
+  }
+
+  enqueue(request: TaskEnqueueRequest): AddonTaskRecord {
+    if (this.isDisposed) {
+      throw new AddonError('TASK_EXEC_BLOCKED', 'TaskRunnerService has been disposed', {
+        operation: 'task.enqueue',
+      });
+    }
+
+    if (this.queued.length >= this.maxQueueLength) {
+      throw new AddonError(
+        'TASK_QUEUE_FULL',
+        `Task queue is full (max ${this.maxQueueLength})`,
+        { operation: 'task.enqueue', maxQueueLength: this.maxQueueLength }
+      );
+    }
+
+    const queuedRecord: QueuedTaskRecord = {
+      taskId: randomUUID(),
+      seq: ++this.seq,
+      gameKey: request.gameKey,
+      ...(request.gameName !== undefined ? { gameName: request.gameName } : {}),
+      addonId: request.addonId,
+      addonName: request.addonName,
+      actionId: request.actionId,
+      actionLabel: request.actionLabel,
+      mutatesGameFiles: request.mutatesGameFiles !== false,
+      cancellable: request.cancellable !== false,
+      createdAt: this.nowFn(),
+      status: 'queued',
+    };
+
+    // Synchronously mutate queue state before emitting or pumping so
+    // hasBlockingTaskForGame(gameKey) and hasTaskForAddon(addonId) are true in the same JS turn.
+    this.queued.push({ record: queuedRecord, request });
+    this.emitEvent({ seq: queuedRecord.seq, task: queuedRecord });
+
+    if (this.active === null) {
+      this.pumpQueue();
+      const activeAfterPump = this.active as ActiveEntry | null;
+      if (activeAfterPump !== null && activeAfterPump.record.taskId === queuedRecord.taskId) {
+        return activeAfterPump.record;
+      }
+    }
+
+    return queuedRecord;
+  }
+
+  async cancel(taskId: string): Promise<boolean> {
+    const queuedIdx = this.queued.findIndex((item) => item.record.taskId === taskId);
+    if (queuedIdx !== -1) {
+      const [removed] = this.queued.splice(queuedIdx, 1);
+      const cancelledRecord: TerminalTaskRecord = {
+        ...removed.record,
+        seq: ++this.seq,
+        status: 'cancelled',
+        finishedAt: this.nowFn(),
+      };
+      this.recordRecent(cancelledRecord);
+      this.emitEvent({ seq: cancelledRecord.seq, task: cancelledRecord });
+      return true;
+    }
+
+    const entry = this.active;
+    if (!entry || entry.record.taskId !== taskId) {
+      return false;
+    }
+
+    if (!entry.record.cancellable) {
+      return false;
+    }
+
+    await this.terminateActiveEntry(entry);
+    return true;
+  }
+
+  async cancelByAddon(addonId: string): Promise<void> {
+    // Cancel all queued tasks for addonId regardless of cancellable
+    for (let i = this.queued.length - 1; i >= 0; i--) {
+      if (this.queued[i].record.addonId === addonId) {
+        const [removed] = this.queued.splice(i, 1);
+        const cancelledRecord: TerminalTaskRecord = {
+          ...removed.record,
+          seq: ++this.seq,
+          status: 'cancelled',
+          finishedAt: this.nowFn(),
+        };
+        this.recordRecent(cancelledRecord);
+        this.emitEvent({ seq: cancelledRecord.seq, task: cancelledRecord });
+      }
+    }
+
+    const entry = this.active;
+    if (entry && entry.record.addonId === addonId) {
+      await this.terminateActiveEntry(entry);
+    }
+  }
+
+  listTasks(): AddonTaskListSnapshot {
+    return {
+      active: this.active ? this.active.record : null,
+      queued: this.queued.map((item) => item.record),
+      recent: [...this.recent],
+    };
+  }
+
+  hasBlockingTaskForGame(gameKey: string): boolean {
+    if (
+      this.active !== null &&
+      this.active.record.gameKey === gameKey &&
+      this.active.record.mutatesGameFiles
+    ) {
+      return true;
+    }
+    return this.queued.some(
+      (item) => item.record.gameKey === gameKey && item.record.mutatesGameFiles
+    );
+  }
+
+  hasTaskForAddon(addonId: string): boolean {
+    return (
+      this.active?.record.addonId === addonId ||
+      this.queued.some((item) => item.record.addonId === addonId)
+    );
+  }
+
+  onTaskEvent(listener: (event: AddonTaskEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async dispose(): Promise<void> {
+    this.isDisposed = true;
+    if (this.disposePromise) {
+      return this.disposePromise;
+    }
+
+    this.disposePromise = (async () => {
+      // Cancel all queued tasks
+      while (this.queued.length > 0) {
+        const removed = this.queued.shift()!;
+        const cancelledRecord: TerminalTaskRecord = {
+          ...removed.record,
+          seq: ++this.seq,
+          status: 'cancelled',
+          finishedAt: this.nowFn(),
+        };
+        this.recordRecent(cancelledRecord);
+        this.emitEvent({ seq: cancelledRecord.seq, task: cancelledRecord });
+      }
+
+      const entry = this.active;
+      if (entry) {
+        this.clearThrottleTimer(entry);
+        await this.terminateActiveEntry(entry);
+      }
+    })();
+
+    return this.disposePromise;
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.dispose();
+  }
+
+  private async terminateActiveEntry(entry: ActiveEntry): Promise<void> {
+    if (entry.settled) {
+      return;
+    }
+
+    if (!entry.cancelling) {
+      entry.cancelling = true;
+      const nextSeq = ++this.seq;
+      entry.record = {
+        ...entry.record,
+        seq: nextSeq,
+        cancelling: true,
+      };
+      this.emitEvent({ seq: nextSeq, task: entry.record });
+    }
+
+    const child = entry.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      return;
+    }
+
+    if (typeof child.pid === 'number') {
+      const killer =
+        this.customKillTreeFn ??
+        createDefaultKillTreeFn(
+          {
+            targetPlatform: this.targetPlatform,
+            spawnFn: this.spawnFn,
+            processKillFn: this.processKillFn,
+            gracefulShutdownTimeoutMs: this.gracefulShutdownTimeoutMs,
+          },
+          () => entry.exitAbortController.signal
+        );
+      await Promise.resolve(killer(child.pid)).catch((err) => {
+        safeLog(this.logger, 'warn', 'Task killTreeFn threw during cancellation', () => ({
+          operation: 'task.killTree',
+          taskId: entry.record.taskId,
+          error: this.sanitizeText(err instanceof Error ? err.message : String(err), entry),
+        }));
+      });
+    }
+  }
+
+  private pumpQueue(): void {
+    if (this.isDisposed || this.active !== null || this.queued.length === 0) {
+      return;
+    }
+
+    const next = this.queued.shift()!;
+    const runningRecord: RunningTaskRecord = {
+      ...next.record,
+      seq: ++this.seq,
+      status: 'running',
+      startedAt: this.nowFn(),
+      percent: null,
+      step: null,
+    };
+
+    const entry: ActiveEntry = {
+      record: runningRecord,
+      request: next.request,
+      cancelling: false,
+      settled: false,
+      exitAbortController: new AbortController(),
+      lastProgressEmitAt: Number.NEGATIVE_INFINITY,
+      pendingProgressEmit: false,
+      redactSecrets: (text: string) => text,
+    };
+
+    this.active = entry;
+    this.emitEvent({ seq: runningRecord.seq, task: runningRecord });
+
+    void this.runActiveEntry(entry);
+  }
+
+  private async runActiveEntry(entry: ActiveEntry): Promise<void> {
+    const { request } = entry;
+
+    const finalize = (
+      outcome:
+        | { status: 'completed' }
+        | { status: 'cancelled' }
+        | { status: 'failed'; errorCode?: AddonErrorCode; errorMessage: string }
+    ): void => {
+      if (entry.settled) {
+        return;
+      }
+      entry.settled = true;
+      this.clearThrottleTimer(entry);
+      entry.exitAbortController.abort();
+
+      // Commit state strictly BEFORE emitting events or advancing the FIFO queue
+      if (this.active === entry) {
+        this.active = null;
+      }
+
+      const nextSeq = ++this.seq;
+      const finishedAt = this.nowFn();
+      const base = {
+        taskId: entry.record.taskId,
+        seq: nextSeq,
+        gameKey: entry.record.gameKey,
+        ...(entry.record.gameName !== undefined ? { gameName: entry.record.gameName } : {}),
+        addonId: entry.record.addonId,
+        addonName: entry.record.addonName,
+        actionId: entry.record.actionId,
+        actionLabel: entry.record.actionLabel,
+        mutatesGameFiles: entry.record.mutatesGameFiles,
+        cancellable: entry.record.cancellable,
+        createdAt: entry.record.createdAt,
+        startedAt: entry.record.startedAt,
+        finishedAt,
+      };
+
+      let terminal: TerminalTaskRecord;
+      if (outcome.status === 'completed') {
+        terminal = { ...base, status: 'completed' };
+      } else if (outcome.status === 'cancelled') {
+        terminal = { ...base, status: 'cancelled' };
+      } else {
+        const redacted = this.sanitizeText(outcome.errorMessage, entry);
+        const capped = truncateErrorTail(redacted, MAX_TASK_ERROR_CHARS);
+        terminal = {
+          ...base,
+          status: 'failed',
+          ...(outcome.errorCode !== undefined ? { errorCode: outcome.errorCode } : {}),
+          errorMessage: capped,
+        };
+      }
+
+      this.recordRecent(terminal);
+      this.emitEvent({ seq: terminal.seq, task: terminal }, entry);
+
+      if (!this.isDisposed) {
+        this.pumpQueue();
+      }
+    };
+
+    let executablePath: string;
+    let defaultCwd: string;
+
+    if (!request.entryPoint) {
+      if (!request.externalExecutablePath) {
+        finalize({
+          status: 'failed',
+          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+          errorMessage: `Task "${request.addonId}" requires an external executable path`,
+        });
+        return;
+      }
+
+      try {
+        const externalExeReal = toPosixPath(
+          await validateExternalExecutablePath(
+            this.fs,
+            request.externalExecutablePath,
+            request.externalExecutableSpec
+          )
+        );
+        executablePath = externalExeReal;
+        defaultCwd = dirnameCrossPlatform(externalExeReal);
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    } else {
+      if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
+        finalize({
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: `Blocked raw batch/cmd task entryPoint "${request.entryPoint}"`,
+        });
+        return;
+      }
+
+      let addonDirReal: string;
+      let entryReal: string;
+      try {
+        addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+        const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+        entryReal = toPosixPath(await this.fs.realpath(candidate));
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Failed to resolve task entryPoint "${request.entryPoint}": ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        });
+        return;
+      }
+
+      if (!isStrictlyContained(addonDirReal, entryReal)) {
+        finalize({
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Task entryPoint "${request.entryPoint}" escapes addonDir`,
+        });
+        return;
+      }
+
+      if (
+        request.externalExecutableSpec &&
+        request.externalExecutableSpec.required !== false &&
+        !request.externalExecutablePath
+      ) {
+        finalize({
+          status: 'failed',
+          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+          errorMessage: `Task "${request.addonId}" requires an external executable path`,
+        });
+        return;
+      }
+
+      if (request.externalExecutablePath !== undefined) {
+        try {
+          await validateExternalExecutablePath(
+            this.fs,
+            request.externalExecutablePath,
+            request.externalExecutableSpec
+          );
+        } catch (err) {
+          if (entry.cancelling || this.isDisposed) {
+            finalize({ status: 'cancelled' });
+            return;
+          }
+          finalize({
+            status: 'failed',
+            errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+            errorMessage: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+
+      executablePath = entryReal;
+      defaultCwd = addonDirReal;
+    }
+
+    let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
+    if (request.resolveEnv) {
+      if (entry.cancelling || this.isDisposed) {
+        finalize({ status: 'cancelled' });
+        return;
+      }
+      try {
+        const resolved = await request.resolveEnv();
+        entry.redactSecrets = createSecretRedactor(resolved.secretValues ?? []);
+        mergedEnv = {
+          ...(request.env ?? process.env),
+          ...resolved.env,
+        };
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    }
+
+    // Unconditionally re-check cancellation / disposal after BOTH realpath() and resolveEnv()
+    if (entry.cancelling || this.isDisposed) {
+      finalize({ status: 'cancelled' });
+      return;
+    }
+
+    const isPosix = this.targetPlatform !== 'win32';
+    let child: ChildProcess;
+    try {
+      child = this.spawnFn(executablePath, request.args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: request.cwd ?? defaultCwd,
+        env: mergedEnv,
+        ...(isPosix ? { detached: true } : {}),
+      });
+    } catch (err) {
+      finalize({
+        status: 'failed',
+        errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    entry.child = child;
+
+    const parser = new LineBufferedProgressParser({
+      format: request.progressFormat,
+      progressRegex: request.progressRegex,
+    });
+
+    let stderrTail = Buffer.alloc(0);
+    const appendStderr = (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      if (buf.length === 0) return;
+      if (buf.length >= MAX_STDERR_TAIL_BYTES) {
+        stderrTail = Buffer.from(buf.subarray(buf.length - MAX_STDERR_TAIL_BYTES));
+        return;
+      }
+      const total = stderrTail.length + buf.length;
+      if (total <= MAX_STDERR_TAIL_BYTES) {
+        stderrTail = Buffer.concat([stderrTail, buf]);
+      } else {
+        const keepFromTail = MAX_STDERR_TAIL_BYTES - buf.length;
+        stderrTail = Buffer.concat([
+          stderrTail.subarray(stderrTail.length - keepFromTail),
+          buf,
+        ]);
+      }
+    };
+
+    const applyProgressUpdates = (updates: readonly { percent: number | null; step: string | null }[]) => {
+      if (entry.settled || updates.length === 0) {
+        return;
+      }
+      let changed = false;
+      let nextPercent = entry.record.percent;
+      let nextStep = entry.record.step;
+
+      for (const u of updates) {
+        if (u.percent !== null && u.percent !== nextPercent) {
+          nextPercent = u.percent;
+          changed = true;
+        }
+        if (u.step !== null) {
+          const redactedStep = truncateTaskStep(
+            this.sanitizeText(u.step, entry),
+            MAX_TASK_STEP_CHARS
+          );
+          if (redactedStep !== nextStep) {
+            nextStep = redactedStep;
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        entry.record = {
+          ...entry.record,
+          percent: nextPercent,
+          step: nextStep,
+        };
+        this.scheduleProgressEmit(entry);
+      }
+    };
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      applyProgressUpdates(parser.push(chunk));
+    });
+
+    const flushStdout = () => {
+      applyProgressUpdates(parser.flush());
+    };
+    child.stdout?.once('end', flushStdout);
+    child.stdout?.once('close', flushStdout);
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      appendStderr(chunk);
+    });
+
+    child.on('error', (err: Error) => {
+      if (entry.cancelling || this.isDisposed) {
+        finalize({ status: 'cancelled' });
+        return;
+      }
+      finalize({
+        status: 'failed',
+        errorCode: 'TASK_EXEC_BLOCKED',
+        errorMessage: err.message || 'Failed to spawn task process',
+      });
+    });
+
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      flushStdout();
+      if (entry.cancelling || this.isDisposed) {
+        finalize({ status: 'cancelled' });
+        return;
+      }
+      if (code === 0) {
+        finalize({ status: 'completed' });
+        return;
+      }
+      const stderrText = stderrTail.toString('utf8').trim();
+      const errorMessage =
+        stderrText.length > 0
+          ? stderrText
+          : `Task process exited with code ${code ?? 'null'}${signal ? ` (signal ${signal})` : ''}`;
+      finalize({
+        status: 'failed',
+        errorMessage,
+      });
+    });
+  }
+
+  private scheduleProgressEmit(entry: ActiveEntry): void {
+    if (entry.settled) {
+      return;
+    }
+
+    const now = this.nowFn();
+    const elapsed = now - entry.lastProgressEmitAt;
+
+    if (elapsed >= TASK_PROGRESS_THROTTLE_MS) {
+      this.clearThrottleTimer(entry);
+      entry.lastProgressEmitAt = now;
+      const nextSeq = ++this.seq;
+      entry.record = { ...entry.record, seq: nextSeq };
+      this.emitEvent({ seq: nextSeq, task: entry.record }, entry);
+      return;
+    }
+
+    entry.pendingProgressEmit = true;
+    if (entry.throttleTimer === undefined) {
+      const remaining = Math.max(1, TASK_PROGRESS_THROTTLE_MS - elapsed);
+      entry.throttleTimer = setTimeout(() => {
+        entry.throttleTimer = undefined;
+        if (entry.settled || !entry.pendingProgressEmit) {
+          return;
+        }
+        entry.pendingProgressEmit = false;
+        entry.lastProgressEmitAt = this.nowFn();
+        const nextSeq = ++this.seq;
+        entry.record = { ...entry.record, seq: nextSeq };
+        this.emitEvent({ seq: nextSeq, task: entry.record }, entry);
+      }, remaining);
+      entry.throttleTimer.unref?.();
+    }
+  }
+
+  private clearThrottleTimer(entry: ActiveEntry): void {
+    if (entry.throttleTimer !== undefined) {
+      clearTimeout(entry.throttleTimer);
+      entry.throttleTimer = undefined;
+    }
+    entry.pendingProgressEmit = false;
+  }
+
+  private recordRecent(record: TerminalTaskRecord): void {
+    if (this.maxRecentHistory === 0) {
+      return;
+    }
+    this.recent.unshift(record);
+    if (this.recent.length > this.maxRecentHistory) {
+      this.recent.length = this.maxRecentHistory;
+    }
+  }
+
+  private emitEvent(event: AddonTaskEvent, entry?: ActiveEntry): void {
+    const activeEntry = entry ?? this.active ?? undefined;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch (err) {
+        safeLog(this.logger, 'warn', 'Task event listener threw an error', () => ({
+          operation: 'task.emitEvent',
+          taskId: event.task.taskId,
+          error: this.sanitizeText(err instanceof Error ? err.message : String(err), activeEntry),
+        }));
+      }
+    }
+  }
+}

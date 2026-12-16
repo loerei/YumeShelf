@@ -19,7 +19,9 @@ import { createLibraryState } from './main/library-state';
 import { createPlaytimeSessionManager } from './main/playtime-session-manager';
 import * as saveFolderResolver from './main/save-folder-resolver/index';
 import { createStartupServices } from './main/startup';
-import { startMainRuntime, attachProcessDiagnostics } from './main/window/app-lifecycle';
+import { startMainRuntime, attachProcessDiagnostics, createBeforeQuitFlushHandler } from './main/window/app-lifecycle';
+import { AddonCredentialVault } from './main/addons/addon-credential-vault';
+import { AddonHostService } from './main/addons/addon-host-service';
 import { createStatusBroadcaster } from './main/window/broadcast-status';
 import { createMainWindow, logStartupDiagnostics } from './main/window/main-window';
 import { createSaveEditorService } from './main/save-editor';
@@ -32,7 +34,6 @@ import {
     BergamotWorkerHost,
 } from '@yumeshelf/translator/bergamot';
 import { sanitizeUserPaths } from './shared/path-sanitizer';
-import { TranslationService } from './main/translation/translation-service';
 
 if (!app.isPackaged) {
     app.setName('YumeShelfDev');
@@ -67,12 +68,6 @@ registerPrivilegedSchemes(protocol);
 installSafeConsole();
 
 const paths = createAppPaths(app, __dirname);
-
-const translationService = new TranslationService({
-    translatorsDir: paths.translatorsDir,
-    appVersion: app.getVersion(),
-    broadcastStatus: createStatusBroadcaster('translation-status')
-});
 
 const languagePackServices = createLanguagePackServices({
     app,
@@ -207,6 +202,21 @@ const iconPipeline = createIconPipeline({
     sourceRootDir: __dirname
 });
 
+const addonsDir = path.join(app.getPath('userData'), 'addons');
+const addonDataDir = path.join(app.getPath('userData'), 'addon-data');
+const addonCredentialVault = new AddonCredentialVault({
+    safeStorage,
+    credentialsFilePath: path.join(app.getPath('userData'), 'credentials.enc')
+});
+const addonHostService = new AddonHostService({
+    addonsDir,
+    addonDataDir,
+    appVersion: app.getVersion(),
+    libraryState,
+    playtimeSessionManager,
+    credentialVault: addonCredentialVault
+});
+
 logBootDiagnostics(app);
 attachProcessDiagnostics(app);
 
@@ -214,8 +224,8 @@ app.whenReady().then(async () => {
     try {
         await fs.mkdir(path.dirname(paths.dbFile), { recursive: true });
         await fs.mkdir(paths.userLocalesDir, { recursive: true });
-        await fs.mkdir(paths.translatorsDir, { recursive: true });
         await fs.mkdir(paths.languagePackCacheDir, { recursive: true });
+        await fs.mkdir(addonsDir, { recursive: true });
     } catch {}
     await bergamotModelManager.sweepStaleTempFiles().catch((err) => {
         console.warn(
@@ -240,7 +250,7 @@ app.whenReady().then(async () => {
         saveEditorTranslationOrchestrator,
         bergamotModelManager,
         bergamotWorkerHost,
-        translationService,
+        addonHostService,
         logStartupDiagnostics,
         paths,
         registerMainIpc,
@@ -249,45 +259,17 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', async () => {
-    if (translationService) {
-        await translationService.stopProxy();
-    }
     if (process.platform !== 'darwin') {
         app.quit();
     }
 });
 
-let quitFlushState: 'idle' | 'flushing' | 'done' = 'idle';
-
-app.on('before-quit', async (event) => {
-    if (quitFlushState === 'done') {
-        return;
-    }
-    if (quitFlushState === 'flushing') {
-        event.preventDefault();
-        return;
-    }
-
-    quitFlushState = 'flushing';
-    event.preventDefault();
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    try {
-        await Promise.race([
-            Promise.allSettled([
-                iconPipeline.flushCache(),
-                saveEditorTranslationOrchestrator.flushCache(),
-                bergamotWorkerHost.dispose()
-            ]),
-            new Promise<void>((resolve) => {
-                timeoutHandle = setTimeout(resolve, 3000);
-                timeoutHandle.unref();
-            })
-        ]);
-    } finally {
-        if (timeoutHandle !== undefined) {
-            clearTimeout(timeoutHandle);
-        }
-        quitFlushState = 'done';
-        app.quit();
-    }
+const beforeQuitFlush = createBeforeQuitFlushHandler({
+    app,
+    iconPipeline,
+    saveEditorTranslationOrchestrator,
+    bergamotWorkerHost,
+    addonHostService
 });
+
+app.on('before-quit', beforeQuitFlush.handler);

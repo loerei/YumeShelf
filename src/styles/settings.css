@@ -1100,69 +1100,6 @@
     cursor: not-allowed;
 }
 
-.marquee-select-viewport {
-    display: block;
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-}
-
-.marquee-select-trigger.is-overflowing .marquee-select-viewport {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
-}
-
-.marquee-select-track {
-    display: block;
-    overflow: hidden;
-    text-overflow: clip;
-    white-space: nowrap;
-}
-
-.marquee-select-duplicate {
-    display: none;
-}
-
-.marquee-select-trigger.is-overflowing:hover .marquee-select-track {
-    display: inline-flex;
-    align-items: center;
-    overflow: visible;
-    text-overflow: clip;
-    will-change: transform;
-    animation: marquee-select-scroll var(--marquee-duration, 4s) linear infinite;
-}
-
-.marquee-select-trigger.is-overflowing:hover .marquee-select-text {
-    padding-right: 28px;
-}
-
-.marquee-select-trigger.is-overflowing:hover .marquee-select-duplicate {
-    display: inline;
-}
-
-@keyframes marquee-select-scroll {
-    0% {
-        transform: translateX(0);
-    }
-    100% {
-        transform: translateX(-50%);
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .marquee-select-trigger.is-overflowing:hover .marquee-select-track {
-        animation: none;
-        display: block;
-        overflow: hidden;
-        text-overflow: clip;
-    }
-
-    .marquee-select-trigger.is-overflowing:hover .marquee-select-duplicate {
-        display: none;
-    }
-}
-
 .marquee-select-dropdown {
     position: absolute;
     top: calc(100% + 4px);

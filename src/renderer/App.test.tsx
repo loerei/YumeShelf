@@ -299,7 +299,6 @@ describe('App root shell', () => {
     expect(launchYume).toHaveBeenCalledWith({
       gameKey: 'main::rpg/alpha',
       exePath: 'D:\\Games\\RPG\\Alpha\\Game.exe',
-      runInBackground: undefined,
     });
     const expectedToast = enLocale.strings.launching_game.replace('{name}', 'Alpha Quest');
     expect((await screen.findByText(expectedToast)).closest('[role="status"]')).toBeTruthy();

@@ -128,9 +128,9 @@ describe('navigation-guard (cross-platform window containment)', () => {
       expect(okEvent.preventDefault).not.toHaveBeenCalled();
 
       const extEvent = { preventDefault: vi.fn() };
-      willNavigate!(extEvent, 'https://github.com/loerei/YumeShelf');
+      willNavigate!(extEvent, 'https://github.com/yumeshelf/YumeShelf');
       expect(extEvent.preventDefault).toHaveBeenCalledTimes(1);
-      expect(openExternal).toHaveBeenCalledWith('https://github.com/loerei/YumeShelf');
+      expect(openExternal).toHaveBeenCalledWith('https://github.com/yumeshelf/YumeShelf');
 
       const badEvent = { preventDefault: vi.fn() };
       willNavigate!(badEvent, 'file:///D:/Projects/YumeShelf/dist/renderer-evil/index.html');

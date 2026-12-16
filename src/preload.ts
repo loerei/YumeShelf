@@ -1,13 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { LibraryConfig } from './shared/types/game';
+import type { GameAddonConfig, LibraryConfig } from './shared/types/game';
 import type {
+    AddonDocType,
+    AddonInstallProgressEvent,
+    AddonTaskEvent,
     AppUpdateStatusPayload,
     BergamotDownloadProgressEvent,
     BootStatusPayload,
+    CreateSentAddonRequestIpcInput,
     ElectronAPI,
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
-    TranslationStatusPayload,
+    RunAddonTaskIpcInput,
+    UninstallAddonIpcOptions,
 } from './shared/types/ipc';
 
 const api: ElectronAPI = {
@@ -43,12 +48,6 @@ const api: ElectronAPI = {
         ipcRenderer.invoke('save-editor:set-save-folder-override', params),
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) =>
         ipcRenderer.invoke('toggle-favorite', gameKey, targetFavorite),
-    toggleRunInBackground: (gameKey: string) => ipcRenderer.invoke('toggle-run-in-background', gameKey),
-    toggleAutoTranslate: (gameKey: string) => ipcRenderer.invoke('toggle-auto-translate', gameKey),
-    checkTranslationSupport: (gameKey: string) => ipcRenderer.invoke('translation:check-support', gameKey),
-    startTranslationSync: (data: { gameKey: string, targetLang: string }) => ipcRenderer.invoke('translation:start-sync', data),
-    cancelTranslationSync: (gameKey: string) => ipcRenderer.invoke('translation:cancel-sync', gameKey),
-    moveTranslationQueue: (data: { gameKey: string, direction: 'up' | 'down' }) => ipcRenderer.invoke('translation:move-queue', data),
     openFolder: () => ipcRenderer.send('open-folder'),
     getDefaultPath: () => ipcRenderer.invoke('get-default-path'),
     getIcon: (path: string) => ipcRenderer.invoke('get-icon', path),
@@ -93,13 +92,6 @@ const api: ElectronAPI = {
         ipcRenderer.on('game-playtime-updated', handler);
         return () => {
             ipcRenderer.removeListener('game-playtime-updated', handler);
-        };
-    },
-    onTranslationStatus: (callback: (payload: TranslationStatusPayload) => void) => {
-        const handler = (_event: Electron.IpcRendererEvent, payload: TranslationStatusPayload) => callback(payload);
-        ipcRenderer.on('translation-status', handler);
-        return () => {
-            ipcRenderer.removeListener('translation-status', handler);
         };
     },
     // Save Editor
@@ -165,7 +157,69 @@ const api: ElectronAPI = {
     isDev: () => ipcRenderer.invoke('is-dev'),
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => ipcRenderer.invoke('set-auto-launch', enabled),
     getAutoLaunch: () => ipcRenderer.invoke('get-auto-launch'),
-    setMinimizeToTray: (enabled: boolean) => ipcRenderer.send('set-minimize-to-tray', enabled)
+    setMinimizeToTray: (enabled: boolean) => ipcRenderer.send('set-minimize-to-tray', enabled),
+    // Add-ons Platform
+    listAddonCatalog: (gameKey?: string) =>
+        gameKey !== undefined
+            ? ipcRenderer.invoke('addons:list-catalog', gameKey)
+            : ipcRenderer.invoke('addons:list-catalog'),
+    listInstalledAddons: () => ipcRenderer.invoke('addons:list-installed'),
+    listAddonsForGame: (gameKey: string) => ipcRenderer.invoke('addons:list-for-game', gameKey),
+    installAddon: (addonId: string) => ipcRenderer.invoke('addons:install', addonId),
+    importAddonArchive: () => ipcRenderer.invoke('addons:import-archive'),
+    hasAddonData: (addonId: string) => ipcRenderer.invoke('addons:has-data', addonId),
+    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) =>
+        options !== undefined
+            ? ipcRenderer.invoke('addons:uninstall', addonId, options)
+            : ipcRenderer.invoke('addons:uninstall', addonId),
+    setAddonPinned: (addonId: string, pinned: boolean) =>
+        ipcRenderer.invoke('addons:set-pin', { addonId, pinned }),
+    setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) =>
+        ipcRenderer.invoke('addons:set-auto-update', { addonId, autoUpdate }),
+    pickAddonExternalExecutable: (addonId: string) =>
+        ipcRenderer.invoke('addons:pick-external-executable', addonId),
+    clearAddonExternalExecutable: (addonId: string) =>
+        ipcRenderer.invoke('addons:clear-external-executable', addonId),
+    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
+        ipcRenderer.invoke('addons:set-game-config', { gameKey, config }),
+    removeGameAddonConfig: (gameKey: string, addonId: string) =>
+        ipcRenderer.invoke('addons:remove-game-config', { gameKey, addonId }),
+    getAddonDoc: (addonId: string, docType: AddonDocType) =>
+        ipcRenderer.invoke('addons:get-doc', addonId, docType),
+    onAddonInstallProgress: (callback: (payload: AddonInstallProgressEvent) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: AddonInstallProgressEvent) =>
+            callback(payload);
+        ipcRenderer.on('addons:install-progress', handler);
+        return () => {
+            ipcRenderer.removeListener('addons:install-progress', handler);
+        };
+    },
+    listSentAddonRequests: () => ipcRenderer.invoke('sent-requests:list'),
+    createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) =>
+        ipcRenderer.invoke('sent-requests:create', input),
+    updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) =>
+        ipcRenderer.invoke('sent-requests:update-issue-url', { id, issueUrl }),
+    deleteSentAddonRequest: (id: string) => ipcRenderer.invoke('sent-requests:delete', id),
+    getAddonCredentialsStatus: (addonId: string) =>
+        ipcRenderer.invoke('addons:credentials-status', addonId),
+    setAddonCredential: (addonId: string, key: string, value: string) =>
+        ipcRenderer.invoke('addons:credentials-set', { addonId, key, value }),
+    deleteAddonCredential: (addonId: string, key: string) =>
+        ipcRenderer.invoke('addons:credentials-delete', { addonId, key }),
+    runAddonTask: (params: RunAddonTaskIpcInput) =>
+        ipcRenderer.invoke('addons:task-run', params),
+    cancelAddonTask: (taskId: string) =>
+        ipcRenderer.invoke('addons:task-cancel', { taskId }),
+    listAddonTasks: () =>
+        ipcRenderer.invoke('addons:task-list'),
+    onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => {
+        const handler = (_event: Electron.IpcRendererEvent, payload: AddonTaskEvent) =>
+            callback(payload);
+        ipcRenderer.on('addons:task-event', handler);
+        return () => {
+            ipcRenderer.removeListener('addons:task-event', handler);
+        };
+    },
 };
 
 contextBridge.exposeInMainWorld('electronAPI', api);

@@ -126,9 +126,9 @@ export const AboutContent: React.FC<AboutContentProps> = ({
         <div className="about-brand-text">
           <h3>
             <a
-              href="https://github.com/loerei/YumeShelf"
+              href="https://github.com/yumeshelf/YumeShelf"
               className="about-title-link"
-              onClick={(e) => handleOpenLink(e, 'https://github.com/loerei/YumeShelf')}
+              onClick={(e) => handleOpenLink(e, 'https://github.com/yumeshelf/YumeShelf')}
               target="_blank"
               rel="noopener noreferrer"
             >

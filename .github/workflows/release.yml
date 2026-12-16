@@ -124,7 +124,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Cache Electron & Electron Builder Assets
         uses: actions/cache@v6
@@ -201,7 +201,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v6
@@ -299,7 +299,7 @@ jobs:
       - name: Cache Rust Toolchain & Target Artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "native/playtime-helper -> native/playtime-helper/target"
+          workspaces: "packages/yume-playtime/native -> packages/yume-playtime/native/target"
 
       - name: Cache Electron & Electron Builder Assets
         uses: actions/cache@v6
@@ -350,7 +350,7 @@ jobs:
           3. Scroll down to Security, find "YumeShelf was blocked..." and click "Open Anyway".
 
           Because I have no Mac to test this on, the beta is likely broken somewhere. If you find any bug, drop it here:
-          https://github.com/loerei/YumeShelf/issues
+          https://github.com/yumeshelf/YumeShelf/issues
 
           Thanks for testing this out.
           EOF

@@ -74,7 +74,7 @@ function main() {
             reviewedForAppVersion: pack.reviewedForAppVersion || null,
             aliases: pack.aliases || [],
             keywords: pack.keywords || [],
-            downloadUrl: `https://raw.githubusercontent.com/loerei/YumeShelf/main/language-packs/packs/${fileName}`,
+            downloadUrl: `https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/packs/${fileName}`,
             sha256: sha256File(filePath)
         };
     });

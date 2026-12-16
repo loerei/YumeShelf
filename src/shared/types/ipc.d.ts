@@ -1,4 +1,14 @@
+import type { EngineCompatibilityResult } from '@yumeshelf/engine';
 import type { NormalizedSaveDto, SaveCodecOptions, SaveSchemaOptions, SaveUpdatesPayload } from '@yumeshelf/engine/types';
+import type {
+    AddonCatalogUpdateSummary,
+    AddonManifest,
+    AddonTaskEvent,
+    AddonTaskListSnapshot,
+    AddonTaskRecord,
+    GameAddonConfig,
+    InstalledAddonRecord,
+} from '@yumeshelf/addons';
 import type { SaveEditorTranslationConfig, TranslationErrorCode } from '@yumeshelf/translator/types';
 import type { BergamotModelListItem, BergamotModelState } from '@yumeshelf/translator/bergamot';
 import type { GameEntry, LibraryConfig } from './game.js';
@@ -123,18 +133,6 @@ export interface IpcLibraryPathMutationResult {
     reason?: string;
 }
 
-export interface IpcTranslationSupportResult {
-    supported: boolean;
-    reason?: string;
-    engine?: string;
-}
-
-export interface IpcTranslationSyncResult {
-    ok: boolean;
-    error?: string;
-    reason?: string;
-}
-
 export interface SetAutoLaunchResult {
     success: boolean;
     devMode?: boolean;
@@ -195,14 +193,6 @@ export interface GamePlaytimeUpdatedPayload {
     playtime?: number;
 }
 
-export interface TranslationStatusPayload {
-    gameKey?: string;
-    status?: string;
-    progress?: number;
-    message?: string;
-    [key: string]: unknown;
-}
-
 export interface ElectronAPI {
     // App Bootstrap & Configuration
     bootstrapApp: (options?: Record<string, unknown>) => Promise<IpcBootstrapResult>;
@@ -224,7 +214,7 @@ export interface ElectronAPI {
     removeGameCategory: (payload: { gameId: string; categoryId: string }) => Promise<IpcCategoryMutationResult>;
     
     // Game Actions
-    launchYume: (data: { gameKey: string; exePath?: string; runInBackground?: boolean }) => void;
+    launchYume: (data: { gameKey: string; exePath?: string }) => void;
     renameGame: (data: { gameKey: string; newName: string }) => Promise<IpcOkResult>;
     revealGame: (path: string) => void;
     openPath: (path: string) => void;
@@ -243,12 +233,6 @@ export interface ElectronAPI {
     setSaveFolderOverride: (params: { gameKey: string; folderPath: string | null }) =>
         Promise<{ ok: boolean; saveFolderOverride?: string | null; error?: string }>;
     toggleFavorite: (gameKey: string, targetFavorite?: boolean) => Promise<boolean>;
-    toggleRunInBackground: (gameKey: string) => Promise<boolean>;
-    toggleAutoTranslate: (gameKey: string) => Promise<boolean>;
-    checkTranslationSupport: (gameKey: string) => Promise<IpcTranslationSupportResult>;
-    startTranslationSync: (data: { gameKey: string; targetLang: string }) => Promise<IpcTranslationSyncResult | void>;
-    cancelTranslationSync: (gameKey: string) => Promise<IpcTranslationSyncResult | void>;
-    moveTranslationQueue: (data: { gameKey: string; direction: 'up' | 'down' }) => Promise<IpcTranslationSyncResult | void>;
     openFolder: () => void;
     getDefaultPath: () => Promise<string>;
     getIcon: (path: string) => Promise<IpcIconPayload | string | null>;
@@ -302,13 +286,40 @@ export interface ElectronAPI {
     setAutoLaunch: (enabled: boolean | 'off' | 'on' | 'minimized') => Promise<SetAutoLaunchResult | boolean>;
     getAutoLaunch: () => Promise<'off' | 'on' | 'minimized' | boolean>;
     setMinimizeToTray: (enabled: boolean) => void;
+
+    // Add-ons Platform
+    listAddonCatalog: (gameKey?: string) => Promise<AddonCatalogIpcResult>;
+    listInstalledAddons: () => Promise<InstalledAddonRecord[]>;
+    listAddonsForGame: (gameKey: string) => Promise<GameAddonCompatibilityIpcEntry[]>;
+    installAddon: (addonId: string) => Promise<InstalledAddonRecord>;
+    importAddonArchive: () => Promise<AddonImportArchiveIpcResult>;
+    hasAddonData: (addonId: string) => Promise<boolean>;
+    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) => Promise<{ ok: true }>;
+    setAddonPinned: (addonId: string, pinned: boolean) => Promise<InstalledAddonRecord[]>;
+    setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<InstalledAddonRecord[]>;
+    pickAddonExternalExecutable: (addonId: string) => Promise<AddonPickExternalExecutableIpcResult>;
+    clearAddonExternalExecutable: (addonId: string) => Promise<InstalledAddonRecord[]>;
+    setGameAddonConfig: (gameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[]>;
+    removeGameAddonConfig: (gameKey: string, addonId: string) => Promise<GameAddonConfig[]>;
+    getAddonDoc: (addonId: string, docType: AddonDocType) => Promise<string | null>;
+    onAddonInstallProgress: (callback: (payload: AddonInstallProgressEvent) => void) => () => void;
+    listSentAddonRequests: () => Promise<SentAddonRequestIpcRecord[]>;
+    createSentAddonRequest: (input: CreateSentAddonRequestIpcInput) => Promise<CreateSentRequestIpcResult>;
+    updateSentAddonRequestIssueUrl: (id: string, issueUrl: string | null) => Promise<SentAddonRequestIpcRecord>;
+    deleteSentAddonRequest: (id: string) => Promise<{ deleted: boolean }>;
+    getAddonCredentialsStatus: (addonId: string) => Promise<AddonCredentialsStatusIpcResult>;
+    setAddonCredential: (addonId: string, key: string, value: string) => Promise<void>;
+    deleteAddonCredential: (addonId: string, key: string) => Promise<void>;
+    runAddonTask: (params: RunAddonTaskIpcInput) => Promise<AddonTaskRecord>;
+    cancelAddonTask: (taskId: string) => Promise<boolean>;
+    listAddonTasks: () => Promise<AddonTaskListSnapshot>;
+    onAddonTaskEvent: (callback: (payload: AddonTaskEvent) => void) => () => void;
     
     // Event Listeners (Callbacks)
     onBootStatus: (callback: (payload: BootStatusPayload) => void) => () => void;
     onAppUpdateStatus: (callback: (payload: AppUpdateStatusPayload) => void) => () => void;
     onGameStopped: (callback: (payload: GameStoppedPayload) => void) => () => void;
     onGamePlaytimeUpdated: (callback: (payload: GamePlaytimeUpdatedPayload) => void) => () => void;
-    onTranslationStatus: (callback: (payload: TranslationStatusPayload) => void) => () => void;
 }
 
 export interface SaveEditorTranslateProgressPayload {
@@ -360,6 +371,97 @@ export interface BergamotRuntimeStatus {
     readonly loaded: boolean;
     readonly loadedPairs: readonly string[];
     readonly idleTimeoutMs: number;
+}
+
+export type AddonDocType = 'readme' | 'changelog' | 'license';
+
+export interface UninstallAddonIpcOptions {
+    readonly removeData?: boolean;
+}
+
+export interface AddonCredentialsStatusIpcResult {
+    readonly persistenceMode: 'os-keychain' | 'session-memory';
+    readonly configured: Record<string, boolean>;
+}
+
+export interface RunAddonTaskIpcInput {
+    readonly gameKey: string;
+    readonly addonId: string;
+    readonly actionId: string;
+    readonly inputs?: Readonly<Record<string, string | number | boolean>>;
+}
+
+export type { AddonCatalogUpdateSummary, AddonTaskEvent, AddonTaskListSnapshot, AddonTaskRecord };
+
+export interface AddonCatalogIpcResult {
+    readonly addons: readonly AddonManifest[];
+    readonly lastSyncedAt: string;
+    readonly offline: boolean;
+    readonly updateSummary?: AddonCatalogUpdateSummary;
+    readonly compatibility?: Readonly<Record<string, EngineCompatibilityResult>>;
+}
+
+export interface GameAddonCompatibilityIpcEntry {
+    readonly record: InstalledAddonRecord;
+    readonly compatibility: EngineCompatibilityResult;
+}
+
+export type AddonImportArchiveIpcResult =
+    | { readonly canceled: true }
+    | { readonly canceled: false; readonly record: InstalledAddonRecord };
+
+export type AddonPickExternalExecutableIpcResult =
+    | { readonly cancelled: true }
+    | {
+          readonly cancelled: false;
+          readonly path: string;
+          readonly installed: InstalledAddonRecord[];
+      };
+
+export type AddonInstallProgressEvent =
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'downloading';
+          readonly downloadedBytes: number;
+          readonly totalBytes: number | null;
+          readonly percent: number | null;
+      }
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'installing' | 'completed';
+      }
+    | {
+          readonly addonId: string;
+          readonly version: string;
+          readonly status: 'error';
+          readonly message: string;
+      };
+
+export type SentAddonRequestToggleAnswer = 'yes' | 'no' | 'unknown' | boolean | null | undefined;
+
+export interface CreateSentAddonRequestIpcInput {
+    readonly toolName: string;
+    readonly toolUrl: string;
+    readonly targetEngines?: string;
+    readonly description?: string;
+    readonly questions?: Readonly<Record<string, SentAddonRequestToggleAnswer>>;
+}
+
+export interface SentAddonRequestIpcRecord {
+    readonly id: string;
+    readonly toolName: string;
+    readonly toolUrl: string;
+    readonly createdAt: string;
+    readonly searchIssueUrl: string;
+    readonly issueUrl?: string;
+}
+
+export interface CreateSentRequestIpcResult {
+    readonly record: SentAddonRequestIpcRecord;
+    readonly draftIssueUrl: string;
+    readonly openedExternal: boolean;
 }
 
 declare global {

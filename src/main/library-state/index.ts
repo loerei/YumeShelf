@@ -16,6 +16,7 @@ import {
 } from './migrations';
 import { normalizeLibraryConfigShape } from './scanner';
 import type { PlatformInput } from '../../shared/path-subsumption';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 import {
     sanitizeUserPaths,
     extractSanitizedCauseChain
@@ -41,7 +42,9 @@ export const {
 export type { DetailedScanResult } from './scanner';
 
 export const {
-    buildLogicalGameId
+    buildLogicalGameId,
+    normalizeGameAddons,
+    mergeGameAddons
 } = continuity;
 
 export {
@@ -73,8 +76,9 @@ export const {
 export const {
     renameGame,
     toggleFavorite,
-    toggleRunInBackground,
-    toggleAutoTranslate,
+    setGameAddonConfig,
+    removeGameAddonConfig,
+    pruneAddonFromAllGames,
     addPlaytime,
     finalizeTrackedSession,
     getGameRecord,
@@ -359,8 +363,43 @@ export function createLibraryState(options: LibraryContext) {
         removeLibraryPath: (path: string, targetPlatform?: PlatformInput) => removeLibraryPath(context, path, targetPlatform),
         changeLibraryPath: (oldPath: string, targetPlatform?: PlatformInput) => changeLibraryPath(context, oldPath, targetPlatform),
         toggleFavorite: (gameKey: string, targetFavorite?: boolean) => serializedQueue(() => toggleFavorite(context, gameKey, targetFavorite)),
-        toggleRunInBackground: (gameKey: string) => serializedQueue(() => toggleRunInBackground(context, gameKey)),
-        toggleAutoTranslate: (gameKey: string) => serializedQueue(() => toggleAutoTranslate(context, gameKey)),
+        setGameAddonConfig: (gameKey: string, config: GameAddonConfig) =>
+            serializedQueue(() => setGameAddonConfig(context, gameKey, config)),
+        removeGameAddonConfig: (gameKey: string, addonId: string) =>
+            serializedQueue(() => removeGameAddonConfig(context, gameKey, addonId)),
+        pruneAddonFromAllGames: (addonId: string) =>
+            serializedQueue(() => pruneAddonFromAllGames(context, addonId)),
+        getPendingMigratedAddons: async (): Promise<string[]> => {
+            const db = await loadDB();
+            if (isDegraded()) {
+                return [];
+            }
+            if (!Array.isArray(db.pendingMigratedAddons)) {
+                return [];
+            }
+            return db.pendingMigratedAddons.filter(
+                (id): id is string => typeof id === 'string' && id.trim().length > 0
+            );
+        },
+        clearPendingMigratedAddon: (addonId: string): Promise<void> =>
+            serializedQueue(async () => {
+                const db = await loadDB();
+                if (isDegraded() || !Array.isArray(db.pendingMigratedAddons)) {
+                    return;
+                }
+                const filtered = db.pendingMigratedAddons.filter(
+                    (id): id is string => typeof id === 'string' && id.trim().length > 0 && id !== addonId
+                );
+                if (filtered.length === db.pendingMigratedAddons.length) {
+                    return;
+                }
+                if (filtered.length === 0) {
+                    delete db.pendingMigratedAddons;
+                } else {
+                    db.pendingMigratedAddons = filtered;
+                }
+                await persistDbDirectly(db);
+            }),
         setFolderAlias: (folderPath: string, alias: string, targetPlatform?: PlatformInput) => serializedQueue(() => setFolderAlias(context, folderPath, alias, targetPlatform || context.targetPlatform)),
         updateLibraryConfig: (updates: any, targetPlatform?: PlatformInput) => serializedQueue(() => updateLibraryConfig(context, updates, targetPlatform)),
         addManualGameCore: (targetPath: string, options?: actions.AddManualGameOptions) =>

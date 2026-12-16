@@ -306,7 +306,7 @@ test('macOS Packaging: package.json build targets, extraResources relocation, an
         assert.ok(Array.isArray(pkg.build.mac.extraResources), 'mac.extraResources must be an array');
         const helperResource = pkg.build.mac.extraResources.find((r) => r.to === 'native/playtime-helper/playtime-helper');
         assert.ok(helperResource, 'playtime-helper Darwin binary extraResource must be present for macOS');
-        assert.equal(helperResource.from, 'native/playtime-helper/target/release/playtime-helper');
+        assert.equal(helperResource.from, 'packages/yume-playtime/native/target/release/playtime-helper');
     });
 
     await t.test('package.json relocates Windows executable mapping to build.win.extraResources', () => {
@@ -314,7 +314,7 @@ test('macOS Packaging: package.json build targets, extraResources relocation, an
         assert.ok(Array.isArray(pkg.build.win.extraResources), 'win.extraResources must be an array');
         const winHelper = pkg.build.win.extraResources.find((r) => r.to === 'native/playtime-helper/playtime-helper.exe');
         assert.ok(winHelper, 'playtime-helper.exe extraResource must be present under win.extraResources');
-        assert.equal(winHelper.from, 'native/playtime-helper/target/release/playtime-helper.exe');
+        assert.equal(winHelper.from, 'packages/yume-playtime/native/target/release/playtime-helper.exe');
 
         // Root extraResources must not be present to avoid platform pollution
         assert.equal(pkg.build.extraResources, undefined, 'root build.extraResources must be relocated to platform-specific targets');

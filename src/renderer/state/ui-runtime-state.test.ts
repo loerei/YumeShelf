@@ -208,6 +208,15 @@ describe('ObservableUiRuntimeStore (createUiRuntimeState)', () => {
     expect(afterFav.instances?.[0].favorite).toBe(true);
     expect(afterFav.instances?.[1].favorite).toBe(true);
     expect(afterFav.primaryInstance?.favorite).toBe(true);
+
+    // Update addons on child instance -> propagates across top-level, primaryInstance, and all sibling instances
+    const nextAddons = [{ addonId: 'bepinex-xunity', enabled: true, settings: { lang: 'en' } }];
+    store.updateGame('stack-inst-2', { addons: nextAddons });
+    const afterAddons = store.getSnapshot().allGames[0];
+    expect(afterAddons.addons).toEqual(nextAddons);
+    expect(afterAddons.instances?.[0].addons).toEqual(nextAddons);
+    expect(afterAddons.instances?.[1].addons).toEqual(nextAddons);
+    expect(afterAddons.primaryInstance?.addons).toEqual(nextAddons);
   });
 
   it('supports synthetic group keys (game:12345) when gameKey is empty or unassigned', () => {

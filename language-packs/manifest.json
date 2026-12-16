@@ -20,8 +20,8 @@
         "community",
         "southeast asia"
       ],
-      "downloadUrl": "https://raw.githubusercontent.com/loerei/YumeShelf/main/language-packs/packs/vi.json",
-      "sha256": "d275cb5ae4c6cc517d96ea3071fa9342dbb68aa34522589f6b35a95575455bda"
+      "downloadUrl": "https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/packs/vi.json",
+      "sha256": "48ca265040595b1eaf0d8a0b5eeb537ccce4fcd928f12d99d31f9fd42a2470d8"
     }
   ]
 }

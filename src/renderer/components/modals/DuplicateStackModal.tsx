@@ -19,6 +19,8 @@ export interface DuplicateStackModalProps {
   onOpenSaveEditor?: (gameKey: string) => void;
   onToggleFavorite?: (game: GameEntry) => void;
   onMenuAction?: (action: GameCardMenuAction, game: GameEntry, payload?: GameCardMenuPayload) => void;
+  blockingGameKeys?: ReadonlySet<string>;
+  onShowToast?: (message: string) => void;
   fallbackFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
@@ -36,6 +38,8 @@ export function DuplicateStackModal({
   onOpenSaveEditor,
   onToggleFavorite,
   onMenuAction,
+  blockingGameKeys,
+  onShowToast,
   fallbackFocusRef,
 }: DuplicateStackModalProps) {
   if (!isOpen) {
@@ -53,6 +57,8 @@ export function DuplicateStackModal({
       onOpenSaveEditor={onOpenSaveEditor}
       onToggleFavorite={onToggleFavorite}
       onMenuAction={onMenuAction}
+      blockingGameKeys={blockingGameKeys}
+      onShowToast={onShowToast}
       fallbackFocusRef={fallbackFocusRef}
     />
   );
@@ -65,6 +71,8 @@ export function DuplicateStackModalContent({
   focusTargetKey,
   onFocusHandled,
   onClose,
+  blockingGameKeys,
+  onShowToast,
   fallbackFocusRef,
   ...cardProps
 }: DuplicateStackModalContentProps) {
@@ -155,6 +163,8 @@ export function DuplicateStackModalContent({
                     showPath={false}
                     showDuplicateChip={false}
                     launchMode="double"
+                    isTaskBlocking={Boolean(instanceKey && blockingGameKeys?.has(instanceKey))}
+                    onTaskLaunchBlocked={(msg) => onShowToast?.(msg)}
                     {...cardProps}
                   />
                   <div className="stack-overlay-location">{game.locationLabel || ''}</div>

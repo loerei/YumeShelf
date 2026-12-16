@@ -431,8 +431,6 @@ describe('LibraryState Actions - addManualGameCore', () => {
                 favorite: true,
                 playtime: 12345,
                 lastPlayed: 99999,
-                runInBackground: true,
-                autoTranslate: true,
                 dateAdded: 100000,
                 engine: 'Custom Engine',
                 saveFolderOverride: '/saves/custom',
@@ -448,8 +446,6 @@ describe('LibraryState Actions - addManualGameCore', () => {
             expect(persisted.favorite).toBe(true);
             expect(persisted.playtime).toBe(12345);
             expect(persisted.lastPlayed).toBe(99999);
-            expect(persisted.runInBackground).toBe(true);
-            expect(persisted.autoTranslate).toBe(true);
             expect(persisted.dateAdded).toBe(100000);
             expect(persisted.saveFolderOverride).toBe('/saves/custom');
             expect(persisted.customName).toBe(true);

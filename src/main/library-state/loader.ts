@@ -30,6 +30,7 @@ import {
     buildMoveMigrationMap,
     buildArchiveRestoreMap,
     normalizeGameRecord,
+    normalizeGameAddons,
     buildLogicalGames
 } from './continuity';
 
@@ -287,6 +288,7 @@ export async function loadGamesForConfig(
                 }
             }
 
+            const initialAddons = normalizeGameAddons(existingRecord?.addons);
             const record: Record<string, any> = {
                 dateAdded: existingRecord?.dateAdded || stats?.birthtimeMs || Date.now(),
                 engine,
@@ -300,13 +302,12 @@ export async function loadGamesForConfig(
                 customName: Boolean(existingRecord?.customName),
                 relativePath: gameKey,
                 playtime: existingRecord?.playtime || 0,
-                runInBackground: existingRecord?.runInBackground || false,
-                autoTranslate: existingRecord?.autoTranslate || false,
                 saveFolderOverride: existingRecord?.saveFolderOverride || undefined,
                 ...(typeof existingRecord?.es3Password === 'string' && existingRecord.es3Password.trim()
                     ? { es3Password: existingRecord.es3Password.trim() }
                     : {}),
                 ...(existingRecord?.runnerConfig !== undefined ? { runnerConfig: existingRecord.runnerConfig } : {}),
+                ...(initialAddons ? { addons: initialAddons } : {}),
                 sizeBytes,
                 sizeMtime
             };
@@ -426,8 +427,6 @@ export async function loadGamesForConfig(
                 if (typeof latest.favorite === 'boolean') scannedRecord.favorite = latest.favorite;
                 if (typeof latest.playtime === 'number') scannedRecord.playtime = latest.playtime;
                 if (typeof latest.lastPlayed === 'number') scannedRecord.lastPlayed = latest.lastPlayed;
-                if (typeof latest.runInBackground === 'boolean') scannedRecord.runInBackground = latest.runInBackground;
-                if (typeof latest.autoTranslate === 'boolean') scannedRecord.autoTranslate = latest.autoTranslate;
                 if (latest.dateAdded !== undefined) scannedRecord.dateAdded = latest.dateAdded;
                 if (latest.saveFolderOverride !== undefined) scannedRecord.saveFolderOverride = latest.saveFolderOverride;
                 if (latest.runnerConfig !== undefined) scannedRecord.runnerConfig = latest.runnerConfig;
@@ -435,6 +434,12 @@ export async function loadGamesForConfig(
                     scannedRecord.es3Password = latest.es3Password.trim();
                 } else {
                     delete scannedRecord.es3Password;
+                }
+                const latestAddons = normalizeGameAddons(latest.addons);
+                if (latestAddons) {
+                    scannedRecord.addons = latestAddons;
+                } else {
+                    delete scannedRecord.addons;
                 }
             }
 
@@ -556,6 +561,12 @@ export async function loadGamesForConfig(
             }
 
             const manualRecord = { ...(record as any) };
+            const normalizedManualAddons = normalizeGameAddons(manualRecord.addons);
+            if (normalizedManualAddons) {
+                manualRecord.addons = normalizedManualAddons;
+            } else {
+                delete manualRecord.addons;
+            }
             manualRecord.gameKey = canonicalGameKey;
             manualRecord.relativePath = canonicalGameKey;
             nextGames[canonicalGameKey] = manualRecord;
@@ -631,6 +642,12 @@ export async function loadGamesForConfig(
                 archiveReason,
                 archivedFromKey: storedKey
             };
+            const activeRecordAddons = normalizeGameAddons((record as any).addons);
+            if (activeRecordAddons) {
+                mergedRecord.addons = activeRecordAddons;
+            } else {
+                delete mergedRecord.addons;
+            }
 
             nextArchivedGames[storedKey] = mergedRecord;
             archivedCount++;

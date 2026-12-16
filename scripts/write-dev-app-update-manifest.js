@@ -54,7 +54,7 @@ function main() {
     }
 
     const feedUrl = process.argv[4] || `http://127.0.0.1:${DEFAULT_FEED_PORT}`;
-    const releaseUrl = process.argv[5] || 'https://github.com/loerei/YumeShelf/releases/latest';
+    const releaseUrl = process.argv[5] || 'https://github.com/yumeshelf/YumeShelf/releases/latest';
     const releaseName = process.argv[6] || `YumeShelf ${version}`;
     const releaseNotes = process.argv[7] || `## Local test build\n- Installer/update engine test for YumeShelf ${version}.`;
 

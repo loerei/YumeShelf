@@ -76,7 +76,7 @@ test('concurrent mutations and scans do not corrupt library_db.json or lose stat
     assert.ok(finalDb.config.libraryPaths.includes(libDir));
 });
 
-test('concurrent toggleAutoTranslate, renameGame, and toggleFavorite serialize without lost updates', async () => {
+test('concurrent setSaveFolderOverride, renameGame, and toggleFavorite serialize without lost updates', async () => {
     const rootPath = await makeTempDir();
     const libDir = path.join(rootPath, 'Library');
     const dbFilePath = path.join(rootPath, 'library_db.json');
@@ -101,15 +101,16 @@ test('concurrent toggleAutoTranslate, renameGame, and toggleFavorite serialize w
     const [targetKey] = Object.keys(initialDb.games);
     assert.ok(targetKey);
 
+    const customSaveDir = path.join(rootPath, 'Saves');
     await Promise.all([
-        state.toggleAutoTranslate(targetKey),
+        state.setSaveFolderOverride(targetKey, customSaveDir),
         state.renameGame(targetKey, 'Serialized Custom Name'),
         state.toggleFavorite(targetKey, true)
     ]);
 
     const finalContent = await fs.readFile(dbFilePath, 'utf8');
     const finalDb = JSON.parse(finalContent);
-    assert.equal(finalDb.games[targetKey].autoTranslate, true);
+    assert.equal(finalDb.games[targetKey].saveFolderOverride, customSaveDir);
     assert.equal(finalDb.games[targetKey].name, 'Serialized Custom Name');
     assert.equal(finalDb.games[targetKey].customName, true);
     assert.equal(finalDb.games[targetKey].favorite, true);

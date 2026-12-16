@@ -14,6 +14,7 @@ import {
     YumeEngine,
     resolveBundleRoot
 } from '@yumeshelf/engine';
+import type { GameAddonConfig } from '@yumeshelf/addons';
 import {
     normalizePathForPlatform,
     isSubsumedBy,
@@ -25,6 +26,10 @@ import {
 } from '../../shared/path-subsumption';
 import {
     normalizeGameRecord,
+    normalizeGameAddons,
+    mergeGameAddons,
+    choosePrimaryRecord,
+    compareLogicalRecordDepth,
     buildLogicalGames,
     buildLogicalGameId,
     type LogicalGame
@@ -193,114 +198,337 @@ export async function toggleFavorite(
     }
 }
 
-export async function toggleRunInBackground(context: any, gameKey: string): Promise<boolean> {
-    if (!isValidGameKey(gameKey)) {
+function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
         return false;
     }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
 
-    assertNotDegraded(context, 'TOGGLE_RUN_IN_BACKGROUND', gameKey);
+function isStrictValidAddonId(addonId: unknown): addonId is string {
+    return (
+        typeof addonId === 'string' &&
+        addonId.trim().length > 0 &&
+        isSafeRecordKey(addonId) &&
+        isSafeRecordKey(addonId.trim())
+    );
+}
+
+function validateAndCloneAddonConfig(config: unknown): GameAddonConfig {
+    if (!isStrictPlainObject(config)) {
+        throw new Error('Invalid add-on config: expected plain object');
+    }
+    if (!isStrictValidAddonId(config.addonId)) {
+        throw new Error(`Invalid addonId: ${String(config.addonId)}`);
+    }
+    if (typeof config.enabled !== 'boolean') {
+        throw new Error(`Invalid enabled flag for addonId "${config.addonId}": expected boolean`);
+    }
+
+    if (config.settings === undefined) {
+        return {
+            addonId: config.addonId,
+            enabled: config.enabled
+        };
+    }
+
+    if (!isStrictPlainObject(config.settings) || Object.getOwnPropertySymbols(config.settings).length > 0) {
+        throw new Error(`Invalid settings for addonId "${config.addonId}": expected plain object`);
+    }
+
+    const cleanSettings: Record<string, string | number | boolean> = {};
+    for (const key of Object.getOwnPropertyNames(config.settings)) {
+        if (!isSafeRecordKey(key) || !isSafeRecordKey(key.trim())) {
+            throw new Error(`Disallowed settings key "${key}" for addonId "${config.addonId}"`);
+        }
+        const val = config.settings[key];
+        if (typeof val === 'string' || typeof val === 'boolean') {
+            cleanSettings[key] = val;
+        } else if (typeof val === 'number' && Number.isFinite(val)) {
+            cleanSettings[key] = val;
+        } else {
+            throw new Error(`Invalid settings value for key "${key}" on addonId "${config.addonId}"`);
+        }
+    }
+
+    return {
+        addonId: config.addonId,
+        enabled: config.enabled,
+        settings: cleanSettings
+    };
+}
+
+function cloneAddonEntry(entry: GameAddonConfig): GameAddonConfig {
+    return entry.settings !== undefined
+        ? { addonId: entry.addonId, enabled: entry.enabled, settings: { ...entry.settings } }
+        : { addonId: entry.addonId, enabled: entry.enabled };
+}
+
+function cloneRawAddonsForRollback(raw: unknown): unknown {
+    if (!Array.isArray(raw)) {
+        return raw;
+    }
+    return raw.map((item) => {
+        if (!isPlainObject(item)) {
+            return item;
+        }
+        return {
+            ...item,
+            ...(isPlainObject(item.settings) ? { settings: { ...item.settings } } : {})
+        };
+    });
+}
+
+function resolveLogicalGroupBaseAddons(
+    games: Record<string, any>,
+    matchedKeys: string[]
+): GameAddonConfig[] {
+    const groupRecords = matchedKeys
+        .filter((k) => isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && isPlainObject(games[k]))
+        .map((k) => ({ ...games[k], gameKey: k, relativePath: games[k].relativePath || k }));
+    if (groupRecords.length === 0) {
+        return [];
+    }
+    const ordered = [...groupRecords].sort(compareLogicalRecordDepth);
+    const primary = choosePrimaryRecord(ordered);
+    return (
+        mergeGameAddons(
+            primary?.addons,
+            ...ordered.map((r) => r?.addons)
+        ) ?? []
+    );
+}
+
+export async function setGameAddonConfig(
+    context: any,
+    gameKey: string,
+    config: GameAddonConfig
+): Promise<GameAddonConfig[]> {
+    if (!isValidGameKey(gameKey)) {
+        throw new Error(`Invalid gameKey: ${String(gameKey)}`);
+    }
+    const validatedEntry = validateAndCloneAddonConfig(config);
+
+    assertNotDegraded(context, 'SET_GAME_ADDON_CONFIG', gameKey);
 
     const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
 
-    assertNotDegraded(context, 'TOGGLE_RUN_IN_BACKGROUND', gameKey);
+    assertNotDegraded(context, 'SET_GAME_ADDON_CONFIG', gameKey);
 
     const games = readStoredGames(db);
     const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
     if (matchedKeys.length === 0) {
-        return false;
+        throw new Error(`Game not found: ${gameKey}`);
     }
 
-    const currentRunInBackground = matchedKeys.some((k) => Boolean(games[k]?.runInBackground));
-    const nextRunInBackground = !currentRunInBackground;
+    const baseAddons = resolveLogicalGroupBaseAddons(games, matchedKeys);
+    const nextAddons: GameAddonConfig[] = [];
+    let replaced = false;
+    for (const existingEntry of baseAddons) {
+        if (existingEntry.addonId === validatedEntry.addonId) {
+            nextAddons.push(cloneAddonEntry(validatedEntry));
+            replaced = true;
+        } else {
+            nextAddons.push(cloneAddonEntry(existingEntry));
+        }
+    }
+    if (!replaced) {
+        nextAddons.push(cloneAddonEntry(validatedEntry));
+    }
 
     const previousValues = matchedKeys.map((k) => ({
         key: k,
-        value: games[k]?.runInBackground,
-        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'runInBackground')
+        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'addons'),
+        value: cloneRawAddonsForRollback(games[k]?.addons)
     }));
 
-    matchedKeys.forEach((k) => {
+    for (const k of matchedKeys) {
         if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
-            games[k].runInBackground = nextRunInBackground;
+            games[k].addons = nextAddons.map(cloneAddonEntry);
         }
-    });
+    }
 
     db.games = games;
 
     try {
         const persistFn = persistDbDirectly || saveDB;
         await persistFn(db);
-        return nextRunInBackground;
+        return nextAddons.map(cloneAddonEntry);
     } catch (err) {
-        previousValues.forEach(({ key, value, hadProp }) => {
+        for (const { key, hadProp, value } of previousValues) {
             if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
                 if (hadProp) {
-                    games[key].runInBackground = value;
+                    games[key].addons = value;
                 } else {
-                    delete games[key].runInBackground;
+                    delete games[key].addons;
                 }
             }
-        });
-        console.error('[LIBRARY_STATE][TOGGLE_RUN_IN_BACKGROUND] Failed to persist mutation:', {
+        }
+        console.error('[LIBRARY_STATE][SET_GAME_ADDON_CONFIG] Failed to persist mutation:', {
             gameKey: sanitizeUserPaths(gameKey),
+            addonId: validatedEntry.addonId,
             errorChain: extractSanitizedCauseChain(err)
         });
         throw err;
     }
 }
 
-export async function toggleAutoTranslate(context: any, gameKey: string): Promise<boolean> {
+export async function removeGameAddonConfig(
+    context: any,
+    gameKey: string,
+    addonId: string
+): Promise<GameAddonConfig[]> {
     if (!isValidGameKey(gameKey)) {
-        return false;
+        throw new Error(`Invalid gameKey: ${String(gameKey)}`);
+    }
+    if (!isStrictValidAddonId(addonId)) {
+        throw new Error(`Invalid addonId: ${String(addonId)}`);
     }
 
-    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
+    assertNotDegraded(context, 'REMOVE_GAME_ADDON_CONFIG', gameKey);
 
     const { loadDB, saveDB, persistDbDirectly } = context;
     const db = await loadDB();
 
-    assertNotDegraded(context, 'TOGGLE_AUTO_TRANSLATE', gameKey);
+    assertNotDegraded(context, 'REMOVE_GAME_ADDON_CONFIG', gameKey);
 
     const games = readStoredGames(db);
     const matchedKeys = resolveLogicalGroupKeys(games, gameKey);
     if (matchedKeys.length === 0) {
-        return false;
+        throw new Error(`Game not found: ${gameKey}`);
     }
 
-    const currentAutoTranslate = matchedKeys.some((k) => Boolean(games[k]?.autoTranslate));
-    const nextAutoTranslate = !currentAutoTranslate;
+    const baseAddons = resolveLogicalGroupBaseAddons(games, matchedKeys);
+    const nextAddons = baseAddons
+        .filter((entry) => entry.addonId !== addonId)
+        .map(cloneAddonEntry);
 
     const previousValues = matchedKeys.map((k) => ({
         key: k,
-        value: games[k]?.autoTranslate,
-        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'autoTranslate')
+        hadProp: Object.prototype.hasOwnProperty.call(games[k], 'addons'),
+        value: cloneRawAddonsForRollback(games[k]?.addons)
     }));
 
-    matchedKeys.forEach((k) => {
+    for (const k of matchedKeys) {
         if (isSafeRecordKey(k) && Object.prototype.hasOwnProperty.call(games, k) && games[k]) {
-            games[k].autoTranslate = nextAutoTranslate;
+            if (nextAddons.length > 0) {
+                games[k].addons = nextAddons.map(cloneAddonEntry);
+            } else {
+                delete games[k].addons;
+            }
         }
-    });
+    }
 
     db.games = games;
 
     try {
         const persistFn = persistDbDirectly || saveDB;
         await persistFn(db);
-        return nextAutoTranslate;
+        return nextAddons.map(cloneAddonEntry);
     } catch (err) {
-        previousValues.forEach(({ key, value, hadProp }) => {
+        for (const { key, hadProp, value } of previousValues) {
             if (isSafeRecordKey(key) && Object.prototype.hasOwnProperty.call(games, key) && games[key]) {
                 if (hadProp) {
-                    games[key].autoTranslate = value;
+                    games[key].addons = value;
                 } else {
-                    delete games[key].autoTranslate;
+                    delete games[key].addons;
                 }
             }
-        });
-        console.error('[LIBRARY_STATE][TOGGLE_AUTO_TRANSLATE] Failed to persist mutation:', {
+        }
+        console.error('[LIBRARY_STATE][REMOVE_GAME_ADDON_CONFIG] Failed to persist mutation:', {
             gameKey: sanitizeUserPaths(gameKey),
+            addonId,
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        throw err;
+    }
+}
+
+export async function pruneAddonFromAllGames(
+    context: any,
+    addonId: string
+): Promise<number> {
+    if (!isStrictValidAddonId(addonId)) {
+        throw new Error(`Invalid addonId: ${String(addonId)}`);
+    }
+
+    assertNotDegraded(context, 'PRUNE_ADDON_FROM_ALL_GAMES', addonId);
+
+    const { loadDB, saveDB, persistDbDirectly } = context;
+    const db = await loadDB();
+
+    assertNotDegraded(context, 'PRUNE_ADDON_FROM_ALL_GAMES', addonId);
+
+    interface BucketSnapshot {
+        bucket: Record<string, any>;
+        key: string;
+        hadProp: boolean;
+        value: unknown;
+    }
+    const snapshots: BucketSnapshot[] = [];
+    let prunedCount = 0;
+
+    const pruneBucket = (bucket: unknown) => {
+        if (!isPlainObject(bucket)) {
+            return;
+        }
+        for (const [key, record] of Object.entries(bucket)) {
+            if (!isSafeRecordKey(key) || !isPlainObject(record) || !Array.isArray(record.addons)) {
+                continue;
+            }
+            const hasTarget = record.addons.some(
+                (entry: any) => isPlainObject(entry) && entry.addonId === addonId
+            );
+            if (!hasTarget) {
+                continue;
+            }
+
+            snapshots.push({
+                bucket,
+                key,
+                hadProp: Object.prototype.hasOwnProperty.call(record, 'addons'),
+                value: cloneRawAddonsForRollback(record.addons)
+            });
+
+            const remaining = normalizeGameAddons(
+                record.addons.filter(
+                    (entry: any) => !(isPlainObject(entry) && entry.addonId === addonId)
+                )
+            );
+            if (remaining && remaining.length > 0) {
+                record.addons = remaining;
+            } else {
+                delete record.addons;
+            }
+            prunedCount++;
+        }
+    };
+
+    pruneBucket(db.games);
+    pruneBucket(db.archivedGames);
+
+    if (prunedCount === 0) {
+        return 0;
+    }
+
+    try {
+        const persistFn = persistDbDirectly || saveDB;
+        await persistFn(db);
+        return prunedCount;
+    } catch (err) {
+        for (const { bucket, key, hadProp, value } of snapshots) {
+            if (isSafeRecordKey(key) && isPlainObject(bucket[key])) {
+                if (hadProp) {
+                    bucket[key].addons = value;
+                } else {
+                    delete bucket[key].addons;
+                }
+            }
+        }
+        console.error('[LIBRARY_STATE][PRUNE_ADDON_FROM_ALL_GAMES] Failed to persist mutation:', {
+            addonId,
             errorChain: extractSanitizedCauseChain(err)
         });
         throw err;
@@ -1077,7 +1305,8 @@ export async function addManualGameCore(
                 ? 'windows'
                 : (platform === 'darwin' ? 'macos' : (platform === 'win32' ? 'windows' : 'linux')));
 
-        const updatedRecord = {
+        const normalizedExistingAddons = normalizeGameAddons(existing?.addons);
+        const updatedRecord: Record<string, any> = {
             ...(existing || {}),
             folderPath,
             folderName: getFolderBaseName(folderPath),
@@ -1087,8 +1316,6 @@ export async function addManualGameCore(
             favorite: existing ? existing.favorite ?? false : false,
             playtime: existing ? existing.playtime ?? 0 : 0,
             lastPlayed: existing ? existing.lastPlayed ?? 0 : 0,
-            runInBackground: existing ? existing.runInBackground ?? false : false,
-            autoTranslate: existing ? existing.autoTranslate ?? false : false,
             dateAdded: existing ? existing.dateAdded || Date.now() : Date.now(),
             engine: inspectedProfile ? (YumeEngine.formatEngineName(inspectedProfile) ?? null) : (existing?.engine ?? null),
             saveFolderOverride: existing ? existing.saveFolderOverride : undefined,
@@ -1099,6 +1326,11 @@ export async function addManualGameCore(
             manual: true,
             platform: targetPlatformCategory
         };
+        if (normalizedExistingAddons) {
+            updatedRecord.addons = normalizedExistingAddons;
+        } else {
+            delete updatedRecord.addons;
+        }
 
         games[canonicalGameKey] = updatedRecord;
         latestDb.games = games;

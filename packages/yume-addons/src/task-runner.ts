@@ -37,6 +37,7 @@ export const DEFAULT_MAX_RECENT_HISTORY = 20;
 export const TASK_PROGRESS_THROTTLE_MS = 100;
 
 const BLOCKED_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
+const MAX_TASK_STACK_CHARS = 4096;
 
 export type ProcessKillFn = (pid: number, signal?: NodeJS.Signals | number) => boolean | void;
 
@@ -119,6 +120,7 @@ interface ActiveEntry {
   cancelling: boolean;
   settled: boolean;
   child?: ChildProcess;
+  killPromise?: Promise<void>;
   readonly exitAbortController: AbortController;
   throttleTimer?: ReturnType<typeof setTimeout>;
   lastProgressEmitAt: number;
@@ -126,10 +128,106 @@ interface ActiveEntry {
   redactSecrets: (text: string) => string;
 }
 
+function safeToString(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[Unstringifiable]';
+  }
+}
+
+function truncateHead(text: string, maxChars: number): string {
+  return text.length > maxChars ? text.slice(0, maxChars) : text;
+}
+
 function getErrCode(err: unknown): string | undefined {
-  return typeof err === 'object' && err !== null && 'code' in err
-    ? String((err as { code?: unknown }).code)
-    : undefined;
+  if (typeof err !== 'object' || err === null) {
+    return undefined;
+  }
+  try {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string') {
+      return code.length > 0 ? code : undefined;
+    }
+    if (typeof code === 'number' && Number.isFinite(code)) {
+      return String(code);
+    }
+  } catch {
+    // Ignore hostile getters on caught error objects
+  }
+  return undefined;
+}
+
+function extractSanitizedErrorDetails(
+  err: unknown,
+  sanitize: (text: string) => string,
+  maxDepth = 5
+): {
+  readonly causeCode?: string;
+  readonly stack?: string;
+  readonly causeChain?: readonly string[];
+} {
+  if (!(err instanceof Error)) {
+    return {};
+  }
+  const rawCode = !isAddonError(err) ? getErrCode(err) : undefined;
+  const causeCode =
+    rawCode !== undefined ? truncateHead(sanitize(rawCode), MAX_TASK_ERROR_CHARS) : undefined;
+
+  let stack: string | undefined;
+  try {
+    if (typeof err.stack === 'string' && err.stack.length > 0) {
+      stack = truncateHead(sanitize(err.stack), MAX_TASK_STACK_CHARS);
+    }
+  } catch {
+    // Ignore hostile stack getter
+  }
+
+  const causes: string[] = [];
+  const seen = new Set<unknown>([err]);
+  let current: unknown;
+  try {
+    current = (err as { cause?: unknown }).cause;
+  } catch {
+    current = undefined;
+  }
+  let depth = 0;
+  while (current !== undefined && current !== null && depth < maxDepth && !seen.has(current)) {
+    seen.add(current);
+    let msg: string;
+    if (current instanceof Error) {
+      let name = 'Error';
+      let message = '';
+      try {
+        name = safeToString(current.name);
+        message = safeToString(current.message);
+      } catch {
+        // Fallback to defaults if getters throw
+      }
+      const innerCode = !isAddonError(current) ? getErrCode(current) : undefined;
+      const codeSuffix =
+        innerCode !== undefined && !message.includes(innerCode) ? ` [${innerCode}]` : '';
+      msg = `${name}: ${message}${codeSuffix}`;
+    } else {
+      msg = safeToString(current);
+    }
+    causes.push(truncateHead(sanitize(msg), MAX_TASK_ERROR_CHARS));
+    if (current instanceof Error) {
+      try {
+        current = (current as { cause?: unknown }).cause;
+      } catch {
+        current = undefined;
+      }
+    } else {
+      current = undefined;
+    }
+    depth += 1;
+  }
+  return {
+    ...(causeCode !== undefined ? { causeCode } : {}),
+    ...(stack !== undefined ? { stack } : {}),
+    ...(causes.length > 0 ? { causeChain: causes } : {}),
+  };
 }
 
 function defaultSpawnFn(
@@ -508,6 +606,78 @@ export class TaskRunnerService implements AsyncDisposable {
     await this.dispose();
   }
 
+  private killChildProcessTree(
+    entry: ActiveEntry,
+    failureLogMessage = 'Task killTreeFn threw during cancellation'
+  ): Promise<void> {
+    if (entry.killPromise) {
+      return entry.killPromise;
+    }
+    const child = entry.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      return Promise.resolve();
+    }
+
+    let resolveKill!: () => void;
+    const run = new Promise<void>((resolve) => {
+      resolveKill = resolve;
+    });
+    entry.killPromise = run;
+
+    void (async () => {
+      try {
+        if (typeof child.pid === 'number' && Number.isInteger(child.pid) && child.pid > 0) {
+          const killer =
+            this.customKillTreeFn ??
+            createDefaultKillTreeFn(
+              {
+                targetPlatform: this.targetPlatform,
+                spawnFn: this.spawnFn,
+                processKillFn: this.processKillFn,
+                gracefulShutdownTimeoutMs: this.gracefulShutdownTimeoutMs,
+              },
+              () => entry.exitAbortController.signal
+            );
+          try {
+            await killer(child.pid);
+          } catch (killErr) {
+            safeLog(this.logger, 'warn', failureLogMessage, () => {
+              const sanitize = (text: string) => this.sanitizeText(text, entry);
+              return {
+                operation: 'task.killTree',
+                taskId: entry.record.taskId,
+                addonId: entry.record.addonId,
+                actionId: entry.record.actionId,
+                gameKey: entry.record.gameKey,
+                timestamp: this.nowFn(),
+                error: truncateHead(
+                  sanitize(
+                    killErr instanceof Error ? killErr.message : safeToString(killErr)
+                  ),
+                  MAX_TASK_ERROR_CHARS
+                ),
+                ...extractSanitizedErrorDetails(killErr, sanitize),
+              };
+            });
+          }
+        } else {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Best-effort kill when pid is unavailable or invalid
+          }
+        }
+      } finally {
+        if (entry.killPromise === run) {
+          entry.killPromise = undefined;
+        }
+        resolveKill();
+      }
+    })();
+
+    return run;
+  }
+
   private async terminateActiveEntry(entry: ActiveEntry): Promise<void> {
     if (entry.settled) {
       return;
@@ -524,31 +694,7 @@ export class TaskRunnerService implements AsyncDisposable {
       this.emitEvent({ seq: nextSeq, task: entry.record });
     }
 
-    const child = entry.child;
-    if (!child || child.exitCode !== null || child.signalCode !== null) {
-      return;
-    }
-
-    if (typeof child.pid === 'number') {
-      const killer =
-        this.customKillTreeFn ??
-        createDefaultKillTreeFn(
-          {
-            targetPlatform: this.targetPlatform,
-            spawnFn: this.spawnFn,
-            processKillFn: this.processKillFn,
-            gracefulShutdownTimeoutMs: this.gracefulShutdownTimeoutMs,
-          },
-          () => entry.exitAbortController.signal
-        );
-      await Promise.resolve(killer(child.pid)).catch((err) => {
-        safeLog(this.logger, 'warn', 'Task killTreeFn threw during cancellation', () => ({
-          operation: 'task.killTree',
-          taskId: entry.record.taskId,
-          error: this.sanitizeText(err instanceof Error ? err.message : String(err), entry),
-        }));
-      });
-    }
+    await this.killChildProcessTree(entry, 'Task killTreeFn threw during cancellation');
   }
 
   private pumpQueue(): void {
@@ -583,6 +729,167 @@ export class TaskRunnerService implements AsyncDisposable {
     void this.runActiveEntry(entry);
   }
 
+  private async resolveLaunchTarget(entry: ActiveEntry): Promise<
+    | {
+        readonly ok: true;
+        readonly spawnCommand: string;
+        readonly spawnArgs: readonly string[];
+        readonly defaultCwd: string;
+      }
+    | {
+        readonly ok: false;
+        readonly outcome:
+          | { status: 'cancelled' }
+          | { status: 'failed'; errorCode?: AddonErrorCode; errorMessage: string; cause?: unknown };
+      }
+  > {
+    const { request } = entry;
+
+    if (!request.entryPoint) {
+      if (!request.externalExecutablePath) {
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+            errorMessage: `Task "${request.addonId}" requires an external executable path`,
+          },
+        };
+      }
+
+      try {
+        const externalExeReal = toPosixPath(
+          await validateExternalExecutablePath(
+            this.fs,
+            request.externalExecutablePath,
+            request.externalExecutableSpec
+          )
+        );
+        if (entry.cancelling || this.isDisposed) {
+          return { ok: false, outcome: { status: 'cancelled' } };
+        }
+        return {
+          ok: true,
+          spawnCommand: externalExeReal,
+          spawnArgs: request.args,
+          defaultCwd: dirnameCrossPlatform(externalExeReal),
+        };
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          return { ok: false, outcome: { status: 'cancelled' } };
+        }
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+            errorMessage: err instanceof Error ? err.message : safeToString(err),
+            cause: err,
+          },
+        };
+      }
+    }
+
+    if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: `Blocked raw batch/cmd task entryPoint "${request.entryPoint}"`,
+        },
+      };
+    }
+
+    let addonDirReal: string;
+    let entryReal: string;
+    try {
+      addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+      if (entry.cancelling || this.isDisposed) {
+        return { ok: false, outcome: { status: 'cancelled' } };
+      }
+      const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+      entryReal = toPosixPath(await this.fs.realpath(candidate));
+      if (entry.cancelling || this.isDisposed) {
+        return { ok: false, outcome: { status: 'cancelled' } };
+      }
+    } catch (err) {
+      if (entry.cancelling || this.isDisposed) {
+        return { ok: false, outcome: { status: 'cancelled' } };
+      }
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Failed to resolve task entryPoint "${request.entryPoint}": ${
+            err instanceof Error ? err.message : safeToString(err)
+          }`,
+          cause: err,
+        },
+      };
+    }
+
+    if (!isStrictlyContained(addonDirReal, entryReal)) {
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Task entryPoint "${request.entryPoint}" escapes addonDir`,
+        },
+      };
+    }
+
+    if (
+      request.externalExecutableSpec &&
+      request.externalExecutableSpec.required !== false &&
+      !request.externalExecutablePath
+    ) {
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+          errorMessage: `Task "${request.addonId}" requires an external executable path`,
+        },
+      };
+    }
+
+    if (request.externalExecutablePath !== undefined) {
+      try {
+        await validateExternalExecutablePath(
+          this.fs,
+          request.externalExecutablePath,
+          request.externalExecutableSpec
+        );
+        if (entry.cancelling || this.isDisposed) {
+          return { ok: false, outcome: { status: 'cancelled' } };
+        }
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          return { ok: false, outcome: { status: 'cancelled' } };
+        }
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+            errorMessage: err instanceof Error ? err.message : safeToString(err),
+            cause: err,
+          },
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      spawnCommand: entryReal,
+      spawnArgs: request.args,
+      defaultCwd: addonDirReal,
+    };
+  }
+
   private async runActiveEntry(entry: ActiveEntry): Promise<void> {
     const { request } = entry;
 
@@ -590,7 +897,7 @@ export class TaskRunnerService implements AsyncDisposable {
       outcome:
         | { status: 'completed' }
         | { status: 'cancelled' }
-        | { status: 'failed'; errorCode?: AddonErrorCode; errorMessage: string }
+        | { status: 'failed'; errorCode?: AddonErrorCode; errorMessage: string; cause?: unknown }
     ): void => {
       if (entry.settled) {
         return;
@@ -646,117 +953,15 @@ export class TaskRunnerService implements AsyncDisposable {
       }
     };
 
-    let executablePath: string;
-    let defaultCwd: string;
+    if (entry.cancelling || this.isDisposed) {
+      finalize({ status: 'cancelled' });
+      return;
+    }
 
-    if (!request.entryPoint) {
-      if (!request.externalExecutablePath) {
-        finalize({
-          status: 'failed',
-          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
-          errorMessage: `Task "${request.addonId}" requires an external executable path`,
-        });
-        return;
-      }
-
-      try {
-        const externalExeReal = toPosixPath(
-          await validateExternalExecutablePath(
-            this.fs,
-            request.externalExecutablePath,
-            request.externalExecutableSpec
-          )
-        );
-        executablePath = externalExeReal;
-        defaultCwd = dirnameCrossPlatform(externalExeReal);
-      } catch (err) {
-        if (entry.cancelling || this.isDisposed) {
-          finalize({ status: 'cancelled' });
-          return;
-        }
-        finalize({
-          status: 'failed',
-          errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
-          errorMessage: err instanceof Error ? err.message : String(err),
-        });
-        return;
-      }
-    } else {
-      if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
-        finalize({
-          status: 'failed',
-          errorCode: 'TASK_EXEC_BLOCKED',
-          errorMessage: `Blocked raw batch/cmd task entryPoint "${request.entryPoint}"`,
-        });
-        return;
-      }
-
-      let addonDirReal: string;
-      let entryReal: string;
-      try {
-        addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
-        const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
-        entryReal = toPosixPath(await this.fs.realpath(candidate));
-      } catch (err) {
-        if (entry.cancelling || this.isDisposed) {
-          finalize({ status: 'cancelled' });
-          return;
-        }
-        finalize({
-          status: 'failed',
-          errorCode: 'PATH_CONTAINMENT_VIOLATION',
-          errorMessage: `Failed to resolve task entryPoint "${request.entryPoint}": ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        });
-        return;
-      }
-
-      if (!isStrictlyContained(addonDirReal, entryReal)) {
-        finalize({
-          status: 'failed',
-          errorCode: 'PATH_CONTAINMENT_VIOLATION',
-          errorMessage: `Task entryPoint "${request.entryPoint}" escapes addonDir`,
-        });
-        return;
-      }
-
-      if (
-        request.externalExecutableSpec &&
-        request.externalExecutableSpec.required !== false &&
-        !request.externalExecutablePath
-      ) {
-        finalize({
-          status: 'failed',
-          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
-          errorMessage: `Task "${request.addonId}" requires an external executable path`,
-        });
-        return;
-      }
-
-      if (request.externalExecutablePath !== undefined) {
-        try {
-          await validateExternalExecutablePath(
-            this.fs,
-            request.externalExecutablePath,
-            request.externalExecutableSpec
-          );
-        } catch (err) {
-          if (entry.cancelling || this.isDisposed) {
-            finalize({ status: 'cancelled' });
-            return;
-          }
-          finalize({
-            status: 'failed',
-            errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
-            errorMessage: err instanceof Error ? err.message : String(err),
-          });
-          return;
-        }
-      }
-
-      executablePath = entryReal;
-      defaultCwd = addonDirReal;
+    const target = await this.resolveLaunchTarget(entry);
+    if (!target.ok) {
+      finalize(target.outcome);
+      return;
     }
 
     let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
@@ -780,7 +985,8 @@ export class TaskRunnerService implements AsyncDisposable {
         finalize({
           status: 'failed',
           errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: err instanceof Error ? err.message : safeToString(err),
+          cause: err,
         });
         return;
       }
@@ -795,11 +1001,11 @@ export class TaskRunnerService implements AsyncDisposable {
     const isPosix = this.targetPlatform !== 'win32';
     let child: ChildProcess;
     try {
-      child = this.spawnFn(executablePath, request.args, {
+      child = this.spawnFn(target.spawnCommand, target.spawnArgs, {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        cwd: request.cwd ?? defaultCwd,
+        cwd: request.cwd ?? target.defaultCwd,
         env: mergedEnv,
         ...(isPosix ? { detached: true } : {}),
       });
@@ -807,7 +1013,8 @@ export class TaskRunnerService implements AsyncDisposable {
       finalize({
         status: 'failed',
         errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
-        errorMessage: err instanceof Error ? err.message : String(err),
+        errorMessage: err instanceof Error ? err.message : safeToString(err),
+        cause: err,
       });
       return;
     }
@@ -984,7 +1191,7 @@ export class TaskRunnerService implements AsyncDisposable {
         safeLog(this.logger, 'warn', 'Task event listener threw an error', () => ({
           operation: 'task.emitEvent',
           taskId: event.task.taskId,
-          error: this.sanitizeText(err instanceof Error ? err.message : String(err), activeEntry),
+          error: this.sanitizeText(err instanceof Error ? err.message : safeToString(err), activeEntry),
         }));
       }
     }

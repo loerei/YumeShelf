@@ -774,6 +774,18 @@
   pointer-events: none;
 }
 
+.dropdown-submenu.addons-dropdown-submenu {
+  width: 16rem;
+  max-width: 16rem;
+  box-sizing: border-box;
+}
+
+.addons-dropdown-submenu .dropdown-item {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .addons-pinned-section-header {
   display: flex;
   align-items: center;
@@ -798,23 +810,12 @@
 }
 
 .addons-pinned-list {
-  min-width: 12rem;
-  max-width: 18.5rem;
+  width: 100%;
   max-height: 9.5rem;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-}
-
-.action-pinned-addon-item {
-  max-width: 18.5rem;
-}
-
-.addons-pinned-item-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
+  box-sizing: border-box;
 }
 
 /* Floating Add-on Task Drawer */

@@ -6,6 +6,7 @@ import type {
 } from '@yumeshelf/addons';
 import type { GameAddonCompatibilityIpcEntry } from '../../shared/types/ipc';
 import type { LocaleStrings } from '../i18n/locale-strings';
+import { MarqueeText } from './MarqueeText';
 
 export interface GameCardAddonsSubmenuProps {
   readonly isGameRunning: boolean;
@@ -56,7 +57,7 @@ export function GameCardAddonsSubmenu({
       <button
         type="button"
         role="menuitem"
-        className="dropdown-item action-manage-addons"
+        className="dropdown-item action-manage-addons marquee-host"
         onClick={(e) => {
           e.preventDefault();
           onManageAddons();
@@ -73,7 +74,7 @@ export function GameCardAddonsSubmenu({
           <path d="M12 2l3 3h4a1 1 0 0 1 1 1v4l2 2-2 2v4a1 1 0 0 1-1 1h-4l-3 3-3-3H5a1 1 0 0 1-1-1v-4l-2-2 2-2V6a1 1 0 0 1 1-1h4l3-3z" />
           <circle cx="12" cy="12" r="2.5" />
         </svg>
-        <span>{strings.action_manage_addons || 'Manage Add-ons'}</span>
+        <MarqueeText text={strings.action_manage_addons || 'Manage Add-ons'} />
       </button>
 
       <div className="addons-menu-divider" role="separator" />
@@ -138,7 +139,7 @@ export function GameCardAddonsSubmenu({
                     aria-disabled={isLocked || undefined}
                     disabled={isLocked}
                     title={tooltip}
-                    className={`dropdown-item action-pinned-addon-item action-pinned-task-item${isLocked ? ' disabled' : ''}`}
+                    className={`dropdown-item action-pinned-addon-item action-pinned-task-item marquee-host${isLocked ? ' disabled' : ''}`}
                     data-testid={`pinned-addon-task-${addonId}-${action.id}`}
                     onClick={(e) => {
                       e.preventDefault();
@@ -156,7 +157,7 @@ export function GameCardAddonsSubmenu({
                     >
                       <polygon points="5 3 19 12 5 21 5 3" />
                     </svg>
-                    <span className="addons-pinned-item-label">{label}</span>
+                    <MarqueeText text={label} />
                   </button>
                 );
               });
@@ -173,7 +174,7 @@ export function GameCardAddonsSubmenu({
                 aria-disabled={isGameRunning || undefined}
                 disabled={isGameRunning}
                 title={isGameRunning ? strings.addons_game_running_lock : name}
-                className={`dropdown-item action-pinned-addon-item${isGameRunning ? ' disabled' : ''}`}
+                className={`dropdown-item action-pinned-addon-item marquee-host${isGameRunning ? ' disabled' : ''}`}
                 data-testid={`pinned-addon-item-${addonId}`}
                 onClick={(e) => {
                   e.preventDefault();
@@ -198,7 +199,7 @@ export function GameCardAddonsSubmenu({
                     <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
                   )}
                 </svg>
-                <span className="addons-pinned-item-label">{name}</span>
+                <MarqueeText text={name} />
               </button>,
             ];
           })

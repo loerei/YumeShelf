@@ -572,7 +572,7 @@ export const GameCard = React.memo(
               <span>{strings.action_addons_group || 'Add-ons'}</span>
               <div
                 ref={addonsSubmenuRef}
-                className={`dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}${addonsOpenLeft ? ' open-left' : ''}`}
+                className={`dropdown-submenu addons-dropdown-submenu${openSubmenu === 'addons' ? ' show' : ''}${addonsOpenLeft ? ' open-left' : ''}`}
                 role="menu"
                 aria-label="Add-ons"
               >

@@ -577,6 +577,8 @@ describe('AddonsManagerModal', () => {
       );
 
       const list = await screen.findByTestId('addons-installed-list');
+      await screen.findByTestId('installed-row-addon-alpha');
+      await screen.findByTestId('installed-row-addon-beta');
       const rows = list.querySelectorAll<HTMLElement>('[data-testid^="installed-row-"]');
       expect(rows).toHaveLength(2);
       // Oldest (2026-01-05) first, newest (2026-03-10) second

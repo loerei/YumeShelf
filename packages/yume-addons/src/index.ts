@@ -24,6 +24,11 @@ export {
 } from './external-executable.js';
 
 export {
+  normalizeGameDirPath,
+  resolveDefaultAddonDataDir,
+} from './path-utils.js';
+
+export {
   compareSemver,
   isBlockedCredentialEnvVar,
   isValidSemver,
@@ -54,10 +59,64 @@ export {
 } from './registry.js';
 
 export {
+  AddonDocFetcher,
+  MAX_ADDON_DOC_BYTES,
+  type AddonDocFetcherOptions,
+  type AddonDocType,
+} from './doc-fetcher.js';
+
+export {
+  AddonCatalogCoordinator,
+  MAX_AUTO_UPDATE_CONCURRENCY,
+  MIGRATED_AUTO_INSTALL_ALLOWLIST,
+  type AddonCatalogCoordinatorOptions,
+  type AddonInstallProgressEvent,
+  type GameAddonCompatibilityEntry,
+  type IAddonCredentialClearPort,
+  type IAddonGameLibraryPort,
+  type IAddonTaskControlPort,
+  type ListCatalogResult,
+  type SyncCatalogResult,
+} from './catalog-coordinator.js';
+
+export {
+  AddonSessionCoordinator,
+  MAX_RECOVERY_CONCURRENCY,
+  type AddonSessionCoordinatorOptions,
+  type EnqueueAddonTaskParams,
+  type GameLaunchAddonResult,
+  type GameLaunchContext,
+  type GameSessionTerminatedContext,
+  type GameVariantProfile,
+  type IAddonCredentialReadPort,
+  type IAddonSessionGamePort,
+  type SessionGameRecordView,
+} from './session-coordinator.js';
+
+export {
   InstalledAddonStore,
   type InstalledAddonStoreOptions,
   type InstalledAddonsEnvelope,
 } from './installed-store.js';
+
+export {
+  ADDON_REGISTRY_REPO_BASE_URL,
+  MAX_SENT_REQUEST_DESCRIPTION_LENGTH,
+  MAX_SENT_REQUEST_TARGET_ENGINES_LENGTH,
+  MAX_SENT_REQUEST_TOOL_NAME_LENGTH,
+  MAX_SENT_REQUEST_URL_LENGTH,
+  SENT_REQUESTS_SCHEMA_VERSION,
+  SentRequestsStore,
+  buildGitHubDraftIssueUrl,
+  buildGitHubSearchIssueUrl,
+  validateHttpOrHttpsUrl,
+  type CreateSentRequestInput,
+  type CreateSentRequestResult,
+  type SentRequestRecord,
+  type SentRequestToggleAnswer,
+  type SentRequestsEnvelope,
+  type SentRequestsStoreOptions,
+} from './sent-requests-store.js';
 
 export {
   DEFAULT_DISK_SPACE_HEADROOM_BYTES,

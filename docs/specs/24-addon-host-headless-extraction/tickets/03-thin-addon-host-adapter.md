@@ -4,7 +4,7 @@
 PRD: Add-on Host Headless Extraction
 
 ## Status
-planned
+done
 
 ## Blocked by
 - `01` — Extract `SentRequestsStore` to `@yumeshelf/addons`
@@ -15,7 +15,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Thin `AddonHostService` Electron Host Adapter**:
+- [x] 1. **Thin `AddonHostService` Electron Host Adapter**:
   - **Files:** **[MODIFY]** [`src/main/addons/addon-host-service.ts`](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts)
   - Replace inline doc-fetching, catalog/install/import/uninstall/auto-update/migration orchestration, and session/companion/task/recovery orchestration in `AddonHostService` with delegation to `AddonDocFetcher`, `AddonCatalogCoordinator`, `AddonSessionCoordinator`, `SentRequestsStore`, and `resolveDefaultAddonDataDir` imported from `@yumeshelf/addons` (deleting duplicated `dirnameCrossPlatform` / `resolveDefaultAddonDataDir` helpers from `src/main/`).
   - Pass `signal: this.disposeAbortController.signal` to all three coordinators (`AddonDocFetcher`, `AddonCatalogCoordinator`, `AddonSessionCoordinator`), pass `sanitizeErrorMessage: (msg) => sanitizeUserPaths(msg)` to `AddonCatalogCoordinator`, pass `getLastKnownCatalog: () => this.catalogCoordinator.getLastKnownCatalog()` and `setLastKnownCatalog: (addons) => this.catalogCoordinator.setLastKnownCatalog(addons)` to `AddonDocFetcher`, and forward all optional `AddonHostServiceOptions` overrides (`docFetchTimeoutMs` to `AddonDocFetcher`, `localArchiveMaxUncompressedBytes`, `registryClient`, `installedStore`, `lifecycleEngine`, `companionSupervisor`, `taskRunner`, `inspectExecutable`, plus `options.installer` and `options.localArchiveImporter` to `AddonCatalogCoordinator` only when provided by the caller rather than instantiating a default `AddonInstaller` inside `AddonHostService`, so `AddonCatalogCoordinator` constructs the default `AddonInstaller` wired to its internal `createProgressAwareFetch()`).
@@ -26,7 +26,7 @@ planned
     - Wiring `AddonCredentialVault` (`safeStorage`) into `IAddonCredentialClearPort` (catalog) and `IAddonCredentialReadPort` (session) and exposing `getAddonCredentialsStatus`, `setAddonCredential`, and `deleteAddonCredential`. Inside `AddonHostService`'s `IAddonCredentialClearPort.clearAddonCredentials(addonId)` adapter, catch `credErr instanceof Error && credErr.message === 'FUTURE_SCHEMA_VERSION'`, log the sanitized warning via `this.logger.warn('[ADDONS][UNINSTALL] Skipping credential clear in future-schema mode', ...)`, and return without throwing (rethrowing all other errors).
     - Coordinating `setGameAddonConfig` / `removeGameAddonConfig` (serialized through `catalogCoordinator.enqueueForAddon` with active-game guard), exposing `public getPendingAddonQueueCount(): number { return this.catalogCoordinator.getPendingQueueCount(); }`, and `dispose()` (`unsubscribeSessionHook`, `disposeAbortController.abort`, `taskRunner.dispose()`, `companionSupervisor.dispose()`).
   - Preserve 100% source-level compatibility for all existing public methods, constructor option fields (`AddonHostServiceOptions`), and re-exported types/constants (`AddonDocType`, `SyncCatalogResult`, `ListCatalogResult`, `GameAddonCompatibilityEntry`, `AddonInstallProgressEvent`, `EnqueueAddonTaskParams`, `GameVariantProfile`, `MIGRATED_AUTO_INSTALL_ALLOWLIST`, `MAX_RECOVERY_CONCURRENCY`, `MAX_AUTO_UPDATE_CONCURRENCY`, `MAX_ADDON_DOC_BYTES`, `normalizeGameDirPath`) by re-exporting all six coordinator DTO types directly from `@yumeshelf/addons` (rather than retaining duplicate local declarations) for [`src/main.ts`](file:///d:/Projects/YumeShelf/src/main.ts), [`src/main/ipc/controllers/addons.controller.ts`](file:///d:/Projects/YumeShelf/src/main/ipc/controllers/addons.controller.ts), [`src/main/ipc/types.ts`](file:///d:/Projects/YumeShelf/src/main/ipc/types.ts), and [`src/main/window/app-lifecycle.ts`](file:///d:/Projects/YumeShelf/src/main/window/app-lifecycle.ts).
-- [ ] 2. **Host & IPC Regression Parity Verification**:
+- [x] 2. **Host & IPC Regression Parity Verification**:
   - **Files:** **[MODIFY]** [`src/main/addons/addon-host-service.test.ts`](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.test.ts)
   - Update the `addon-3` auto-update failure warning assertion (`src/main/addons/addon-host-service.test.ts:1137-1138`) to assert `expect(loggerWarnSpy.mock.calls.some((call) => JSON.stringify(call).includes('addon-3'))).toBe(true)` alongside `expect(warnSpy).not.toHaveBeenCalled()` (verifying zero ambient `console.warn` leakage from `@yumeshelf/addons`, consistent with `registry.offlineFallback` at line 1149).
   - Update the private-field queue cleanup assertion at `src/main/addons/addon-host-service.test.ts:863` from `expect((service as any).addonQueues.size).toBe(0);` to `expect(service.getPendingAddonQueueCount()).toBe(0);`.
@@ -49,10 +49,10 @@ planned
   - Verify all existing tests in `addon-host-service.test.ts`, `addon-credential-vault.test.ts`, `addons.controller.test.ts`, and `app-lifecycle.test.ts` pass without weakening or deleting any regression assertions.
 
 ## Acceptance Criteria
-- [ ] [`src/main/addons/addon-host-service.ts`](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts) delegates doc fetching, catalog/install/import/uninstall/auto-update orchestration, session/companion/task/recovery orchestration, and `resolveDefaultAddonDataDir` to `@yumeshelf/addons` with zero duplicated domain logic, exposes `public getPendingAddonQueueCount(): number`, and translates `FUTURE_SCHEMA_VERSION` in its `IAddonCredentialClearPort` adapter.
-- [ ] All existing IPC channels, DTO shapes, error codes, and `AddonHostService` public method signatures remain unchanged.
-- [ ] All `@yumeshelf/addons` tests, main-process add-on & lifecycle tests (including refactored boundary-DI `processPendingMigratedAddons` tests with `parseAddonManifest(...)`, `service.getPendingAddonQueueCount()` at line 863, `error.causeChain` log-sanitization assertions at lines 2789/3019/3043, the `FUTURE_SCHEMA_VERSION` uninstall translation test, and zero-`console.warn` assertion), `compile:main`, and root `typecheck` pass.
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/addons test && npm run compile:main && npm run typecheck && pnpm exec vitest run src/main/addons/addon-host-service.test.ts src/main/addons/addon-credential-vault.test.ts src/main/ipc/controllers/addons.controller.test.ts src/main/window/app-lifecycle.test.ts`.
+- [x] [`src/main/addons/addon-host-service.ts`](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts) delegates doc fetching, catalog/install/import/uninstall/auto-update orchestration, session/companion/task/recovery orchestration, and `resolveDefaultAddonDataDir` to `@yumeshelf/addons` with zero duplicated domain logic, exposes `public getPendingAddonQueueCount(): number`, and translates `FUTURE_SCHEMA_VERSION` in its `IAddonCredentialClearPort` adapter.
+- [x] All existing IPC channels, DTO shapes, error codes, and `AddonHostService` public method signatures remain unchanged.
+- [x] All `@yumeshelf/addons` tests, main-process add-on & lifecycle tests (including refactored boundary-DI `processPendingMigratedAddons` tests with `parseAddonManifest(...)`, `service.getPendingAddonQueueCount()` at line 863, `error.causeChain` log-sanitization assertions at lines 2789/3019/3043, the `FUTURE_SCHEMA_VERSION` uninstall translation test, and zero-`console.warn` assertion), `compile:main`, and root `typecheck` pass.
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/addons test && npm run compile:main && npm run typecheck && pnpm exec vitest run src/main/addons/addon-host-service.test.ts src/main/addons/addon-credential-vault.test.ts src/main/ipc/controllers/addons.controller.test.ts src/main/window/app-lifecycle.test.ts`.
 
 ## Verification Command
 ```bash

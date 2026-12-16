@@ -6,11 +6,15 @@ import {
 } from 'electron';
 import {
   isAddonError,
+  validateHttpOrHttpsUrl,
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type CreateSentRequestInput,
   type GameAddonConfig,
   type InstalledAddonRecord,
+  type SentRequestRecord,
+  type SentRequestToggleAnswer,
 } from '@yumeshelf/addons';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../../shared/path-sanitizer';
 import type {
@@ -23,12 +27,6 @@ import type {
   GameAddonCompatibilityIpcEntry,
 } from '../../../shared/types/ipc';
 import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
-import {
-  validateHttpOrHttpsUrl,
-  type CreateSentRequestInput,
-  type SentRequestRecord,
-  type SentRequestToggleAnswer,
-} from '../../addons/sent-requests-store';
 import type { AddonHostService } from '../../addons/addon-host-service';
 import { isSafeRecordKey } from '../../library-state/scanner';
 import { isAllowedWindowNavigation } from '../../window/navigation-guard';

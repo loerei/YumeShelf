@@ -71,3 +71,32 @@ export function isStrictlyContained(rootReal: string, targetReal: string): boole
   const rel = path.posix.relative(normRoot, normTarget);
   return rel !== '' && rel !== '..' && !rel.startsWith('../') && !path.posix.isAbsolute(rel);
 }
+
+/**
+ * Normalize a game directory path for session tracking and comparison:
+ * Windows drive paths, `\\` UNC paths, and POSIX-normalized UNC paths (`//server/share/...`)
+ * route through `path.win32.resolve`; other leading `/` paths route through `path.posix.resolve`;
+ * relative paths fall back to `path.resolve`.
+ */
+export function normalizeGameDirPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith('\\\\') ||
+    UNC_PREFIX_RE.test(trimmed)
+  ) {
+    return path.win32.resolve(trimmed);
+  }
+  if (trimmed.startsWith('/')) {
+    return path.posix.resolve(trimmed);
+  }
+  return path.resolve(trimmed);
+}
+
+/**
+ * Resolve the sibling `addon-data` directory next to `addonsDir` across POSIX and Windows paths.
+ */
+export function resolveDefaultAddonDataDir(addonsDir: string): string {
+  const parent = dirnameCrossPlatform(addonsDir);
+  return parent.endsWith('/') ? `${parent}addon-data` : `${parent}/addon-data`;
+}

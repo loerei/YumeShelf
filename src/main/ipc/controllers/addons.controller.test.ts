@@ -6,10 +6,10 @@ import {
   type AddonTaskRecord,
   type GameAddonConfig,
   type InstalledAddonRecord,
+  type SentRequestRecord,
 } from '@yumeshelf/addons';
 import type { AddonInstallProgressEvent } from '../../../shared/types/ipc';
 import type { AddonHostService } from '../../addons/addon-host-service';
-import type { SentRequestRecord } from '../../addons/sent-requests-store';
 import { IpcRouter } from '../router';
 import { AddonsIpcController } from './addons.controller';
 

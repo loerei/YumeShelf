@@ -13,8 +13,10 @@ import {
   CompanionSupervisor,
   InMemoryAddonFileSystem,
   InstalledAddonStore,
+  SENT_REQUESTS_SCHEMA_VERSION,
   SESSION_FILE_NAME,
   SSRFValidator,
+  SentRequestsStore,
   TaskRunnerService,
   ZipExtractor,
   isAddonError,
@@ -30,10 +32,6 @@ import {
   type AddonHostServiceOptions,
 } from './addon-host-service';
 import { AddonCredentialVault } from './addon-credential-vault';
-import {
-  SENT_REQUESTS_SCHEMA_VERSION,
-  SentRequestsStore,
-} from './sent-requests-store';
 
 interface ZipSpecEntry {
   readonly name: string;
@@ -243,16 +241,7 @@ function createMemoryHarness(overrides: Partial<AddonHostServiceOptions> & {
     overrides.sentRequestsStore ??
     new SentRequestsStore({
       filePath: '/addons/sent-requests.json',
-      fs: {
-        readFile: ((p: unknown, enc?: unknown) =>
-          memFs.readFile(String(p), (enc as BufferEncoding) ?? 'utf8')) as typeof fsPromises.readFile,
-        writeFile: ((p: unknown, data: unknown) =>
-          memFs.writeFile(String(p), String(data))) as typeof fsPromises.writeFile,
-        mkdir: ((p: unknown, opts?: unknown) =>
-          memFs.mkdir(String(p), opts as { recursive?: boolean })) as typeof fsPromises.mkdir,
-        rename: ((o: unknown, n: unknown) =>
-          memFs.rename(String(o), String(n))) as typeof fsPromises.rename,
-      },
+      fs: memFs,
       nowFn: overrides.nowFn ?? (() => nowMs),
     });
 
@@ -860,7 +849,7 @@ describe('AddonHostService', () => {
     ]);
     expect(await service.listInstalled()).toEqual([]);
     expect(games['game-a'].addons).toBeUndefined();
-    expect((service as any).addonQueues.size).toBe(0);
+    expect(service.getPendingAddonQueueCount()).toBe(0);
   });
 
   it('validates importLocalArchive against missing, malformed, directory, and > 1 MiB manifest.json and cleans up staging dirs', async () => {
@@ -1134,8 +1123,8 @@ describe('AddonHostService', () => {
     expect(installedAfter.get('addon-5')).toBe('2.0.0');
     expect(installedAfter.get('addon-6')).toBe('1.0.0');
     expect(installedAfter.get('addon-7')).toBe('1.0.0');
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(warnSpy.mock.calls[0])).toContain('addon-3');
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(loggerWarnSpy.mock.calls.some((call) => JSON.stringify(call).includes('addon-3'))).toBe(true);
     expect(resRpgm.updateSummary?.updatedAddonIds).toEqual(['addon-1', 'addon-2', 'addon-4', 'addon-5']);
     expect(resRpgm.updateSummary?.failedAddonIds).toEqual(['addon-3']);
     expect(resRpgm.updateSummary?.availableAddonIds).toEqual(['addon-7', 'addon-3']);
@@ -1574,6 +1563,7 @@ describe('AddonHostService', () => {
       filePath,
       nowFn: () => 1_710_000_000_000 + seq * 1000,
       idGenerator: () => `req-${++seq}`,
+      logger: createSanitizedAddonLogger(),
     });
 
     // 1. Cold start ENOENT returns empty envelope without creating file on disk
@@ -2786,11 +2776,13 @@ describe('AddonHostService per-game Unity variant resolution & shimTemplates set
       '[ADDONS][LAUNCH] Failed to inspect game executable; falling back to stored engine profile',
       expect.objectContaining({
         gameKey: 'g-fallback',
-        errorChain: expect.arrayContaining([
-          expect.objectContaining({
-            message: expect.stringContaining('PE header unreadable at <USER_DIR>'),
-          }),
-        ]),
+        error: expect.objectContaining({
+          causeChain: expect.arrayContaining([
+            expect.objectContaining({
+              message: expect.stringContaining('PE header unreadable at <USER_DIR>'),
+            }),
+          ]),
+        }),
       })
     );
     expect(await memFs.readFile(`${gameDir}/variant.txt`, 'utf8')).toBe('mono-x64');
@@ -2907,6 +2899,27 @@ describe('AddonHostService per-game Unity variant resolution & shimTemplates set
 });
 
 describe('AddonHostService.processPendingMigratedAddons', () => {
+  const makeMigratedManifest = (id: string): AddonManifest =>
+    parseAddonManifest({
+      manifestVersion: 1,
+      id,
+      name: `Migrated ${id}`,
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: `Migrated add-on ${id}`,
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'shim',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: `https://addons.example.com/${id}-1.0.0.zip`,
+          sha256: sha256Hex(Buffer.from(id)),
+          shimFiles: ['shim.dll'],
+        },
+      ],
+    });
+
   it('installs only allowlisted pending add-ons (never background-win32) and clears installed IDs', async () => {
     const memFs = new InMemoryAddonFileSystem();
     const pending = ['background-chromium', 'xunity-autotranslator', 'background-win32'];
@@ -2915,8 +2928,40 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       if (idx >= 0) pending.splice(idx, 1);
     });
 
+    const registryClient = {
+      fetchRegistry: vi.fn(async () => ({
+        schemaVersion: 1 as const,
+        registryVersion: '1',
+        lastSyncedAt: '2026-06-01T00:00:00.000Z',
+        addons: [
+          makeMigratedManifest('background-chromium'),
+          makeMigratedManifest('xunity-autotranslator'),
+          makeMigratedManifest('background-win32'),
+        ],
+      })),
+      loadCache: vi.fn(async () => null),
+    } as any;
+
+    const installedIds: string[] = [];
+    const installer = {
+      install: vi.fn(async (manifest: AddonManifest) => {
+        installedIds.push(manifest.id);
+        return {
+          id: manifest.id,
+          version: manifest.version,
+          installedAt: '2026-06-01T00:00:00.000Z',
+          pinned: false,
+          autoUpdate: true,
+          installDir: `/addons/${manifest.id}`,
+          manifest,
+        };
+      }),
+    } as any;
+
     const harness = createMemoryHarness({
       fs: memFs,
+      registryClient,
+      installer,
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
@@ -2928,24 +2973,12 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       },
     });
 
-    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog').mockResolvedValue({
-      offline: false,
-      lastSyncedAt: '2026-06-01T00:00:00.000Z',
-      addons: [
-        { id: 'background-chromium' } as any,
-        { id: 'xunity-autotranslator' } as any,
-        { id: 'background-win32' } as any,
-      ],
-    });
-    const installSpy = vi.spyOn(harness.service, 'install').mockResolvedValue({} as any);
-
     await harness.service.processPendingMigratedAddons();
 
-    expect(listCatalogSpy).toHaveBeenCalledTimes(1);
-    expect(installSpy).toHaveBeenCalledTimes(2);
-    expect(installSpy).toHaveBeenCalledWith('background-chromium');
-    expect(installSpy).toHaveBeenCalledWith('xunity-autotranslator');
-    expect(installSpy).not.toHaveBeenCalledWith('background-win32');
+    expect(registryClient.fetchRegistry).toHaveBeenCalledTimes(1);
+    expect(installer.install).toHaveBeenCalledTimes(2);
+    expect(installedIds).toEqual(['background-chromium', 'xunity-autotranslator']);
+    expect(installedIds).not.toContain('background-win32');
     expect(clearPendingMigratedAddon).toHaveBeenCalledWith('background-chromium');
     expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
     expect(clearPendingMigratedAddon).not.toHaveBeenCalledWith('background-win32');
@@ -2965,10 +2998,18 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       autoUpdate: false,
     });
 
+    const registryClient = {
+      fetchRegistry: vi.fn(async () => {
+        throw new Error('fetchRegistry should not be called');
+      }),
+      loadCache: vi.fn(async () => null),
+    } as any;
+
     const clearPendingMigratedAddon = vi.fn(async () => undefined);
     const harness = createMemoryHarness({
       fs: memFs,
       installedStore,
+      registryClient,
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
@@ -2980,11 +3021,11 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       },
     });
 
-    const listCatalogSpy = vi.spyOn(harness.service, 'listCatalog');
     await harness.service.processPendingMigratedAddons();
 
     expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
-    expect(listCatalogSpy).not.toHaveBeenCalled();
+    expect(registryClient.fetchRegistry).not.toHaveBeenCalled();
+    expect(registryClient.loadCache).not.toHaveBeenCalled();
 
     await harness.service.dispose();
   });
@@ -2994,9 +3035,18 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
     const warnSpy = vi.fn();
     const clearPendingMigratedAddon = vi.fn(async () => undefined);
 
+    const fetchRegistry = vi.fn();
+    const loadCache = vi.fn(async () => null);
+    const registryClient = { fetchRegistry, loadCache } as any;
+
+    const installMock = vi.fn();
+    const installer = { install: installMock } as any;
+
     const harness = createMemoryHarness({
       fs: memFs,
       logger: { warn: warnSpy },
+      registryClient,
+      installer,
       libraryState: {
         loadDB: vi.fn(async () => ({ games: {}, archivedGames: {} })) as any,
         getGameRecord: vi.fn(async () => null),
@@ -3009,30 +3059,43 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
     });
 
     // 1. Catalog sync failure
-    vi.spyOn(harness.service, 'listCatalog').mockRejectedValueOnce(new Error('Network offline'));
+    fetchRegistry.mockRejectedValueOnce(new Error('Network offline'));
     await harness.service.processPendingMigratedAddons();
 
     expect(warnSpy).toHaveBeenCalledWith(
       '[ADDONS][MIGRATION_AUTOINSTALL] Catalog sync failed; keeping migrated add-ons pending for next startup',
       expect.objectContaining({
         pendingAddonIds: ['background-chromium', 'xunity-autotranslator'],
-        errorChain: expect.arrayContaining([
-          expect.objectContaining({ message: expect.stringContaining('Network offline') }),
-        ]),
+        error: expect.objectContaining({
+          causeChain: expect.arrayContaining([
+            expect.objectContaining({ message: expect.stringContaining('Network offline') }),
+          ]),
+        }),
       })
     );
     expect(clearPendingMigratedAddon).not.toHaveBeenCalled();
 
     // 2. Per-addon install failure on one, success on the other
     warnSpy.mockClear();
-    vi.spyOn(harness.service, 'listCatalog').mockResolvedValueOnce({
-      offline: false,
+    const chromiumManifest = makeMigratedManifest('background-chromium');
+    const xunityManifest = makeMigratedManifest('xunity-autotranslator');
+    fetchRegistry.mockResolvedValueOnce({
+      schemaVersion: 1 as const,
+      registryVersion: '1',
       lastSyncedAt: '2026-06-01T00:00:00.000Z',
-      addons: [{ id: 'background-chromium' } as any, { id: 'xunity-autotranslator' } as any],
+      addons: [chromiumManifest, xunityManifest],
     });
-    vi.spyOn(harness.service, 'install')
+    installMock
       .mockRejectedValueOnce(new Error('Download timeout'))
-      .mockResolvedValueOnce({} as any);
+      .mockResolvedValueOnce({
+        id: xunityManifest.id,
+        version: xunityManifest.version,
+        installedAt: '2026-06-01T00:00:00.000Z',
+        pinned: false,
+        autoUpdate: true,
+        installDir: `/addons/${xunityManifest.id}`,
+        manifest: xunityManifest,
+      });
 
     await harness.service.processPendingMigratedAddons();
 
@@ -3040,9 +3103,11 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
       '[ADDONS][MIGRATION_AUTOINSTALL] Failed to auto-install migrated add-on; keeping pending for next startup',
       expect.objectContaining({
         addonId: 'background-chromium',
-        errorChain: expect.arrayContaining([
-          expect.objectContaining({ message: expect.stringContaining('Download timeout') }),
-        ]),
+        error: expect.objectContaining({
+          causeChain: expect.arrayContaining([
+            expect.objectContaining({ message: expect.stringContaining('Download timeout') }),
+          ]),
+        }),
       })
     );
     expect(clearPendingMigratedAddon).toHaveBeenCalledTimes(1);
@@ -3683,5 +3748,49 @@ describe('AddonHostService persistent addon-data provisioning, env injection & u
       }
       await harness.service.dispose();
     }
+  });
+});
+
+describe('AddonHostService uninstall credential clear adapter', () => {
+  it('resolves and logs sanitized warning on FUTURE_SCHEMA_VERSION, and rethrows other clearAddonCredentials errors', async () => {
+    const warnSpy = vi.fn();
+    const clearAddonCredentials = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('FUTURE_SCHEMA_VERSION'))
+      .mockRejectedValueOnce(new Error('EACCES: credential vault locked'));
+
+    const zipBuf = buildZipBuffer([{ name: 'shim.dll', data: Buffer.from('v1') }]);
+    const manifestA = makeShimManifest(zipBuf, { id: 'cred-future-addon' });
+    const manifestB = makeShimManifest(zipBuf, { id: 'cred-error-addon' });
+    const fetchFn = vi.fn(
+      async () => new Response(new Uint8Array(zipBuf), { status: 200 })
+    ) as unknown as typeof fetch;
+
+    const harness = createMemoryHarness({
+      fetchFn,
+      logger: { warn: warnSpy },
+      credentialVault: {
+        clearAddonCredentials,
+        getStatus: vi.fn(),
+        setCredential: vi.fn(),
+        deleteCredential: vi.fn(),
+        resolveEnvForAddon: vi.fn(),
+      } as unknown as AddonCredentialVault,
+    });
+
+    await harness.service.install(manifestA);
+    await harness.service.install(manifestB);
+
+    await expect(harness.service.uninstall('cred-future-addon')).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[ADDONS][UNINSTALL] Skipping credential clear in future-schema mode',
+      { addonId: 'cred-future-addon' }
+    );
+
+    await expect(harness.service.uninstall('cred-error-addon')).rejects.toThrow(
+      'EACCES: credential vault locked'
+    );
+
+    await harness.service.dispose();
   });
 });

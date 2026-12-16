@@ -1,13 +1,7 @@
 import * as crypto from 'node:crypto';
-import * as fsPromises from 'node:fs/promises';
-import {
-  createSerializedQueue,
-  quarantineCorruptFile,
-  writeAtomicJson,
-  type AtomicFsAdapter,
-} from '../core/shared-io';
-import { isSafeRecordKey } from '../library-state/scanner';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
+import { dirnameCrossPlatform } from './path-utils.js';
+import { NOOP_LOGGER, safeLog, type AddonLogger } from './types.js';
 
 export const SENT_REQUESTS_SCHEMA_VERSION = 1;
 export const ADDON_REGISTRY_REPO_BASE_URL = 'https://github.com/yumeshelf/addon-registry';
@@ -15,6 +9,8 @@ export const MAX_SENT_REQUEST_TOOL_NAME_LENGTH = 200;
 export const MAX_SENT_REQUEST_TARGET_ENGINES_LENGTH = 500;
 export const MAX_SENT_REQUEST_DESCRIPTION_LENGTH = 1500;
 export const MAX_SENT_REQUEST_URL_LENGTH = 2048;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface SentRequestRecord {
   readonly id: string;
@@ -32,9 +28,10 @@ export interface SentRequestsEnvelope {
 
 export interface SentRequestsStoreOptions {
   readonly filePath: string;
-  readonly fs?: Pick<typeof import('node:fs/promises'), 'readFile' | 'writeFile' | 'mkdir' | 'rename'>;
+  readonly fs?: IAddonFileSystem;
   readonly nowFn?: () => number;
   readonly idGenerator?: () => string;
+  readonly logger?: AddonLogger;
 }
 
 export type SentRequestToggleAnswer = 'yes' | 'no' | 'unknown' | boolean | null | undefined;
@@ -50,6 +47,10 @@ export interface CreateSentRequestInput {
 export interface CreateSentRequestResult {
   readonly record: SentRequestRecord;
   readonly draftIssueUrl: string;
+}
+
+function isSafeRecordKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length > 0 && !FORBIDDEN_KEYS.has(key);
 }
 
 function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
@@ -104,7 +105,9 @@ export function validateHttpOrHttpsUrl(raw: unknown, fieldName: string): string 
   }
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > MAX_SENT_REQUEST_URL_LENGTH) {
-    throw new Error(`Invalid ${fieldName}: URL must be non-empty and <= ${MAX_SENT_REQUEST_URL_LENGTH} characters`);
+    throw new Error(
+      `Invalid ${fieldName}: URL must be non-empty and <= ${MAX_SENT_REQUEST_URL_LENGTH} characters`
+    );
   }
   let parsed: URL;
   try {
@@ -222,48 +225,64 @@ export function buildGitHubDraftIssueUrl(params: {
 
 export class SentRequestsStore {
   private readonly filePath: string;
-  private readonly fsImpl: Pick<typeof fsPromises, 'readFile' | 'writeFile' | 'mkdir' | 'rename'>;
-  private readonly atomicFs?: AtomicFsAdapter;
+  private readonly fs: IAddonFileSystem;
   private readonly nowFn: () => number;
   private readonly idGenerator: () => string;
-  private readonly queue = createSerializedQueue();
+  private readonly logger: AddonLogger;
+  private mutationQueue: Promise<void> = Promise.resolve();
+  private quarantineSequence = 0;
 
   constructor(options: SentRequestsStoreOptions) {
     this.filePath = options.filePath;
-    this.fsImpl = options.fs ?? fsPromises;
-    this.atomicFs = options.fs
-      ? {
-          readFile: async (p) => {
-            const raw = await options.fs!.readFile(p, 'utf8');
-            return typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
-          },
-          writeFile: (p, data) => options.fs!.writeFile(p, data, 'utf8'),
-          mkdir: (p, opts) => options.fs!.mkdir(p, opts).then(() => undefined),
-          rename: (oldP, newP) => options.fs!.rename(oldP, newP),
-        }
-      : undefined;
+    this.fs = options.fs ?? new NodeAddonFileSystem();
     this.nowFn = options.nowFn ?? (() => Date.now());
     this.idGenerator = options.idGenerator ?? (() => crypto.randomUUID());
+    this.logger = options.logger ?? NOOP_LOGGER;
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationQueue.then(fn);
+    this.mutationQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   private async quarantineAndReset(): Promise<SentRequestsEnvelope> {
-    const corruptPath = await quarantineCorruptFile(
-      this.filePath,
-      this.atomicFs ? { fs: this.atomicFs } : undefined
-    );
-    if (corruptPath !== null) {
-      console.warn('[ADDONS][SENT_REQUESTS] Quarantined corrupt sent-requests.json:', {
-        filePath: sanitizeUserPaths(this.filePath),
-        corruptPath: sanitizeUserPaths(corruptPath),
-      });
+    const corruptPath = `${this.filePath}.corrupt.${this.nowFn()}.${++this.quarantineSequence}`;
+    try {
+      await this.fs.rename(this.filePath, corruptPath);
+    } catch (err: unknown) {
+      safeLog(
+        this.logger,
+        'warn',
+        '[ADDONS][SENT_REQUESTS] Failed to quarantine corrupt sent-requests.json',
+        () => ({
+          filePath: this.filePath,
+          corruptPath,
+          error: err,
+        })
+      );
+      return { schemaVersion: SENT_REQUESTS_SCHEMA_VERSION, requests: [] };
     }
+
+    safeLog(
+      this.logger,
+      'warn',
+      '[ADDONS][SENT_REQUESTS] Quarantined corrupt sent-requests.json',
+      () => ({
+        filePath: this.filePath,
+        corruptPath,
+      })
+    );
     return { schemaVersion: SENT_REQUESTS_SCHEMA_VERSION, requests: [] };
   }
 
   private async loadInternal(): Promise<SentRequestsEnvelope> {
     let rawText: string;
     try {
-      const data = await this.fsImpl.readFile(this.filePath, 'utf8');
+      const data = await this.fs.readFile(this.filePath, 'utf8');
       rawText = typeof data === 'string' ? data : Buffer.from(data).toString('utf8');
     } catch (err: unknown) {
       const code =
@@ -324,15 +343,12 @@ export class SentRequestsStore {
   }
 
   private async persistEnvelope(envelope: SentRequestsEnvelope): Promise<void> {
-    await writeAtomicJson(
-      this.filePath,
-      envelope,
-      this.atomicFs ? { fs: this.atomicFs } : undefined
-    );
+    await this.fs.mkdir(dirnameCrossPlatform(this.filePath), { recursive: true });
+    await this.fs.writeFileAtomic(this.filePath, JSON.stringify(envelope, null, 2));
   }
 
   async load(): Promise<SentRequestsEnvelope> {
-    return this.queue(async () => {
+    return this.enqueue(async () => {
       const env = await this.loadInternal();
       return {
         schemaVersion: SENT_REQUESTS_SCHEMA_VERSION,
@@ -342,7 +358,7 @@ export class SentRequestsStore {
   }
 
   async list(): Promise<SentRequestRecord[]> {
-    return this.queue(async () => {
+    return this.enqueue(async () => {
       const env = await this.loadInternal();
       return [...env.requests];
     });
@@ -408,7 +424,7 @@ export class SentRequestsStore {
       }
     }
 
-    return this.queue(async () => {
+    return this.enqueue(async () => {
       const id = this.idGenerator();
       if (!isStrictSafeIdentifier(id)) {
         throw new Error('Generated request id failed safety check');
@@ -450,7 +466,7 @@ export class SentRequestsStore {
     const validatedIssueUrl =
       issueUrl === null ? undefined : validateHttpOrHttpsUrl(issueUrl, 'issueUrl');
 
-    return this.queue(async () => {
+    return this.enqueue(async () => {
       const current = await this.loadInternal();
       const index = current.requests.findIndex((entry) => entry.id === id);
       if (index === -1) {
@@ -484,7 +500,7 @@ export class SentRequestsStore {
       throw new Error('Invalid sent request id');
     }
 
-    return this.queue(async () => {
+    return this.enqueue(async () => {
       const current = await this.loadInternal();
       const nextRequests = current.requests.filter((entry) => entry.id !== id);
       if (nextRequests.length === current.requests.length) {

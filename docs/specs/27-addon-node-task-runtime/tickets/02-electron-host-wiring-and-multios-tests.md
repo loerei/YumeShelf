@@ -104,18 +104,18 @@ Add structural task-spawner, kill-tree, and `getBaseEnv` DI seams to `AddonHostS
       expect(service.listAddonTasks().active).toBeNull();
       ```
 
-- [ ] 4. **Add Changelog Fragment**:
+- [x] 4. **Add Changelog Fragment**:
   - **Files:** **[NEW]** [27-addon-node-task-runtime.md](file:///d:/Projects/YumeShelf/.changes/27-addon-node-task-runtime.md)
   - Create `.changes/27-addon-node-task-runtime.md` with frontmatter `bump: minor` documenting `runtime: 'node'` support for cross-platform `strategy: 'task'` add-ons and `configSchema` default/optional task argument interpolation.
 
-- [ ] 5. **Run Full Verification Suite, Changelog Check & SemVer Plan**:
+- [x] 5. **Run Full Verification Suite, Changelog Check & SemVer Plan**:
   - Execute `pnpm --filter @yumeshelf/addons test && pnpm exec vitest run src/main/addons/addon-host-service.test.ts && pnpm run typecheck && pnpm run build:main && pnpm run changes:check .changes/27-addon-node-task-runtime.md && pnpm run changes:plan` to verify headless package tests, host integration tests, typecheck, main build, valid changelog YAML frontmatter/body, and `27-addon-node-task-runtime.md (minor)` producing at least a `minor` bump (`3.0.0 -> 3.1.0` on current baseline).
 
 ## Acceptance Criteria
 - [x] `AddonHostServiceOptions` accepts and forwards `taskSpawnFn`, `taskKillTreeFn`, `getBaseEnv`, and `nodeExecutablePath` into its default `TaskRunnerService` constructor, forwards `getBaseEnv` into `AddonSessionCoordinator`, and `src/main.ts` passes `nodeExecutablePath: process.execPath`.
 - [x] Host integration tests run without overriding `options.taskRunner` using a real session-memory `AddonCredentialVault`, `getBaseEnv`, `logger: { warn: warnSpy }`, `createMockTaskChild`, and `progressFormat: 'json-stream'`, verifying custom `nodeExecutablePath` forwarding, `runtime: 'node'` execution, `ELECTRON_RUN_AS_NODE: '1'` and `Node_Options`/`NODE_EXTRA_CA_CERTS` scrubbing (`process.env` untouched), optional vs. required (`CREDENTIAL_MISSING`) credential checks, positive `[REDACTED]` assertions on both stdout progress and non-zero stderr failure for `'sk-host-secret-9999'` alongside a clean `close(0, null)` completion, isolated `warnSpy` assertions verifying structured `'Task execution failed'` metadata (`operation: 'task.run'`, `runtime: 'node'`, `exitCode: 1`, `signal: null`, `finishedAt: 1_700_000_000_000`, `error` containing `'[REDACTED]'` and `'<USER_DIR>'`, and `JSON.stringify(meta)` excluding `'sk-host-secret-9999'` and `'alice'`), `configSchema` default/optional interpolation deterministically through `AddonHostService.enqueueAddonTask`, and live `service.cancelAddonTask(task.taskId)` invocation proving the injected `taskKillTreeFn` is called once with `child.pid`, returns `true`, emits terminal `status: 'cancelled'`, and clears `service.listAddonTasks().active` to `null`.
-- [ ] `.changes/27-addon-node-task-runtime.md` passes `pnpm run changes:check .changes/27-addon-node-task-runtime.md` and `pnpm run changes:plan` lists `27-addon-node-task-runtime.md (minor)` with at least a `minor` bump (`3.0.0 -> 3.1.0` on current baseline).
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/addons test && pnpm exec vitest run src/main/addons/addon-host-service.test.ts && pnpm run typecheck && pnpm run build:main && pnpm run changes:check .changes/27-addon-node-task-runtime.md && pnpm run changes:plan`.
+- [x] `.changes/27-addon-node-task-runtime.md` passes `pnpm run changes:check .changes/27-addon-node-task-runtime.md` and `pnpm run changes:plan` lists `27-addon-node-task-runtime.md (minor)` with at least a `minor` bump (`3.0.0 -> 3.1.0` on current baseline).
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/addons test && pnpm exec vitest run src/main/addons/addon-host-service.test.ts && pnpm run typecheck && pnpm run build:main && pnpm run changes:check .changes/27-addon-node-task-runtime.md && pnpm run changes:plan`.
 
 ## Verification Command
 ```bash

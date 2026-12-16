@@ -261,6 +261,10 @@ export class AddonInstaller {
 
     let inactivityTimedOut = false;
     let totalBytes = 0;
+    let writeStreamError: unknown;
+    ws.on('error', (err) => {
+      writeStreamError = err;
+    });
 
     const onAbort = () => {
       reader.cancel(signal?.reason ?? new DOMException('Aborted', 'AbortError')).catch(() => {});
@@ -275,6 +279,9 @@ export class AddonInstaller {
     try {
       while (true) {
         signal?.throwIfAborted();
+        if (writeStreamError !== undefined) {
+          throw writeStreamError;
+        }
 
         let timer: ReturnType<typeof setTimeout> | undefined;
         let readResult: ReadableStreamReadResult<Uint8Array>;
@@ -303,6 +310,9 @@ export class AddonInstaller {
           throw new DOMException(`Download stalled for ${this.timeoutMs}ms`, 'TimeoutError');
         }
         signal?.throwIfAborted();
+        if (writeStreamError !== undefined) {
+          throw writeStreamError;
+        }
 
         const { done, value } = readResult;
         if (done) break;
@@ -322,6 +332,9 @@ export class AddonInstaller {
           if (!ws.write(buf)) {
             await once(ws, 'drain', signal ? { signal } : undefined);
           }
+          if (writeStreamError !== undefined) {
+            throw writeStreamError;
+          }
         }
       }
 
@@ -331,6 +344,19 @@ export class AddonInstaller {
     } catch (err) {
       ws.destroy();
       await finished(ws).catch(() => {});
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code?: unknown }).code === 'ENOSPC'
+      ) {
+        throw new AddonError(
+          'DISK_SPACE_INSUFFICIENT',
+          'Disk space exhausted while downloading add-on archive',
+          { operation: 'installer.download' },
+          { cause: err }
+        );
+      }
       throw err;
     } finally {
       signal?.removeEventListener('abort', onAbort);

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
+import { Writable } from 'node:stream';
 import * as zlib from 'node:zlib';
 import {
   AddonInstaller,
@@ -524,7 +525,7 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     };
 
     await assert.rejects(
-      () => installer.install(localOnlyManifest, { targetOs: 'win32', targetArch: 'x64' }),
+      () => installer.install(localOnlyManifest, { currentAppVersion: '2.10.0', targetOs: 'win32', targetArch: 'x64' }),
       (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
     );
   });
@@ -603,5 +604,50 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     await installer.uninstall('heavy-tool', { removeData: true, addonDataDir });
     assert.equal(await fs.exists('/user-data/addons/heavy-tool'), false);
     assert.equal(await fs.exists(`${addonDataDir}/heavy-tool`), false);
+  });
+
+  it('cleans up .staging_* archive and dir on download ENOSPC and extraction DISK_SPACE_INSUFFICIENT', async () => {
+    const zipBuf = buildZipBuffer([{ name: 'plugin.dll', data: Buffer.alloc(1024, 0x33) }]);
+    const manifest = makeManifest(zipBuf, { id: 'disk-guard' });
+
+    // 1. Download ENOSPC maps to DISK_SPACE_INSUFFICIENT and cleans up staging artifacts
+    const downloadFs = new InMemoryAddonFileSystem();
+    const downloadStore = new InstalledAddonStore('/addons/installed.json', downloadFs);
+    const enospcErr = Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+    downloadFs.createWriteStream = () =>
+      new Writable({
+        write(_chunk, _enc, cb) {
+          cb(enospcErr);
+        },
+      });
+    const downloadInstaller = new AddonInstaller('/addons', downloadFs, new ZipExtractor(downloadFs), downloadStore, {
+      fetchFn: (async () => new Response(new Uint8Array(zipBuf), { status: 200 })) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+      nowFn: () => 7000,
+    });
+
+    await assert.rejects(
+      () => downloadInstaller.install(manifest, { currentAppVersion: '2.11.0' }),
+      (err: unknown) =>
+        isAddonError(err) && err.code === 'DISK_SPACE_INSUFFICIENT' && err.cause === enospcErr
+    );
+    const dlEntries = await downloadFs.readdir('/addons');
+    assert.equal(dlEntries.some((n) => n.startsWith('.staging_')), false);
+
+    // 2. Extraction DISK_SPACE_INSUFFICIENT cleans up both .staging_*.zip and .staging_* dir
+    const extractFs = new InMemoryAddonFileSystem({ availableBytes: 512 });
+    const extractStore = new InstalledAddonStore('/addons/installed.json', extractFs);
+    const extractInstaller = new AddonInstaller('/addons', extractFs, new ZipExtractor(extractFs), extractStore, {
+      fetchFn: (async () => new Response(new Uint8Array(zipBuf), { status: 200 })) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+      nowFn: () => 8000,
+    });
+
+    await assert.rejects(
+      () => extractInstaller.install(manifest, { currentAppVersion: '2.11.0' }),
+      (err: unknown) => isAddonError(err) && err.code === 'DISK_SPACE_INSUFFICIENT'
+    );
+    const exEntries = await extractFs.readdir('/addons');
+    assert.equal(exEntries.some((n) => n.startsWith('.staging_')), false);
   });
 });

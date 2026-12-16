@@ -28,6 +28,7 @@ type AddonsTestElectronAPI = Pick<
   | 'listAddonsForGame'
   | 'installAddon'
   | 'importAddonArchive'
+  | 'hasAddonData'
   | 'uninstallAddon'
   | 'setAddonPinned'
   | 'setAddonAutoUpdate'
@@ -124,6 +125,7 @@ function createMockAddonsApi(
         manifest: makeManifest({ id: 'local-custom', name: 'Local Custom Tool', version: '0.9.0' }),
       }),
     })),
+    hasAddonData: vi.fn(async () => false),
     uninstallAddon: vi.fn(async () => ({ ok: true as const })),
     setAddonPinned: vi.fn(async () => []),
     setAddonAutoUpdate: vi.fn(async () => []),
@@ -1497,6 +1499,179 @@ describe('AddonsManagerModal', () => {
 
     expect(within(bgRow).queryByText('Local')).toBeNull();
     expect(within(localRow).getByText('Local')).toBeInTheDocument();
+  });
+
+  it('guards duplicate Uninstall clicks while hasAddonData is pending and returns focus on Cancel and Escape', async () => {
+    const store = createUiRuntimeState();
+    const installedList = [
+      makeInstalled({
+        id: 'heavy-ocr',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        manifest: makeManifest({ id: 'heavy-ocr', name: 'Heavy OCR', version: '1.0.0' }),
+      }),
+    ];
+    const hasDataDeferred = createDeferred<boolean>();
+    const hasAddonData = vi.fn(() => hasDataDeferred.promise);
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => installedList),
+      hasAddonData,
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            initialTab="installed"
+            onClose={vi.fn()}
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const row = screen.getByTestId('installed-row-heavy-ocr');
+    const uninstallBtn = within(row).getByRole('button', { name: 'Uninstall' });
+    uninstallBtn.focus();
+    expect(document.activeElement).toBe(uninstallBtn);
+
+    // First click triggers hasAddonData probe; second click while pending is ignored
+    fireEvent.click(uninstallBtn);
+    expect(hasAddonData).toHaveBeenCalledTimes(1);
+    expect(uninstallBtn).toHaveAttribute('aria-disabled', 'true');
+    expect((uninstallBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(uninstallBtn);
+    expect(hasAddonData).toHaveBeenCalledTimes(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+
+    // Resolve hasAddonData -> true: confirmation dialog opens with unchecked removeData checkbox
+    await act(async () => {
+      hasDataDeferred.resolve(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs.length).toBe(2);
+    const confirmDialog = dialogs[1];
+    const checkbox = within(confirmDialog).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+
+    // Cancel via Cancel button -> uninstallAddon not called, focus returns to invoking Uninstall button
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getAllByRole('dialog').length).toBe(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(uninstallBtn);
+
+    // Re-open confirmation and dismiss via Escape -> uninstallAddon not called, focus returns to Uninstall button
+    hasAddonData.mockResolvedValueOnce(true);
+    await act(async () => {
+      fireEvent.click(uninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const confirmDialog2 = screen.getAllByRole('dialog')[1];
+    fireEvent.keyDown(confirmDialog2, { key: 'Escape' });
+    expect(screen.getAllByRole('dialog').length).toBe(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(uninstallBtn);
+  });
+
+  it('forwards removeData: true on confirm and transfers focus to neighbor row and then installed empty state', async () => {
+    const store = createUiRuntimeState();
+    const installedList = [
+      makeInstalled({
+        id: 'addon-first',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        manifest: makeManifest({ id: 'addon-first', name: 'First Addon', version: '1.0.0' }),
+      }),
+      makeInstalled({
+        id: 'addon-second',
+        version: '1.0.0',
+        installedAt: '2026-01-02T00:00:00.000Z',
+        manifest: makeManifest({ id: 'addon-second', name: 'Second Addon', version: '1.0.0' }),
+      }),
+    ];
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => installedList),
+      hasAddonData: vi.fn(async () => true),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            initialTab="installed"
+            onClose={vi.fn()}
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Uninstall first add-on with removeData checked -> focus moves to surviving neighbor (addon-second)
+    const firstUninstallBtn = within(screen.getByTestId('installed-row-addon-first')).getByRole(
+      'button',
+      { name: 'Uninstall' }
+    );
+    firstUninstallBtn.focus();
+    await act(async () => {
+      fireEvent.click(firstUninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const confirmDialog = screen.getAllByRole('dialog')[1];
+    const checkbox = within(confirmDialog).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Uninstall' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(api.uninstallAddon).toHaveBeenCalledWith('addon-first', { removeData: true });
+    const secondUninstallBtn = within(screen.getByTestId('installed-row-addon-second')).getByRole(
+      'button',
+      { name: 'Uninstall' }
+    );
+    expect(document.activeElement).toBe(secondUninstallBtn);
+
+    // Uninstall last remaining add-on with checkbox unchecked -> calls uninstallAddon without removeData, focus moves to empty state
+    await act(async () => {
+      fireEvent.click(secondUninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const confirmDialog2 = screen.getAllByRole('dialog')[1];
+    await act(async () => {
+      fireEvent.click(within(confirmDialog2).getByRole('button', { name: 'Uninstall' }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(api.uninstallAddon).toHaveBeenCalledWith('addon-second');
+    expect(document.activeElement).toBe(screen.getByTestId('addons-installed-empty'));
   });
 });
 

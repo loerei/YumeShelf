@@ -615,6 +615,8 @@
     "addons_auto_update_aria": "Tự động cập nhật {name}",
     "addons_uninstall": "Gỡ cài đặt",
     "addons_uninstalling": "Đang gỡ...",
+    "addons_uninstall_remove_data_label": "Xóa luôn dữ liệu tiện ích đã lưu (mô hình, bộ đệm, cài đặt)",
+    "addons_uninstall_remove_data_hint": "Để trống để giữ lại các mô hình và dữ liệu đã tải cho lần cài đặt sau.",
     "addons_local_badge": "Cục bộ",
     "addons_game_tab_empty": "Chưa có tiện ích nào được cài cho game này.",
     "addons_detail_placeholder": "Chọn một tiện ích để xem chi tiết và cài đặt.",

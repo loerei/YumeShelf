@@ -611,6 +611,8 @@
     "addons_auto_update_aria": "Auto-update {name}",
     "addons_uninstall": "Uninstall",
     "addons_uninstalling": "Uninstalling...",
+    "addons_uninstall_remove_data_label": "Also delete saved add-on data (models, caches, settings)",
+    "addons_uninstall_remove_data_hint": "Leave unchecked to keep downloaded models and data for future reinstalls.",
     "addons_local_badge": "Local",
     "addons_game_tab_empty": "No installed add-ons for this game.",
     "addons_detail_placeholder": "Select an add-on to inspect details and settings.",

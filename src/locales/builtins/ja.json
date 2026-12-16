@@ -611,6 +611,8 @@
     "addons_auto_update_aria": "{name} を自動更新",
     "addons_uninstall": "アンインストール",
     "addons_uninstalling": "アンインストール中...",
+    "addons_uninstall_remove_data_label": "保存されたアドオンデータも削除する（モデル・キャッシュ・設定）",
+    "addons_uninstall_remove_data_hint": "チェックを外したままにすると、今後の再インストール用にダウンロード済みモデルやデータが保持されます。",
     "addons_local_badge": "ローカル",
     "addons_game_tab_empty": "このゲームにインストール済みのアドオンはありません。",
     "addons_detail_placeholder": "詳細や設定を確認するアドオンを選択してください。",

@@ -612,6 +612,8 @@
     "addons_auto_update_aria": "自动更新 {name}",
     "addons_uninstall": "卸载",
     "addons_uninstalling": "正在卸载...",
+    "addons_uninstall_remove_data_label": "同时删除已保存的插件数据（模型、缓存、设置）",
+    "addons_uninstall_remove_data_hint": "保持未勾选以保留已下载的模型和数据，供以后重新安装时使用。",
     "addons_local_badge": "本地",
     "addons_game_tab_empty": "此游戏暂无已安装的扩展。",
     "addons_detail_placeholder": "选择一个扩展以查看详情和设置。",

@@ -1876,7 +1876,7 @@ export class AddonHostService {
     const validatedInputs = validateTaskActionInputs(action.inputSchema, params.inputs);
 
     const variantIndex = this.selectVariantIndex(record) ?? 0;
-    const variant = record.manifest.variants[variantIndex];
+    const variant = record.manifest.variants?.[variantIndex];
     if (!variant || !variant.entryPoint) {
       throw new AddonError(
         'VARIANT_NOT_FOUND',

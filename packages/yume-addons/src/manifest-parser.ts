@@ -18,6 +18,7 @@ import type {
   AddonVariantAsset,
   CompanionVariantAsset,
   CompositeVariantAsset,
+  ExternalExecutableSpec,
   ShimTemplateSpec,
   ShimVariantAsset,
   TaskVariantAsset,
@@ -887,6 +888,61 @@ function parseCredentialsSchema(value: unknown): readonly AddonCredentialField[]
   });
 }
 
+function parseExternalExecutable(value: unknown): ExternalExecutableSpec {
+  const obj = assertPlainObject(value, 'externalExecutable');
+  const label = assertNonEmptyString(obj.label, 'externalExecutable.label');
+  const description =
+    obj.description !== undefined
+      ? assertNonEmptyString(obj.description, 'externalExecutable.description')
+      : undefined;
+
+  let allowedFileNames: readonly string[] | undefined;
+  if (obj.allowedFileNames !== undefined) {
+    const names = parseStringArray(obj.allowedFileNames, 'externalExecutable.allowedFileNames');
+    if (names.length === 0) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        'Field "externalExecutable.allowedFileNames" must be a non-empty array'
+      );
+    }
+    for (let i = 0; i < names.length; i++) {
+      const name = assertNonEmptyString(names[i], `externalExecutable.allowedFileNames[${i}]`);
+      if (
+        name.includes('\0') ||
+        name.includes('/') ||
+        name.includes('\\') ||
+        name.includes(':') ||
+        name === '.' ||
+        name === '..' ||
+        name.includes('..')
+      ) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "externalExecutable.allowedFileNames[${i}]" must be a plain filename without separators or traversal`
+        );
+      }
+      if (BLOCKED_TASK_SCRIPT_EXT.test(name)) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "externalExecutable.allowedFileNames[${i}]" forbids .bat/.cmd scripts`
+        );
+      }
+    }
+    allowedFileNames = names;
+  }
+
+  if (obj.required !== undefined && typeof obj.required !== 'boolean') {
+    throw new AddonError('MANIFEST_INVALID', 'Field "externalExecutable.required" must be a boolean');
+  }
+
+  return {
+    label,
+    ...(description !== undefined ? { description } : {}),
+    ...(allowedFileNames !== undefined ? { allowedFileNames } : {}),
+    ...(obj.required !== undefined ? { required: obj.required } : {}),
+  };
+}
+
 export function parseAddonManifest(
   raw: unknown,
   options?: ParseAddonManifestOptions
@@ -946,6 +1002,8 @@ export function parseAddonManifest(
   const configSchema = obj.configSchema !== undefined ? parseConfigSchema(obj.configSchema) : undefined;
   const credentialsSchema =
     obj.credentialsSchema !== undefined ? parseCredentialsSchema(obj.credentialsSchema) : undefined;
+  const externalExecutable =
+    obj.externalExecutable !== undefined ? parseExternalExecutable(obj.externalExecutable) : undefined;
 
   const base: AddonManifestBase = {
     manifestVersion: 1,
@@ -964,6 +1022,7 @@ export function parseAddonManifest(
     ...(licenseUrl !== undefined ? { licenseUrl } : {}),
     ...(configSchema !== undefined ? { configSchema } : {}),
     ...(credentialsSchema !== undefined ? { credentialsSchema } : {}),
+    ...(externalExecutable !== undefined ? { externalExecutable } : {}),
   };
 
   const hasVariants = obj.variants !== undefined;
@@ -1037,11 +1096,17 @@ export function parseAddonManifest(
 
   if (strategy === 'companion') {
     if (!normalizedVariants || normalizedVariants.length === 0) {
-      throw new AddonError('MANIFEST_INVALID', 'Strategy "companion" requires at least one variant asset');
+      if (externalExecutable === undefined) {
+        throw new AddonError('MANIFEST_INVALID', 'Strategy "companion" requires at least one variant asset');
+      }
+      return {
+        ...base,
+        strategy: 'companion',
+      };
     }
     for (let i = 0; i < normalizedVariants.length; i++) {
       const v = normalizedVariants[i];
-      if (!v.entryPoint) {
+      if (!v.entryPoint && externalExecutable === undefined) {
         throw new AddonError('MANIFEST_INVALID', `Strategy "companion" requires non-empty entryPoint on variants[${i}]`);
       }
     }
@@ -1054,14 +1119,23 @@ export function parseAddonManifest(
 
   if (strategy === 'task') {
     if (!normalizedVariants || normalizedVariants.length === 0) {
-      throw new AddonError('MANIFEST_INVALID', 'Strategy "task" requires at least one variant asset');
+      if (externalExecutable === undefined) {
+        throw new AddonError('MANIFEST_INVALID', 'Strategy "task" requires at least one variant asset');
+      }
+      const actions = parseTaskActions(obj.actions);
+      return {
+        ...base,
+        strategy: 'task',
+        actions,
+      };
     }
     for (let i = 0; i < normalizedVariants.length; i++) {
       const v = normalizedVariants[i];
       if (!v.entryPoint) {
-        throw new AddonError('MANIFEST_INVALID', `Strategy "task" requires non-empty entryPoint on variants[${i}]`);
-      }
-      if (BLOCKED_TASK_SCRIPT_EXT.test(v.entryPoint)) {
+        if (externalExecutable === undefined) {
+          throw new AddonError('MANIFEST_INVALID', `Strategy "task" requires non-empty entryPoint on variants[${i}]`);
+        }
+      } else if (BLOCKED_TASK_SCRIPT_EXT.test(v.entryPoint)) {
         throw new AddonError(
           'MANIFEST_INVALID',
           `Strategy "task" forbids .bat/.cmd script entryPoint "${v.entryPoint}" on variants[${i}]`

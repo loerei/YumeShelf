@@ -33,6 +33,7 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'redactSecretValues',
       'createSecretRedactor',
       'isBlockedCredentialEnvVar',
+      'validateExternalExecutablePath',
       'planAddonUpdates',
       'executePlannedAddonUpdates',
     ] as const;

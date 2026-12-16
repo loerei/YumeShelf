@@ -650,4 +650,52 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
     const exEntries = await extractFs.readdir('/addons');
     assert.equal(exEntries.some((n) => n.startsWith('.staging_')), false);
   });
+
+  it('installs manifest-only companion and task add-ons declaring externalExecutable without variants or network calls', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const store = new InstalledAddonStore('/addons/installed.json', fs);
+    let fetchCalls = 0;
+
+    const installer = new AddonInstaller('/addons', fs, new ZipExtractor(fs), store, {
+      fetchFn: (async () => {
+        fetchCalls++;
+        throw new Error('fetch must not be called for manifest-only externalExecutable add-on');
+      }) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+    });
+
+    const companionManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'ext-companion',
+      name: 'External Companion',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Manifest-only companion',
+      engineCompatibility: '*',
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: { label: 'Companion EXE', allowedFileNames: ['tool.exe'] },
+    });
+    const compRecord = await installer.install(companionManifest, { currentAppVersion: '2.11.0' });
+    assert.equal(compRecord.id, 'ext-companion');
+    assert.equal(await fs.exists('/addons/ext-companion/manifest.json'), true);
+
+    const taskManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'ext-task',
+      name: 'External Task',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Manifest-only task',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'task',
+      externalExecutable: { label: 'Task CLI' },
+      actions: [{ id: 'run', label: 'Run', argsTemplate: ['--game', '{{gameDir}}'] }],
+    });
+    const taskRecord = await installer.install(taskManifest, { currentAppVersion: '2.11.0' });
+    assert.equal(taskRecord.id, 'ext-task');
+    assert.equal(await fs.exists('/addons/ext-task/manifest.json'), true);
+    assert.equal(fetchCalls, 0);
+  });
 });

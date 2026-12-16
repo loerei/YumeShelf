@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import * as util from 'node:util';
 import {
   AddonError,
+  InMemoryAddonFileSystem,
   ShimFileCollisionError,
   compareSemver,
   isAddonError,
   isBlockedCredentialEnvVar,
   isValidSemver,
   parseAddonManifest,
+  validateExternalExecutablePath,
   type AddonManifest,
 } from '../dist/index.js';
 
@@ -292,8 +294,8 @@ describe('parseAddonManifest', () => {
 
     assert.equal(manifest.strategy, 'task');
     if (manifest.strategy === 'task') {
-      assert.equal(manifest.variants.length, 1);
-      assert.equal(manifest.variants[0].entryPoint, 'bin/pre-translator.exe');
+      assert.equal(manifest.variants?.length, 1);
+      assert.equal(manifest.variants?.[0].entryPoint, 'bin/pre-translator.exe');
       assert.equal(manifest.actions.length, 2);
       assert.equal(manifest.actions[0].id, 'pre-translate');
       assert.equal(manifest.actions[0].inputSchema?.[0].type, 'select');
@@ -654,9 +656,9 @@ describe('parseAddonManifest', () => {
 
     const parsedLocal = parseAddonManifest(rawVariantManifest, { source: 'local' });
     assert.equal(parsedLocal.strategy, 'companion');
-    assert.equal(parsedLocal.variants[0].downloadUrl, '');
-    assert.equal(parsedLocal.variants[0].sha256, '');
-    assert.equal(parsedLocal.variants[0].entryPoint, 'helper.exe');
+    assert.equal(parsedLocal.variants?.[0].downloadUrl, '');
+    assert.equal(parsedLocal.variants?.[0].sha256, '');
+    assert.equal(parsedLocal.variants?.[0].entryPoint, 'helper.exe');
 
     const parsedFlatLocal = parseAddonManifest(
       {
@@ -674,9 +676,9 @@ describe('parseAddonManifest', () => {
       { source: 'local' }
     );
     assert.equal(parsedFlatLocal.strategy, 'companion');
-    assert.equal(parsedFlatLocal.variants[0].downloadUrl, '');
-    assert.equal(parsedFlatLocal.variants[0].sha256, '');
-    assert.equal(parsedFlatLocal.variants[0].entryPoint, 'helper.exe');
+    assert.equal(parsedFlatLocal.variants?.[0].downloadUrl, '');
+    assert.equal(parsedFlatLocal.variants?.[0].sha256, '');
+    assert.equal(parsedFlatLocal.variants?.[0].entryPoint, 'helper.exe');
 
     // Invalid explicit downloadUrl or sha256 is still rejected in local mode
     assert.throws(
@@ -803,6 +805,167 @@ describe('parseAddonManifest', () => {
           })
         ),
       (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+  });
+
+  it('parses manifest-only companion and task add-ons declaring externalExecutable and enforces allowedFileNames guards', () => {
+    const companionManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'luna-companion',
+      name: 'LunaTranslator',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'External companion',
+      engineCompatibility: '*',
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator executable',
+        description: 'Select LunaTranslator.exe',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+    assert.equal(companionManifest.strategy, 'companion');
+    assert.equal(companionManifest.variants, undefined);
+    assert.deepEqual(companionManifest.externalExecutable, {
+      label: 'LunaTranslator executable',
+      description: 'Select LunaTranslator.exe',
+      allowedFileNames: ['LunaTranslator.exe'],
+      required: true,
+    });
+
+    const taskManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'external-ocr',
+      name: 'External OCR',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'External task runner',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'task',
+      externalExecutable: {
+        label: 'OCR CLI',
+        allowedFileNames: ['ocr-cli.exe', 'ocr-cli'],
+      },
+      actions: [{ id: 'scan', label: 'Scan', argsTemplate: ['--dir', '{{gameDir}}'] }],
+    });
+    assert.equal(taskManifest.strategy, 'task');
+    assert.equal(taskManifest.variants, undefined);
+
+    // Variant with omitted entryPoint is allowed when externalExecutable is declared
+    const variantNoEntry = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'companion-with-assets',
+      name: 'Companion Assets',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Companion with assets only',
+      engineCompatibility: '*',
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: { label: 'Tool' },
+      variants: [
+        {
+          downloadUrl: 'https://example.com/assets.zip',
+          sha256: 'a'.repeat(64),
+          companionArgs: ['--silent'],
+        },
+      ],
+    });
+    assert.equal(variantNoEntry.strategy, 'companion');
+    assert.equal(variantNoEntry.variants?.[0]?.entryPoint, undefined);
+
+    // Omitting variants or entryPoint without externalExecutable still fails
+    assert.throws(
+      () =>
+        parseAddonManifest({
+          manifestVersion: 1,
+          id: 'missing-ext',
+          name: 'Missing Ext',
+          version: '1.0.0',
+          author: 'YumeShelf',
+          description: 'No external exe',
+          engineCompatibility: '*',
+          category: 'utility',
+          strategy: 'companion',
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject .bat/.cmd and path separators/traversal in allowedFileNames
+    for (const badName of ['run.bat', 'RUN.CMD', '../tool.exe', 'dir/tool.exe', 'dir\\tool.exe', '']) {
+      assert.throws(
+        () =>
+          parseAddonManifest({
+            manifestVersion: 1,
+            id: 'bad-ext',
+            name: 'Bad Ext',
+            version: '1.0.0',
+            author: 'YumeShelf',
+            description: 'Invalid allowedFileNames',
+            engineCompatibility: '*',
+            category: 'utility',
+            strategy: 'companion',
+            externalExecutable: { label: 'Tool', allowedFileNames: [badName] },
+          }),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected allowedFileNames "${badName}" to be rejected`
+      );
+    }
+  });
+
+  it('validateExternalExecutablePath validates regular files, rejects .bat/.cmd symlinks, directories, missing files, and disallowed basenames', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/tools/luna', { recursive: true });
+    await fs.writeFile('/tools/luna/LunaTranslator.exe', Buffer.from('MZ'));
+    await fs.writeFile('/tools/luna/evil.bat', Buffer.from('@echo off'));
+    fs.addSymlink('/tools/luna/sneaky.exe', '/tools/luna/evil.bat');
+
+    // Valid match (case-insensitive)
+    const resolved = await validateExternalExecutablePath(fs, '/tools/luna/LunaTranslator.exe', {
+      label: 'Luna',
+      allowedFileNames: ['lunatranslator.exe'],
+    });
+    assert.equal(resolved, '/tools/luna/LunaTranslator.exe');
+
+    // Missing file -> EXTERNAL_EXECUTABLE_MISSING
+    await assert.rejects(
+      () => validateExternalExecutablePath(fs, '/tools/luna/missing.exe'),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_MISSING'
+    );
+
+    // Empty path -> EXTERNAL_EXECUTABLE_MISSING
+    await assert.rejects(
+      () => validateExternalExecutablePath(fs, '   '),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_MISSING'
+    );
+
+    // Directory -> EXTERNAL_EXECUTABLE_INVALID
+    await assert.rejects(
+      () => validateExternalExecutablePath(fs, '/tools/luna'),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+
+    // Direct .bat and symlink resolving to .bat -> EXTERNAL_EXECUTABLE_INVALID
+    await assert.rejects(
+      () => validateExternalExecutablePath(fs, '/tools/luna/evil.bat'),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+    await assert.rejects(
+      () => validateExternalExecutablePath(fs, '/tools/luna/sneaky.exe'),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+
+    // Disallowed basename -> EXTERNAL_EXECUTABLE_INVALID
+    await assert.rejects(
+      () =>
+        validateExternalExecutablePath(fs, '/tools/luna/LunaTranslator.exe', {
+          label: 'Other',
+          allowedFileNames: ['OtherTool.exe'],
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
     );
   });
 });

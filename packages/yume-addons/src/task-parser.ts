@@ -5,7 +5,7 @@ export const MAX_TASK_STEP_CHARS = 256;
 export const DEFAULT_MAX_LINE_BUFFER_BYTES = 64 * 1024;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const ALLOWED_BUILTINS = new Set(['gameDir', 'gameExe', 'gameKey', 'addonDir', 'addonDataDir']);
+const ALLOWED_BUILTINS = new Set(['gameDir', 'gameExe', 'gameKey', 'addonDir', 'addonDataDir', 'externalExe']);
 const PLACEHOLDER_REGEX = /\{\{([^}]+)\}\}/g;
 const PERCENT_TOKEN_REGEX = /(\d{1,3}(?:\.\d+)?)%/;
 
@@ -17,6 +17,7 @@ export interface TaskInterpolationBuiltIns {
   readonly gameKey: string;
   readonly addonDir: string;
   readonly addonDataDir?: string;
+  readonly externalExe?: string;
 }
 
 export interface TaskInterpolationContext {

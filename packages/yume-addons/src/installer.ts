@@ -390,10 +390,13 @@ export class AddonInstaller {
       params.targetArch ??
       (process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : 'x64');
 
-    const isManifestOnlyLaunchArgs =
-      manifest.strategy === 'launch-args' && (!manifest.variants || manifest.variants.length === 0);
+    const isManifestOnly =
+      (manifest.strategy === 'launch-args' && (!manifest.variants || manifest.variants.length === 0)) ||
+      ((manifest.strategy === 'companion' || manifest.strategy === 'task') &&
+        manifest.externalExecutable !== undefined &&
+        (!manifest.variants || manifest.variants.length === 0));
 
-    const variant = isManifestOnlyLaunchArgs
+    const variant = isManifestOnly
       ? undefined
       : resolveAddonVariant(manifest, targetOs, targetArch, params.engineVariant);
 

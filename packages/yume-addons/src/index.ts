@@ -20,6 +20,10 @@ export {
 } from './fs-adapter.js';
 
 export {
+  validateExternalExecutablePath,
+} from './external-executable.js';
+
+export {
   compareSemver,
   isBlockedCredentialEnvVar,
   isValidSemver,
@@ -166,6 +170,7 @@ export {
   type CompositeVariantAsset,
   type EngineCompatibilityRule,
   type EngineCompatibilityRules,
+  type ExternalExecutableSpec,
   type F95EngineTag,
   type GameAddonConfig,
   type InstalledAddonRecord,

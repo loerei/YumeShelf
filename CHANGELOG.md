@@ -6,6 +6,18 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [L.O.E] - 2026-12-16
+
+That's dry, the changelog down there.
+This is quite of a big release so I kinda want to say something, but I don't think I have much stuff to brag about.
+
+I love Yakishio Lemon.
+
+So yeah, I moved on from a monorepo, it should be easier to scale from now on too. I might be adding more addons wrapping well known tools soon.
+Hope you found it great.
+
+---
+
 ## [3.0.0] - 2026-12-16 — released
 
 ### What Changed

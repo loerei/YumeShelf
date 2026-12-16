@@ -13,8 +13,10 @@ import {
   CompanionSupervisor,
   InMemoryAddonFileSystem,
   InstalledAddonStore,
+  SENT_REQUESTS_SCHEMA_VERSION,
   SESSION_FILE_NAME,
   SSRFValidator,
+  SentRequestsStore,
   TaskRunnerService,
   ZipExtractor,
   isAddonError,
@@ -30,10 +32,6 @@ import {
   type AddonHostServiceOptions,
 } from './addon-host-service';
 import { AddonCredentialVault } from './addon-credential-vault';
-import {
-  SENT_REQUESTS_SCHEMA_VERSION,
-  SentRequestsStore,
-} from './sent-requests-store';
 
 interface ZipSpecEntry {
   readonly name: string;
@@ -243,16 +241,7 @@ function createMemoryHarness(overrides: Partial<AddonHostServiceOptions> & {
     overrides.sentRequestsStore ??
     new SentRequestsStore({
       filePath: '/addons/sent-requests.json',
-      fs: {
-        readFile: ((p: unknown, enc?: unknown) =>
-          memFs.readFile(String(p), (enc as BufferEncoding) ?? 'utf8')) as typeof fsPromises.readFile,
-        writeFile: ((p: unknown, data: unknown) =>
-          memFs.writeFile(String(p), String(data))) as typeof fsPromises.writeFile,
-        mkdir: ((p: unknown, opts?: unknown) =>
-          memFs.mkdir(String(p), opts as { recursive?: boolean })) as typeof fsPromises.mkdir,
-        rename: ((o: unknown, n: unknown) =>
-          memFs.rename(String(o), String(n))) as typeof fsPromises.rename,
-      },
+      fs: memFs,
       nowFn: overrides.nowFn ?? (() => nowMs),
     });
 
@@ -1574,6 +1563,7 @@ describe('AddonHostService', () => {
       filePath,
       nowFn: () => 1_710_000_000_000 + seq * 1000,
       idGenerator: () => `req-${++seq}`,
+      logger: createSanitizedAddonLogger(),
     });
 
     // 1. Cold start ENOENT returns empty envelope without creating file on disk

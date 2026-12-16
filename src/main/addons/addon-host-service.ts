@@ -12,6 +12,7 @@ import {
   LocalArchiveImporter,
   NodeAddonFileSystem,
   SSRFValidator,
+  SentRequestsStore,
   TaskRunnerService,
   ZipExtractor,
   compareSemver,
@@ -32,11 +33,14 @@ import {
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type CreateSentRequestInput,
+  type CreateSentRequestResult,
   type EnabledAddonInput,
   type GameAddonConfig,
   type IAddonFileSystem,
   type InstalledAddonRecord,
   type RegistryCacheEnvelope,
+  type SentRequestRecord,
 } from '@yumeshelf/addons';
 import {
   YumeEngine,
@@ -58,12 +62,6 @@ import {
   AddonCredentialVault,
   type AddonCredentialStatus,
 } from './addon-credential-vault';
-import {
-  SentRequestsStore,
-  type CreateSentRequestInput,
-  type CreateSentRequestResult,
-  type SentRequestRecord,
-} from './sent-requests-store';
 
 export const MAX_RECOVERY_CONCURRENCY = 16;
 export const MAX_AUTO_UPDATE_CONCURRENCY = 3;
@@ -403,8 +401,10 @@ export class AddonHostService {
     this.sentRequestsStore =
       options.sentRequestsStore ??
       new SentRequestsStore({
-        filePath: path.join(this.addonsDir, 'sent-requests.json'),
+        filePath: `${normAddonsDir}/sent-requests.json`,
+        fs: this.fs,
         nowFn: this.nowFn,
+        logger: this.logger,
       });
 
     this.registryClient =

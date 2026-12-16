@@ -1,5 +1,5 @@
 import { AddonError } from './errors.js';
-import type { AddonActionInputField, AddonActionProgressFormat } from './types.js';
+import type { AddonActionInputField, AddonActionProgressFormat, AddonConfigField } from './types.js';
 
 export const MAX_TASK_STEP_CHARS = 256;
 export const DEFAULT_MAX_LINE_BUFFER_BYTES = 64 * 1024;
@@ -25,6 +25,7 @@ export interface TaskInterpolationContext {
   readonly actionInputs?: Readonly<Record<string, TaskActionInputValue | undefined>>;
   readonly addonSettings?: Readonly<Record<string, TaskActionInputValue | undefined>>;
   readonly inputSchema?: readonly AddonActionInputField[];
+  readonly configSchema?: readonly AddonConfigField[];
   readonly optionalKeys?: ReadonlySet<string> | readonly string[];
 }
 
@@ -200,11 +201,33 @@ function isFlagToken(token: string): boolean {
   return token.startsWith('-') && token !== '-' && token !== '--' && !token.includes('=');
 }
 
+function isFinitePrimitive(value: unknown): value is TaskActionInputValue {
+  return (
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
 function buildOptionalKeySet(context: TaskInterpolationContext): Set<string> {
   const optional = new Set<string>();
+  const requiredInputKeys = new Set<string>();
   if (context.inputSchema) {
     for (const field of context.inputSchema) {
-      if (field.required !== true) {
+      if (field.required === true) {
+        requiredInputKeys.add(field.key);
+      } else {
+        optional.add(field.key);
+      }
+    }
+  }
+  if (context.configSchema) {
+    for (const field of context.configSchema) {
+      if (
+        field.required !== true &&
+        !FORBIDDEN_KEYS.has(field.key) &&
+        !requiredInputKeys.has(field.key)
+      ) {
         optional.add(field.key);
       }
     }
@@ -234,7 +257,7 @@ function resolvePlaceholderValue(
     );
   }
 
-  // Strict precedence: builtIns > actionInputs > addonSettings (all via Object.hasOwn)
+  // Strict precedence: builtIns > actionInputs > addonSettings > configSchema.default (all via Object.hasOwn)
   if (ALLOWED_BUILTINS.has(key) && Object.hasOwn(context.builtIns, key)) {
     const v = context.builtIns[key as keyof TaskInterpolationBuiltIns];
     return { found: true, value: v };
@@ -242,12 +265,25 @@ function resolvePlaceholderValue(
 
   if (context.actionInputs && Object.hasOwn(context.actionInputs, key)) {
     const v = context.actionInputs[key];
-    return { found: true, value: v === undefined ? undefined : String(v) };
+    if (isFinitePrimitive(v)) {
+      return { found: true, value: String(v) };
+    }
   }
 
   if (context.addonSettings && Object.hasOwn(context.addonSettings, key)) {
     const v = context.addonSettings[key];
-    return { found: true, value: v === undefined ? undefined : String(v) };
+    if (isFinitePrimitive(v)) {
+      return { found: true, value: String(v) };
+    }
+  }
+
+  if (context.configSchema) {
+    const field = context.configSchema.find(
+      (entry) => entry.key === key && !FORBIDDEN_KEYS.has(entry.key)
+    );
+    if (field && isFinitePrimitive(field.default)) {
+      return { found: true, value: String(field.default) };
+    }
   }
 
   return { found: false, value: undefined };

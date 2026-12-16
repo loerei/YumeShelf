@@ -9,6 +9,7 @@ import {
   redactSecretValues,
   validateTaskActionInputs,
   type AddonActionInputField,
+  type AddonConfigField,
 } from '../dist/index.js';
 
 const BUILT_INS = {
@@ -214,6 +215,136 @@ describe('interpolateTaskArgs', () => {
         interpolateTaskArgs(['--arg', '{{note}}'], {
           builtIns: BUILT_INS,
           actionInputs: { note: 'has\0null' },
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT'
+    );
+  });
+
+  it('enforces 4-tier precedence (builtIns > actionInputs > addonSettings > configSchema.default) and prunes unset optional configSchema keys', () => {
+    const configSchema: readonly AddonConfigField[] = [
+      { key: 'gameDir', type: 'string', label: 'Game Dir', default: '/schema/dir' },
+      { key: 'targetLang', type: 'string', label: 'Target Lang', default: 'ja' },
+      { key: 'model', type: 'string', label: 'Model', default: 'gpt-4o-mini' },
+      { key: 'provider', type: 'string', label: 'Provider', default: 'openai' },
+      { key: 'customPrompt', type: 'string', label: 'Custom Prompt', required: false },
+      { key: 'glossaryPath', type: 'string', label: 'Glossary' },
+    ];
+
+    const args = interpolateTaskArgs(
+      [
+        '--dir',
+        '{{gameDir}}',
+        '--lang',
+        '{{targetLang}}',
+        '--model',
+        '{{model}}',
+        '--provider',
+        '{{provider}}',
+        '--prompt',
+        '{{customPrompt}}',
+        '--glossary',
+        '{{glossaryPath}}',
+      ],
+      {
+        builtIns: BUILT_INS,
+        actionInputs: { gameDir: '/input/dir', targetLang: 'en' },
+        addonSettings: { targetLang: 'zh', model: 'claude-3-5-sonnet' },
+        configSchema,
+      }
+    );
+
+    assert.deepEqual(args, [
+      '--dir',
+      '/games/my-rpg',
+      '--lang',
+      'en',
+      '--model',
+      'claude-3-5-sonnet',
+      '--provider',
+      'openai',
+    ]);
+  });
+
+  it('prevents optional configSchema keys from overriding inputSchema required: true fields', () => {
+    const inputSchema: readonly AddonActionInputField[] = [
+      { key: 'targetLang', type: 'string', label: 'Target Lang', required: true },
+    ];
+    const configSchema: readonly AddonConfigField[] = [
+      { key: 'targetLang', type: 'string', label: 'Target Lang', required: false },
+    ];
+
+    assert.throws(
+      () =>
+        interpolateTaskArgs(['--lang', '{{targetLang}}'], {
+          builtIns: BUILT_INS,
+          inputSchema,
+          configSchema,
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT'
+    );
+  });
+
+  it('preserves explicit empty-string, 0, and false addonSettings overrides over configSchema defaults', () => {
+    const configSchema: readonly AddonConfigField[] = [
+      { key: 'model', type: 'string', label: 'Model', default: 'gpt-4o-mini', required: false },
+      { key: 'threads', type: 'number', label: 'Threads', default: 4 },
+      { key: 'dryRun', type: 'boolean', label: 'Dry Run', default: true },
+    ];
+
+    const args = interpolateTaskArgs(
+      ['--model', '{{model}}', '--threads', '{{threads}}', '--dry-run', '{{dryRun}}'],
+      {
+        builtIns: BUILT_INS,
+        addonSettings: { model: '', threads: 0, dryRun: false },
+        configSchema,
+      }
+    );
+
+    assert.deepEqual(args, ['--threads', '0', '--dry-run', 'false']);
+  });
+
+  it('falls through on undefined, NaN, and non-primitive entries in actionInputs and addonSettings without interpolating NaN or [object Object]', () => {
+    const configSchema: readonly AddonConfigField[] = [
+      { key: 'model', type: 'string', label: 'Model', default: 'gpt-4o-mini', required: false },
+      { key: 'threads', type: 'number', label: 'Threads', default: 4, required: false },
+      { key: 'optBad', type: 'string', label: 'Optional Bad', required: false },
+      { key: 'reqBad', type: 'string', label: 'Required Bad', required: true },
+    ];
+
+    // actionInputs undefined / NaN fall through to addonSettings / configSchema.default
+    const fromActionFallthrough = interpolateTaskArgs(
+      ['--model', '{{model}}', '--threads', '{{threads}}'],
+      {
+        builtIns: BUILT_INS,
+        actionInputs: { model: undefined, threads: Number.NaN },
+        addonSettings: { model: 'from-settings' },
+        configSchema,
+      }
+    );
+    assert.deepEqual(fromActionFallthrough, ['--model', 'from-settings', '--threads', '4']);
+
+    // addonSettings undefined / NaN / non-primitive fall back to finite configSchema.default or prune when optional
+    const fromSettingsFallthrough = interpolateTaskArgs(
+      ['--model', '{{model}}', '--threads', '{{threads}}', '--bad', '{{optBad}}'],
+      {
+        builtIns: BUILT_INS,
+        addonSettings: {
+          model: undefined,
+          threads: Number.NaN,
+          optBad: {} as unknown as string,
+        },
+        configSchema,
+      }
+    );
+    assert.deepEqual(fromSettingsFallthrough, ['--model', 'gpt-4o-mini', '--threads', '4']);
+
+    // Required configSchema key with malformed non-primitive addonSettings and no default throws TASK_INVALID_INPUT
+    assert.throws(
+      () =>
+        interpolateTaskArgs(['--req', '{{reqBad}}'], {
+          builtIns: BUILT_INS,
+          addonSettings: { reqBad: {} as unknown as string },
+          configSchema,
         }),
       (err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT'
     );

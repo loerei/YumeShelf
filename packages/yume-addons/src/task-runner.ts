@@ -27,6 +27,7 @@ import {
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type AddonTaskRuntime,
   type ExternalExecutableSpec,
 } from './types.js';
 
@@ -37,6 +38,12 @@ export const DEFAULT_MAX_RECENT_HISTORY = 20;
 export const TASK_PROGRESS_THROTTLE_MS = 100;
 
 const BLOCKED_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
+const ALLOWED_NODE_TASK_SCRIPT_EXT = /\.(?:mjs|cjs|js)$/i;
+const SCRUBBED_NODE_ENV_KEYS = new Set([
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'ELECTRON_RUN_AS_NODE',
+]);
 const MAX_TASK_STACK_CHARS = 4096;
 
 export type ProcessKillFn = (pid: number, signal?: NodeJS.Signals | number) => boolean | void;
@@ -70,6 +77,7 @@ export interface TaskEnqueueRequest {
   readonly actionLabel: string;
   readonly addonDir: string;
   readonly entryPoint?: string;
+  readonly runtime?: AddonTaskRuntime;
   readonly externalExecutablePath?: string;
   readonly externalExecutableSpec?: ExternalExecutableSpec;
   readonly args: readonly string[];
@@ -94,6 +102,8 @@ export interface TaskRunnerServiceOptions {
   readonly nowFn?: () => number;
   readonly logger?: AddonLogger;
   readonly redactOutput?: (line: string) => string;
+  readonly nodeExecutablePath?: string;
+  readonly getBaseEnv?: () => Readonly<Record<string, string | undefined>>;
 }
 
 export interface DefaultKillTreeOptions {
@@ -249,6 +259,42 @@ function truncateErrorTail(text: string, maxChars = MAX_TASK_ERROR_CHARS): strin
   return text.length > maxChars ? text.slice(text.length - maxChars) : text;
 }
 
+function buildSanitizedTaskEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+  resolvedEnv: Readonly<Record<string, string>> | undefined,
+  runtime: AddonTaskRuntime
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = { ...baseEnv };
+  const upperToActualKey = new Map<string, string>();
+  for (const key of Object.keys(sanitized)) {
+    upperToActualKey.set(key.toUpperCase(), key);
+  }
+
+  if (resolvedEnv) {
+    for (const [key, value] of Object.entries(resolvedEnv)) {
+      const upper = key.toUpperCase();
+      const priorKey = upperToActualKey.get(upper);
+      if (priorKey !== undefined && priorKey !== key) {
+        delete sanitized[priorKey];
+      }
+      sanitized[key] = value;
+      upperToActualKey.set(upper, key);
+    }
+  }
+
+  for (const key of Object.keys(sanitized)) {
+    if (SCRUBBED_NODE_ENV_KEYS.has(key.toUpperCase())) {
+      delete sanitized[key];
+    }
+  }
+
+  if (runtime === 'node') {
+    sanitized.ELECTRON_RUN_AS_NODE = '1';
+  }
+
+  return sanitized;
+}
+
 function tryProcessKill(
   processKillFn: ProcessKillFn,
   pid: number,
@@ -385,6 +431,8 @@ export class TaskRunnerService implements AsyncDisposable {
   private readonly nowFn: () => number;
   private readonly logger: AddonLogger;
   private readonly redactOutput: ((line: string) => string) | undefined;
+  private readonly nodeExecutablePath: string;
+  private readonly getBaseEnv: () => Readonly<Record<string, string | undefined>>;
 
   private seq = 0;
   private active: ActiveEntry | null = null;
@@ -427,6 +475,8 @@ export class TaskRunnerService implements AsyncDisposable {
     this.nowFn = options?.nowFn ?? (() => Date.now());
     this.logger = options?.logger ?? NOOP_LOGGER;
     this.redactOutput = options?.redactOutput;
+    this.nodeExecutablePath = options?.nodeExecutablePath ?? process.execPath;
+    this.getBaseEnv = options?.getBaseEnv ?? (() => process.env);
   }
 
   private sanitizeText(text: string, entry?: ActiveEntry): string {
@@ -732,6 +782,7 @@ export class TaskRunnerService implements AsyncDisposable {
   private async resolveLaunchTarget(entry: ActiveEntry): Promise<
     | {
         readonly ok: true;
+        readonly runtime: AddonTaskRuntime;
         readonly spawnCommand: string;
         readonly spawnArgs: readonly string[];
         readonly defaultCwd: string;
@@ -744,6 +795,50 @@ export class TaskRunnerService implements AsyncDisposable {
       }
   > {
     const { request } = entry;
+    const runtime = request.runtime ?? 'native';
+
+    if (runtime !== 'native' && runtime !== 'node') {
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: `Unsupported task runtime "${safeToString(runtime)}"`,
+        },
+      };
+    }
+
+    if (runtime === 'node') {
+      if (
+        typeof this.nodeExecutablePath !== 'string' ||
+        this.nodeExecutablePath.trim().length === 0 ||
+        this.nodeExecutablePath.includes('\0')
+      ) {
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'TASK_EXEC_BLOCKED',
+            errorMessage: 'Invalid or empty nodeExecutablePath for runtime "node" task',
+          },
+        };
+      }
+      if (
+        typeof request.entryPoint !== 'string' ||
+        request.entryPoint.trim().length === 0 ||
+        request.entryPoint.includes('\0') ||
+        !ALLOWED_NODE_TASK_SCRIPT_EXT.test(request.entryPoint)
+      ) {
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'TASK_EXEC_BLOCKED',
+            errorMessage: `Task runtime "node" requires a .mjs, .cjs, or .js entryPoint (got "${safeToString(request.entryPoint)}")`,
+          },
+        };
+      }
+    }
 
     if (!request.entryPoint) {
       if (!request.externalExecutablePath) {
@@ -770,6 +865,7 @@ export class TaskRunnerService implements AsyncDisposable {
         }
         return {
           ok: true,
+          runtime,
           spawnCommand: externalExeReal,
           spawnArgs: request.args,
           defaultCwd: dirnameCrossPlatform(externalExeReal),
@@ -790,7 +886,7 @@ export class TaskRunnerService implements AsyncDisposable {
       }
     }
 
-    if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
+    if (runtime === 'native' && BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
       return {
         ok: false,
         outcome: {
@@ -841,6 +937,60 @@ export class TaskRunnerService implements AsyncDisposable {
       };
     }
 
+    if (runtime === 'node') {
+      if (!ALLOWED_NODE_TASK_SCRIPT_EXT.test(entryReal)) {
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'TASK_EXEC_BLOCKED',
+            errorMessage: `Resolved task runtime "node" entryPoint "${entryReal}" must end in .mjs, .cjs, or .js`,
+          },
+        };
+      }
+      let entryStat;
+      try {
+        entryStat = await this.fs.stat(entryReal);
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          return { ok: false, outcome: { status: 'cancelled' } };
+        }
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'TASK_EXEC_BLOCKED',
+            errorMessage: `Failed to stat task entryPoint "${request.entryPoint}": ${
+              err instanceof Error ? err.message : safeToString(err)
+            }`,
+            cause: err,
+          },
+        };
+      }
+      if (entry.cancelling || this.isDisposed) {
+        return { ok: false, outcome: { status: 'cancelled' } };
+      }
+      if (!entryStat.isFile()) {
+        return {
+          ok: false,
+          outcome: {
+            status: 'failed',
+            errorCode: 'TASK_EXEC_BLOCKED',
+            errorMessage: `Task runtime "node" entryPoint "${request.entryPoint}" must be a regular file`,
+          },
+        };
+      }
+    } else if (BLOCKED_SCRIPT_EXT.test(entryReal)) {
+      return {
+        ok: false,
+        outcome: {
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: `Blocked resolved batch/cmd task entryPoint "${entryReal}"`,
+        },
+      };
+    }
+
     if (
       request.externalExecutableSpec &&
       request.externalExecutableSpec.required !== false &&
@@ -884,8 +1034,9 @@ export class TaskRunnerService implements AsyncDisposable {
 
     return {
       ok: true,
-      spawnCommand: entryReal,
-      spawnArgs: request.args,
+      runtime,
+      spawnCommand: runtime === 'node' ? this.nodeExecutablePath.trim() : entryReal,
+      spawnArgs: runtime === 'node' ? [entryReal, ...request.args] : request.args,
       defaultCwd: addonDirReal,
     };
   }
@@ -957,6 +1108,7 @@ export class TaskRunnerService implements AsyncDisposable {
         const failedTerminal = terminal;
         safeLog(this.logger, 'warn', 'Task execution failed', () => {
           const sanitize = (text: string) => this.sanitizeText(text, entry);
+          const runtimeLabel = sanitize(safeToString(request.runtime ?? 'native'));
           const errDetails = extractSanitizedErrorDetails(outcome.cause, sanitize);
           return {
             operation: 'task.run',
@@ -964,7 +1116,7 @@ export class TaskRunnerService implements AsyncDisposable {
             addonId: failedTerminal.addonId,
             actionId: failedTerminal.actionId,
             gameKey: failedTerminal.gameKey,
-            runtime: 'native',
+            runtime: runtimeLabel,
             finishedAt: failedTerminal.finishedAt,
             ...(failedTerminal.errorCode !== undefined
               ? { errorCode: failedTerminal.errorCode }
@@ -996,7 +1148,7 @@ export class TaskRunnerService implements AsyncDisposable {
         return;
       }
 
-      let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
+      let resolvedEnv: Readonly<Record<string, string>> | undefined;
       if (request.resolveEnv) {
         if (entry.cancelling || this.isDisposed) {
           finalize({ status: 'cancelled' });
@@ -1005,10 +1157,7 @@ export class TaskRunnerService implements AsyncDisposable {
         try {
           const resolved = await request.resolveEnv();
           entry.redactSecrets = createSecretRedactor(resolved.secretValues ?? []);
-          mergedEnv = {
-            ...(request.env ?? process.env),
-            ...resolved.env,
-          };
+          resolvedEnv = resolved.env;
         } catch (err) {
           if (entry.cancelling || this.isDisposed) {
             finalize({ status: 'cancelled' });
@@ -1038,12 +1187,14 @@ export class TaskRunnerService implements AsyncDisposable {
       const isPosix = this.targetPlatform !== 'win32';
       let child: ChildProcess;
       try {
+        const baseEnv = request.env ?? this.getBaseEnv();
+        const sanitizedEnv = buildSanitizedTaskEnv(baseEnv, resolvedEnv, target.runtime);
         child = this.spawnFn(target.spawnCommand, target.spawnArgs, {
           shell: false,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
           cwd: request.cwd ?? target.defaultCwd,
-          env: mergedEnv,
+          env: sanitizedEnv,
           ...(isPosix ? { detached: true } : {}),
         });
       } catch (err) {

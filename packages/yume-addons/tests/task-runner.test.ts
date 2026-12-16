@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import * as fsPromises from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import {
@@ -8,11 +11,14 @@ import {
   InMemoryAddonFileSystem,
   MAX_TASK_ERROR_CHARS,
   MAX_TASK_STEP_CHARS,
+  NodeAddonFileSystem,
   TaskRunnerService,
   isAddonError,
+  type AddonFileStat,
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type AddonTaskRuntime,
   type TaskEnqueueRequest,
   type TaskSpawnOptions,
 } from '../dist/index.js';
@@ -1402,6 +1408,840 @@ describe('TaskRunnerService', () => {
       } finally {
         await runner.dispose();
       }
+    }
+  });
+
+  it('spawns runtime: "node" with [entryReal, ...args], default/trimmed nodeExecutablePath, and scrubs env across win32/linux/darwin without mutating caller objects', async () => {
+    const processEnvBefore = { ...process.env };
+
+    const makeSeededNodeFs = async (): Promise<InMemoryAddonFileSystem> => {
+      const fs = new InMemoryAddonFileSystem();
+      await fs.mkdir('/addons/node-addon/dist', { recursive: true });
+      await fs.mkdir('/addons/node-addon/bin', { recursive: true });
+      await fs.writeFile('/addons/node-addon/dist/cli.mjs', 'console.log("ok");\n');
+      await fs.writeFile('/addons/node-addon/bin/tool', 'bin');
+      return fs;
+    };
+
+    // 1. Default nodeExecutablePath fallback -> process.execPath
+    {
+      const fs = await makeSeededNodeFs();
+      const spawned: Array<{ command: string; args: readonly string[]; options: TaskSpawnOptions }> = [];
+      const runner = new TaskRunnerService({
+        fs,
+        getBaseEnv: () => ({ SAFE_VAR: 'keep' }),
+        spawnFn: (command, args, options) => {
+          spawned.push({ command, args, options });
+          const c = createMockChild(7300);
+          queueMicrotask(() => {
+            c.exitCode = 0;
+            c.emit('close', 0, null);
+          });
+          return c as unknown as ChildProcess;
+        },
+      });
+      const done = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          done.resolve(ev.task);
+        }
+      });
+      try {
+        runner.enqueue(
+          makeRequest({
+            addonDir: '/addons/node-addon',
+            entryPoint: 'dist/cli.mjs',
+            runtime: 'node',
+            args: ['--flag', 'val'],
+          })
+        );
+        const terminal = await done.promise;
+        assert.equal(terminal.status, 'completed');
+        assert.equal(spawned.length, 1);
+        assert.equal(spawned[0].command, process.execPath);
+        assert.deepEqual(spawned[0].args, ['/addons/node-addon/dist/cli.mjs', '--flag', 'val']);
+        assert.equal(spawned[0].options.shell, false);
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 2. Trimmed nodeExecutablePath + env scrubbing across win32/linux/darwin for both 'node' and 'native'
+    const baseEnvFixture = {
+      Node_Options: '--require /evil.js',
+      node_extra_ca_certs: '/evil.pem',
+      electron_run_as_node: '1',
+      SAFE_VAR: 'keep',
+    };
+    const baseEnvSnapshot = { ...baseEnvFixture };
+
+    for (const targetPlatform of ['win32', 'linux', 'darwin'] as const) {
+      for (const runtime of ['node', 'native'] as const) {
+        const fs = await makeSeededNodeFs();
+        const spawned: Array<{ command: string; args: readonly string[]; options: TaskSpawnOptions }> = [];
+        const runner = new TaskRunnerService({
+          fs,
+          targetPlatform,
+          nodeExecutablePath: '  /runtime/node  ',
+          getBaseEnv: () => baseEnvFixture,
+          spawnFn: (command, args, options) => {
+            spawned.push({ command, args, options });
+            const c = createMockChild(7310);
+            queueMicrotask(() => {
+              c.exitCode = 0;
+              c.emit('close', 0, null);
+            });
+            return c as unknown as ChildProcess;
+          },
+        });
+        const done = createDeferred<AddonTaskRecord>();
+        runner.onTaskEvent((ev) => {
+          if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+            done.resolve(ev.task);
+          }
+        });
+        try {
+          runner.enqueue(
+            makeRequest({
+              addonDir: '/addons/node-addon',
+              entryPoint: runtime === 'node' ? 'dist/cli.mjs' : 'bin/tool',
+              runtime,
+              args: ['--ok'],
+              env: undefined,
+              resolveEnv: undefined,
+            })
+          );
+          const terminal = await done.promise;
+          assert.equal(terminal.status, 'completed');
+          assert.equal(spawned.length, 1);
+          if (runtime === 'node') {
+            assert.equal(spawned[0].command, '/runtime/node');
+            assert.deepEqual(spawned[0].args, ['/addons/node-addon/dist/cli.mjs', '--ok']);
+          } else {
+            assert.equal(spawned[0].command, '/addons/node-addon/bin/tool');
+            assert.deepEqual(spawned[0].args, ['--ok']);
+          }
+          const spawnedEnv = spawned[0].options.env!;
+          assert.ok(spawnedEnv);
+          assert.equal(spawnedEnv.SAFE_VAR, 'keep');
+          assert.deepEqual(
+            Object.keys(spawnedEnv).filter(
+              (k) => k.toUpperCase() === 'NODE_OPTIONS' || k.toUpperCase() === 'NODE_EXTRA_CA_CERTS'
+            ),
+            []
+          );
+          const electronKeys = Object.keys(spawnedEnv).filter(
+            (k) => k.toUpperCase() === 'ELECTRON_RUN_AS_NODE'
+          );
+          if (runtime === 'node') {
+            assert.deepEqual(electronKeys, ['ELECTRON_RUN_AS_NODE']);
+            assert.equal(spawnedEnv.ELECTRON_RUN_AS_NODE, '1');
+          } else {
+            assert.deepEqual(electronKeys, []);
+          }
+        } finally {
+          await runner.dispose();
+        }
+      }
+    }
+
+    assert.deepEqual(baseEnvFixture, baseEnvSnapshot);
+    assert.deepEqual({ ...process.env }, processEnvBefore);
+  });
+
+  it('performs post-merge request.resolveEnv() adversarial scrubbing and case-insensitive shadowing cleanup without mutating caller fixtures', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/addons/node-addon/dist', { recursive: true });
+    await fs.mkdir('/addons/node-addon/bin', { recursive: true });
+    await fs.writeFile('/addons/node-addon/dist/cli.mjs', 'console.log("ok");\n');
+    await fs.writeFile('/addons/node-addon/bin/tool', 'bin');
+
+    const requestEnvFixture: Record<string, string> = {
+      api_key: 'stale',
+      Node_Options: '--require /bad.js',
+      electron_run_as_node: '1',
+      KEEP_ME: 'yes',
+    };
+    const requestEnvSnapshot = { ...requestEnvFixture };
+    const resolvedEnvFixture: Record<string, string> = {
+      NODE_OPTIONS: '--evil',
+      Node_Extra_Ca_Certs: '/evil.pem',
+      electron_run_as_node: '0',
+      API_KEY: 'sk-test-1234',
+    };
+    const resolvedEnvSnapshot = { ...resolvedEnvFixture };
+
+    for (const runtime of ['node', 'native'] as const) {
+      let capturedEnv: NodeJS.ProcessEnv | undefined;
+      const runner = new TaskRunnerService({
+        fs,
+        nodeExecutablePath: '/runtime/node',
+        spawnFn: (_cmd, _args, opts) => {
+          capturedEnv = opts.env;
+          const c = createMockChild(7320);
+          queueMicrotask(() => {
+            c.exitCode = 0;
+            c.emit('close', 0, null);
+          });
+          return c as unknown as ChildProcess;
+        },
+      });
+      const done = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          done.resolve(ev.task);
+        }
+      });
+      try {
+        runner.enqueue(
+          makeRequest({
+            addonDir: '/addons/node-addon',
+            entryPoint: runtime === 'node' ? 'dist/cli.mjs' : 'bin/tool',
+            runtime,
+            env: requestEnvFixture,
+            resolveEnv: async () => ({
+              env: resolvedEnvFixture,
+              secretValues: ['sk-test-1234'],
+            }),
+          })
+        );
+        const terminal = await done.promise;
+        assert.equal(terminal.status, 'completed');
+        assert.ok(capturedEnv);
+        assert.equal(capturedEnv.KEEP_ME, 'yes');
+        assert.equal(capturedEnv.API_KEY, 'sk-test-1234');
+        assert.equal('api_key' in capturedEnv, false);
+        assert.deepEqual(
+          Object.keys(capturedEnv).filter(
+            (k) => k.toUpperCase() === 'NODE_OPTIONS' || k.toUpperCase() === 'NODE_EXTRA_CA_CERTS'
+          ),
+          []
+        );
+        const electronKeys = Object.keys(capturedEnv).filter(
+          (k) => k.toUpperCase() === 'ELECTRON_RUN_AS_NODE'
+        );
+        if (runtime === 'node') {
+          assert.deepEqual(electronKeys, ['ELECTRON_RUN_AS_NODE']);
+          assert.equal(capturedEnv.ELECTRON_RUN_AS_NODE, '1');
+        } else {
+          assert.deepEqual(electronKeys, []);
+        }
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    assert.deepEqual(requestEnvFixture, requestEnvSnapshot);
+    assert.deepEqual(resolvedEnvFixture, resolvedEnvSnapshot);
+  });
+
+  it('catches throwing getBaseEnv() inside spawn try/catch for plain Error and AddonError, logs redacted metadata, and advances FIFO queue', async () => {
+    const FIXED_NOW = 1_700_000_000_123;
+    const secret = 'sk-live+key/999';
+    const encodedSecret = encodeURIComponent(secret);
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/addons/node-addon/dist', { recursive: true });
+    await fs.writeFile('/addons/node-addon/dist/cli.mjs', 'console.log("ok");\n');
+
+    const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+    const spawned: Array<{ command: string; args: readonly string[] }> = [];
+    let baseEnvCall = 0;
+
+    const runner = new TaskRunnerService({
+      fs,
+      nowFn: () => FIXED_NOW,
+      nodeExecutablePath: '/runtime/node',
+      logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+      getBaseEnv: () => {
+        baseEnvCall += 1;
+        if (baseEnvCall === 1) {
+          const inner = Object.assign(new Error(`inner env fail ${secret}`), { code: 'EACCES' });
+          throw new Error(`base env read failed ${encodedSecret}`, { cause: inner });
+        }
+        throw new AddonError('TASK_INVALID_INPUT', `addon env invalid ${secret}`);
+      },
+      spawnFn: (command, args) => {
+        spawned.push({ command, args });
+        const c = createMockChild(7330);
+        queueMicrotask(() => {
+          c.exitCode = 0;
+          c.emit('close', 0, null);
+        });
+        return c as unknown as ChildProcess;
+      },
+    });
+
+    const terminals: AddonTaskRecord[] = [];
+    const allDone = createDeferred<void>();
+    runner.onTaskEvent((ev) => {
+      if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+        terminals.push(ev.task);
+        if (terminals.length === 3) {
+          allDone.resolve();
+        }
+      }
+    });
+
+    try {
+      const resolveEnv = async () => ({ env: { API_KEY: secret }, secretValues: [secret] });
+      runner.enqueue(
+        makeRequest({
+          actionId: 'plain-throw',
+          addonDir: '/addons/node-addon',
+          entryPoint: 'dist/cli.mjs',
+          runtime: 'node',
+          env: undefined,
+          resolveEnv,
+        })
+      );
+      runner.enqueue(
+        makeRequest({
+          actionId: 'addon-throw',
+          addonDir: '/addons/node-addon',
+          entryPoint: 'dist/cli.mjs',
+          runtime: 'node',
+          env: undefined,
+          resolveEnv,
+        })
+      );
+      runner.enqueue(
+        makeRequest({
+          actionId: 'explicit-env-ok',
+          addonDir: '/addons/node-addon',
+          entryPoint: 'dist/cli.mjs',
+          runtime: 'node',
+          env: { SAFE_VAR: 'ok' },
+        })
+      );
+
+      await allDone.promise;
+      assert.equal(terminals[0].status, 'failed');
+      if (terminals[0].status === 'failed') {
+        assert.equal(terminals[0].errorCode, 'TASK_EXEC_BLOCKED');
+      }
+      assert.equal(terminals[1].status, 'failed');
+      if (terminals[1].status === 'failed') {
+        assert.equal(terminals[1].errorCode, 'TASK_INVALID_INPUT');
+      }
+      assert.equal(terminals[2].status, 'completed');
+      assert.equal(spawned.length, 1);
+
+      assert.equal(warnings.length, 2);
+      const m0 = warnings[0].meta!;
+      assert.equal(m0.runtime, 'node');
+      assert.equal(m0.finishedAt, FIXED_NOW);
+      assert.ok(Array.isArray(m0.causeChain));
+      assert.ok((m0.causeChain as readonly string[]).some((c) => c.includes('[EACCES]')));
+      const m0Json = JSON.stringify(m0);
+      assert.ok(m0Json.includes('[REDACTED]'));
+      assert.ok(!m0Json.includes(secret));
+      assert.ok(!m0Json.includes(encodedSecret));
+
+      const m1 = warnings[1].meta!;
+      assert.equal(m1.runtime, 'node');
+      assert.equal(m1.errorCode, 'TASK_INVALID_INPUT');
+      assert.equal(m1.causeCode, undefined);
+      assert.equal(m1.finishedAt, FIXED_NOW);
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it('rejects containment escape, unknown runtime, symlinks, directory entryPoint, omitted entryPoint with externalExecutable, bad nodeExecutablePath, and enforces externalExecutableSpec parity', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/addons/node-addon/dist/cli.js', { recursive: true });
+    await fs.mkdir('/addons/node-addon/bin', { recursive: true });
+    await fs.mkdir('/outside', { recursive: true });
+    await fs.mkdir('/tools', { recursive: true });
+    await fs.writeFile('/addons/node-addon/dist/valid.mjs', 'console.log("ok");\n');
+    await fs.writeFile('/addons/node-addon/bin/not-js.bin', 'binary');
+    await fs.writeFile('/addons/node-addon/bin/evil.bat', '@echo off');
+    await fs.writeFile('/outside/escape.mjs', 'console.log("escape");\n');
+    await fs.writeFile('/tools/ext.exe', 'MZ');
+    await fs.writeFile('/tools/bad.cmd', '@echo off');
+    fs.addSymlink('/addons/node-addon/dist/escape.mjs', '/outside/escape.mjs');
+    fs.addSymlink('/addons/node-addon/dist/entry.mjs', '/addons/node-addon/bin/not-js.bin');
+    fs.addSymlink('/addons/node-addon/bin/sneaky-native', '/addons/node-addon/bin/evil.bat');
+
+    const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+    let spawnCount = 0;
+
+    const runOne = async (
+      reqOverrides: Partial<TaskEnqueueRequest>,
+      runnerOverrides: { nodeExecutablePath?: string } = {}
+    ): Promise<AddonTaskRecord> => {
+      const runner = new TaskRunnerService({
+        fs,
+        nodeExecutablePath: runnerOverrides.nodeExecutablePath ?? '/runtime/node',
+        redactOutput: (line) => line.replace(/python/gi, '<SANITIZED_RT>'),
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          spawnCount += 1;
+          const c = createMockChild(7340 + spawnCount);
+          queueMicrotask(() => {
+            c.exitCode = 0;
+            c.emit('close', 0, null);
+          });
+          return c as unknown as ChildProcess;
+        },
+      });
+      const done = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          done.resolve(ev.task);
+        }
+      });
+      try {
+        runner.enqueue(
+          makeRequest({
+            addonDir: '/addons/node-addon',
+            entryPoint: 'dist/valid.mjs',
+            runtime: 'node',
+            env: {},
+            ...reqOverrides,
+          })
+        );
+        return await done.promise;
+      } finally {
+        await runner.dispose();
+      }
+    };
+
+    // Containment escape -> PATH_CONTAINMENT_VIOLATION
+    const escaped = await runOne({ entryPoint: 'dist/escape.mjs' });
+    assert.equal(escaped.status, 'failed');
+    if (escaped.status === 'failed') {
+      assert.equal(escaped.errorCode, 'PATH_CONTAINMENT_VIOLATION');
+    }
+
+    // Unknown runtime -> TASK_EXEC_BLOCKED + sanitized meta.runtime
+    warnings.length = 0;
+    const badRuntime = await runOne({ runtime: 'python' as unknown as AddonTaskRuntime });
+    assert.equal(badRuntime.status, 'failed');
+    if (badRuntime.status === 'failed') {
+      assert.equal(badRuntime.errorCode, 'TASK_EXEC_BLOCKED');
+    }
+    assert.equal(warnings[0]?.meta?.runtime, '<SANITIZED_RT>');
+
+    // Intra-addonDir symlink to non-JS for 'node' -> TASK_EXEC_BLOCKED
+    const nodeSymlink = await runOne({ entryPoint: 'dist/entry.mjs' });
+    assert.equal(nodeSymlink.status, 'failed');
+    if (nodeSymlink.status === 'failed') {
+      assert.equal(nodeSymlink.errorCode, 'TASK_EXEC_BLOCKED');
+    }
+
+    // Intra-addonDir symlink to .bat for 'native' -> TASK_EXEC_BLOCKED
+    const nativeSymlink = await runOne({ runtime: 'native', entryPoint: 'bin/sneaky-native' });
+    assert.equal(nativeSymlink.status, 'failed');
+    if (nativeSymlink.status === 'failed') {
+      assert.equal(nativeSymlink.errorCode, 'TASK_EXEC_BLOCKED');
+    }
+
+    // Directory named dist/cli.js -> TASK_EXEC_BLOCKED
+    const dirEntry = await runOne({ entryPoint: 'dist/cli.js' });
+    assert.equal(dirEntry.status, 'failed');
+    if (dirEntry.status === 'failed') {
+      assert.equal(dirEntry.errorCode, 'TASK_EXEC_BLOCKED');
+    }
+
+    // runtime: 'node' with entryPoint: undefined alongside valid externalExecutablePath -> TASK_EXEC_BLOCKED
+    const omittedEntry = await runOne({
+      entryPoint: undefined,
+      externalExecutablePath: '/tools/ext.exe',
+    });
+    assert.equal(omittedEntry.status, 'failed');
+    if (omittedEntry.status === 'failed') {
+      assert.equal(omittedEntry.errorCode, 'TASK_EXEC_BLOCKED');
+    }
+
+    // Empty/whitespace/NUL nodeExecutablePath -> TASK_EXEC_BLOCKED
+    for (const badNodePath of ['', '   ', '/runtime/node\0bad']) {
+      const r = await runOne({}, { nodeExecutablePath: badNodePath });
+      assert.equal(r.status, 'failed');
+      if (r.status === 'failed') {
+        assert.equal(r.errorCode, 'TASK_EXEC_BLOCKED');
+      }
+    }
+
+    // NUL/non-string/non-JS entryPoint -> TASK_EXEC_BLOCKED
+    for (const badEntry of ['dist/cli\0.mjs', 123 as unknown as string, 'bin/not-js.bin']) {
+      const r = await runOne({ entryPoint: badEntry });
+      assert.equal(r.status, 'failed');
+      if (r.status === 'failed') {
+        assert.equal(r.errorCode, 'TASK_EXEC_BLOCKED');
+      }
+    }
+
+    // externalExecutableSpec parity on runtime: 'node'
+    const missingExt = await runOne({
+      externalExecutableSpec: { label: 'Ext', required: true },
+      externalExecutablePath: undefined,
+    });
+    assert.equal(missingExt.status, 'failed');
+    if (missingExt.status === 'failed') {
+      assert.equal(missingExt.errorCode, 'EXTERNAL_EXECUTABLE_MISSING');
+    }
+
+    const invalidExt = await runOne({
+      externalExecutableSpec: { label: 'Ext', required: true, allowedFileNames: ['ext.exe'] },
+      externalExecutablePath: '/tools/bad.cmd',
+    });
+    assert.equal(invalidExt.status, 'failed');
+    if (invalidExt.status === 'failed') {
+      assert.equal(invalidExt.errorCode, 'EXTERNAL_EXECUTABLE_INVALID');
+    }
+
+    assert.equal(spawnCount, 0);
+
+    // Valid externalExecutablePath on runtime: 'node' succeeds
+    const validExt = await runOne({
+      externalExecutableSpec: { label: 'Ext', required: true, allowedFileNames: ['ext.exe'] },
+      externalExecutablePath: '/tools/ext.exe',
+    });
+    assert.equal(validExt.status, 'completed');
+    assert.equal(spawnCount, 1);
+  });
+
+  it('handles fs.stat(entryReal) EACCES errors and disambiguated post-realpath vs pending-stat cancel/dispose races', async () => {
+    const FIXED_NOW = 1_700_000_000_123;
+    const redactUser = (line: string) => line.replace(/C:\\Users\\alice/gi, '<USER_DIR>');
+
+    const makeSeededNodeFs = async (): Promise<InMemoryAddonFileSystem> => {
+      const fs = new InMemoryAddonFileSystem();
+      await fs.mkdir('/addons/node-addon/dist', { recursive: true });
+      await fs.writeFile('/addons/node-addon/dist/cli.mjs', 'console.log("ok");\n');
+      return fs;
+    };
+
+    const makeNodeRequest = (overrides: Partial<TaskEnqueueRequest> = {}) =>
+      makeRequest({
+        addonDir: '/addons/node-addon',
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+        env: {},
+        ...overrides,
+      });
+
+    // 1. fs.stat(entryReal) non-cancel EACCES error -> TASK_EXEC_BLOCKED, FIFO advances, full logger metadata
+    {
+      const fs = await makeSeededNodeFs();
+      let statCalls = 0;
+      const origStat = fs.stat.bind(fs);
+      fs.stat = async (p: string) => {
+        statCalls += 1;
+        if (statCalls === 1) {
+          throw Object.assign(
+            new Error('EACCES: permission denied, stat C:\\Users\\alice\\addons\\cli.mjs'),
+            { code: 'EACCES' }
+          );
+        }
+        return origStat(p);
+      };
+
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+      let spawnCount = 0;
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        nodeExecutablePath: '/runtime/node',
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          spawnCount += 1;
+          const c = createMockChild(7350);
+          queueMicrotask(() => {
+            c.exitCode = 0;
+            c.emit('close', 0, null);
+          });
+          return c as unknown as ChildProcess;
+        },
+      });
+
+      const terminals: AddonTaskRecord[] = [];
+      const allDone = createDeferred<void>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          terminals.push(ev.task);
+          if (terminals.length === 2) {
+            allDone.resolve();
+          }
+        }
+      });
+
+      try {
+        const t1 = runner.enqueue(makeNodeRequest({ actionId: 'stat-fail' }));
+        runner.enqueue(makeNodeRequest({ actionId: 'stat-ok' }));
+        await allDone.promise;
+
+        assert.equal(terminals[0].status, 'failed');
+        if (terminals[0].status === 'failed') {
+          assert.equal(terminals[0].errorCode, 'TASK_EXEC_BLOCKED');
+        }
+        assert.equal(terminals[1].status, 'completed');
+        assert.equal(spawnCount, 1);
+
+        const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+        assert.ok(failLog && failLog.meta);
+        assert.equal(failLog.meta.operation, 'task.run');
+        assert.equal(failLog.meta.taskId, t1.taskId);
+        assert.equal(failLog.meta.addonId, 'rpgm-pre-translator');
+        assert.equal(failLog.meta.actionId, 'stat-fail');
+        assert.equal(failLog.meta.gameKey, 'f95:100');
+        assert.equal(failLog.meta.runtime, 'node');
+        assert.equal(failLog.meta.errorCode, 'TASK_EXEC_BLOCKED');
+        assert.equal(failLog.meta.causeCode, 'EACCES');
+        assert.equal(failLog.meta.finishedAt, FIXED_NOW);
+        assert.equal(typeof failLog.meta.stack, 'string');
+        assert.ok(String(failLog.meta.error).includes('<USER_DIR>'));
+        assert.ok(!JSON.stringify(failLog.meta).includes('alice'));
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 2. Disambiguated post-realpath short-circuit before isStrictlyContained and fs.stat
+    {
+      const fsRealpathRace = await makeSeededNodeFs();
+      const secondRealpathEntered = createDeferred<void>();
+      const realpathGate = createDeferred<string>();
+      const origRealpath = fsRealpathRace.realpath.bind(fsRealpathRace);
+      let realpathCalls = 0;
+      let statCalls = 0;
+      fsRealpathRace.realpath = async (p: string) => {
+        realpathCalls += 1;
+        if (realpathCalls === 2) {
+          secondRealpathEntered.resolve();
+          return realpathGate.promise;
+        }
+        return origRealpath(p);
+      };
+      fsRealpathRace.stat = async (p: string) => {
+        statCalls += 1;
+        return InMemoryAddonFileSystem.prototype.stat.call(fsRealpathRace, p);
+      };
+
+      let spawnCount = 0;
+      const runner = new TaskRunnerService({
+        fs: fsRealpathRace,
+        nodeExecutablePath: '/runtime/node',
+        spawnFn: () => {
+          spawnCount += 1;
+          return createMockChild() as unknown as ChildProcess;
+        },
+      });
+      const done = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          done.resolve(ev.task);
+        }
+      });
+
+      try {
+        const task = runner.enqueue(makeNodeRequest());
+        await secondRealpathEntered.promise;
+        await runner.cancel(task.taskId);
+        realpathGate.resolve('/outside/escape.bin');
+        const terminal = await done.promise;
+
+        assert.equal(realpathCalls, 2);
+        assert.equal(statCalls, 0);
+        assert.equal(spawnCount, 0);
+        assert.equal(terminal.status, 'cancelled');
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 3. Pending fs.stat(entryReal) cancel/dispose races (resolve-to-directory and reject EACCES)
+    for (const mode of ['resolve-dir', 'reject-eacces'] as const) {
+      const fsStatRace = await makeSeededNodeFs();
+      const statEntered = createDeferred<void>();
+      const statGate = createDeferred<AddonFileStat>();
+      let statCallsB = 0;
+      fsStatRace.stat = async () => {
+        statCallsB += 1;
+        statEntered.resolve();
+        return statGate.promise;
+      };
+
+      let spawnCount = 0;
+      const runner = new TaskRunnerService({
+        fs: fsStatRace,
+        nodeExecutablePath: '/runtime/node',
+        spawnFn: () => {
+          spawnCount += 1;
+          return createMockChild() as unknown as ChildProcess;
+        },
+      });
+      const done = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+          done.resolve(ev.task);
+        }
+      });
+
+      try {
+        const task = runner.enqueue(makeNodeRequest());
+        await statEntered.promise;
+        if (mode === 'resolve-dir') {
+          await runner.cancel(task.taskId);
+          statGate.resolve({
+            size: 0,
+            isDirectory: () => true,
+            isFile: () => false,
+            isSymbolicLink: () => false,
+          });
+        } else {
+          await runner.dispose();
+          statGate.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+        }
+        const terminal = await done.promise;
+        assert.equal(statCallsB, 1);
+        assert.equal(spawnCount, 0);
+        assert.equal(terminal.status, 'cancelled');
+      } finally {
+        await runner.dispose();
+      }
+    }
+  });
+
+  it('executes a real .mjs subprocess with env scrubbing, shell:false argv preservation, json-stream progress, and live cancellation', { timeout: 15_000 }, async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-node-task-'));
+    const scriptDir = path.join(tmpDir, 'dist');
+    await fsPromises.mkdir(scriptDir, { recursive: true });
+    const scriptPath = path.join(scriptDir, 'cli.mjs');
+
+    const expectedArgs = ['--flag', 'value with spaces', '--expr', 'a&b|c'];
+    const scriptSource = `
+const args = process.argv.slice(2);
+if (args[0] === '--hold') {
+  process.stdout.write('{"percent": 15, "step": "ready-for-cancel"}\\n');
+  setInterval(() => {}, 1000);
+} else {
+  const expected = ${JSON.stringify(expectedArgs)};
+  const envOk =
+    process.env.ELECTRON_RUN_AS_NODE === '1' &&
+    process.env.NODE_OPTIONS === undefined &&
+    process.env.NODE_EXTRA_CA_CERTS === undefined;
+  const argvOk =
+    args.length === expected.length &&
+    args.every((v, i) => v === expected[i]);
+  if (!envOk || !argvOk) {
+    process.stderr.write('mismatch: ' + JSON.stringify({ envOk, argvOk, args }) + '\\n');
+    process.exitCode = 2;
+  } else {
+    process.stdout.write('{"percent": 50, "step": "extracting"}\\n');
+  }
+}
+`;
+    await fsPromises.writeFile(scriptPath, scriptSource, 'utf8');
+
+    const runner = new TaskRunnerService({
+      fs: new NodeAddonFileSystem(),
+      nodeExecutablePath: process.execPath,
+      gracefulShutdownTimeoutMs: 500,
+      getBaseEnv: () => ({
+        ...process.env,
+        NODE_OPTIONS: '--require /nonexistent-should-be-scrubbed.js',
+        NODE_EXTRA_CA_CERTS: '/nonexistent-ca.pem',
+      }),
+    });
+
+    try {
+      // Leg 1: Completion with env scrubbing, argv preservation, and json-stream progress
+      {
+        const terminalDeferred = createDeferred<AddonTaskRecord>();
+        let observedProgress = false;
+        const unsubscribe = runner.onTaskEvent((ev) => {
+          if (ev.task.actionId !== 'real-complete') return;
+          if (
+            ev.task.status === 'running' &&
+            ev.task.percent === 50 &&
+            ev.task.step === 'extracting'
+          ) {
+            observedProgress = true;
+          }
+          if (
+            ev.task.status === 'completed' ||
+            ev.task.status === 'failed' ||
+            ev.task.status === 'cancelled'
+          ) {
+            terminalDeferred.resolve(ev.task);
+          }
+        });
+        try {
+          runner.enqueue(
+            makeRequest({
+              actionId: 'real-complete',
+              addonDir: tmpDir,
+              entryPoint: 'dist/cli.mjs',
+              runtime: 'node',
+              args: expectedArgs,
+              progressFormat: 'json-stream',
+            })
+          );
+          const terminal = await terminalDeferred.promise;
+          assert.equal(terminal.status, 'completed');
+          assert.equal(observedProgress, true);
+        } finally {
+          unsubscribe();
+        }
+      }
+
+      // Leg 2: Mid-flight cancellation wired in a single pre-enqueue subscription
+      {
+        const readyDeferred = createDeferred<void>();
+        const terminalDeferred = createDeferred<AddonTaskRecord>();
+        let readySettled = false;
+        const unsubscribe = runner.onTaskEvent((ev) => {
+          if (ev.task.actionId !== 'hold-cancel') return;
+          if (
+            !readySettled &&
+            ev.task.status === 'running' &&
+            ev.task.percent === 15 &&
+            ev.task.step === 'ready-for-cancel'
+          ) {
+            readySettled = true;
+            readyDeferred.resolve();
+          }
+          if (
+            ev.task.status === 'completed' ||
+            ev.task.status === 'failed' ||
+            ev.task.status === 'cancelled'
+          ) {
+            terminalDeferred.resolve(ev.task);
+            if (!readySettled) {
+              readySettled = true;
+              readyDeferred.reject(
+                new Error(`Subprocess terminated before ready-for-cancel: ${ev.task.status}`)
+              );
+            }
+          }
+        });
+        try {
+          const task = runner.enqueue(
+            makeRequest({
+              actionId: 'hold-cancel',
+              addonDir: tmpDir,
+              entryPoint: 'dist/cli.mjs',
+              runtime: 'node',
+              args: ['--hold'],
+              progressFormat: 'json-stream',
+            })
+          );
+          await readyDeferred.promise;
+          const cancelled = await runner.cancel(task.taskId);
+          const terminal = await terminalDeferred.promise;
+          assert.equal(cancelled, true);
+          assert.equal(terminal.status, 'cancelled');
+          assert.equal(runner.listTasks().active, null);
+        } finally {
+          unsubscribe();
+        }
+      }
+    } finally {
+      await runner.dispose();
+      await fsPromises.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

@@ -29,10 +29,12 @@ import {
   type GameAddonConfig,
   type IAddonFileSystem,
   type InstalledAddonRecord,
+  type KillTreeFn,
   type ListCatalogResult,
   type LocalArchiveImporter,
   type SentRequestRecord,
   type SessionGameRecordView,
+  type TaskSpawnFn,
 } from '@yumeshelf/addons';
 import type { GameEngineProfile } from '@yumeshelf/engine';
 import { buildLogicalGameId } from '../library-state/continuity';
@@ -102,6 +104,9 @@ export interface AddonHostServiceOptions {
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
   readonly taskRunner?: TaskRunnerService;
+  readonly taskSpawnFn?: TaskSpawnFn;
+  readonly taskKillTreeFn?: KillTreeFn;
+  readonly getBaseEnv?: () => Readonly<Record<string, string | undefined>>;
   readonly credentialVault?: AddonCredentialVault;
   readonly docFetchTimeoutMs?: number;
   readonly targetPlatform?: NodeJS.Platform;
@@ -312,6 +317,9 @@ export class AddonHostService {
         nowFn: this.nowFn,
         logger: this.logger,
         redactOutput: (line) => sanitizeUserPaths(line),
+        ...(options.taskSpawnFn !== undefined ? { spawnFn: options.taskSpawnFn } : {}),
+        ...(options.taskKillTreeFn !== undefined ? { killTreeFn: options.taskKillTreeFn } : {}),
+        ...(options.getBaseEnv !== undefined ? { getBaseEnv: options.getBaseEnv } : {}),
       });
 
     this.credentialVault =
@@ -428,6 +436,7 @@ export class AddonHostService {
       ...(options.inspectExecutable !== undefined
         ? { inspectExecutable: options.inspectExecutable }
         : {}),
+      ...(options.getBaseEnv !== undefined ? { getBaseEnv: options.getBaseEnv } : {}),
       signal: this.disposeAbortController.signal,
       logger: this.logger,
       gamePort: {

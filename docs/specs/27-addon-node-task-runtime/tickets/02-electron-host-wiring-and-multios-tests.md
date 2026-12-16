@@ -14,7 +14,7 @@ planned
 
 Add structural task-spawner, kill-tree, and `getBaseEnv` DI seams to `AddonHostServiceOptions`, wire the Electron host `process.execPath` into `AddonHostService` -> `TaskRunnerService`, add deterministic in-memory host integration tests exercising the default `TaskRunnerService` constructor and real session-memory `AddonCredentialVault` without bypassing `TaskRunnerService` via `options.taskRunner`, and add and verify the changelog fragment for `3.1.0`.
 
-- [ ] 1. **Add Structural `taskSpawnFn`, `taskKillTreeFn` & `getBaseEnv` DI Seams on `AddonHostServiceOptions` (Tidy First $S$)**:
+- [x] 1. **Add Structural `taskSpawnFn`, `taskKillTreeFn` & `getBaseEnv` DI Seams on `AddonHostServiceOptions` (Tidy First $S$)**:
   - **Files:** **[MODIFY]** [addon-host-service.ts](file:///d:/Projects/YumeShelf/src/main/addons/addon-host-service.ts)
   - Import `type KillTreeFn` and `type TaskSpawnFn` from `@yumeshelf/addons`, extend `AddonHostServiceOptions` with `readonly taskSpawnFn?: TaskSpawnFn;`, `readonly taskKillTreeFn?: KillTreeFn;`, and `readonly getBaseEnv?: () => Readonly<Record<string, string | undefined>>;` (zero behavioral change when omitted):
     ```ts

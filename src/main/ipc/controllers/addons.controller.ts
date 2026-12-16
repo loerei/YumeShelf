@@ -252,15 +252,61 @@ export class AddonsIpcController {
     );
 
     ipcMain.handle(
-      'addons:uninstall',
-      async (event, rawArg: unknown): Promise<{ ok: true }> => {
-        const channel = 'addons:uninstall';
+      'addons:has-data',
+      async (event, rawArg: unknown): Promise<boolean> => {
+        const channel = 'addons:has-data';
         this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
           const service = this.requireAddonHostService();
-          await service.uninstall(validAddonId);
+          return await service.hasAddonData(validAddonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:uninstall',
+      async (event, rawArg: unknown, rawOptions?: unknown): Promise<{ ok: true }> => {
+        const channel = 'addons:uninstall';
+        this.assertAllowedSenderFrame(event, channel);
+        const isPayloadObj = rawOptions === undefined && isStrictPlainObject(rawArg);
+        const candidateAddonId = isPayloadObj ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          let removeData: boolean | undefined;
+          if (rawOptions !== undefined) {
+            if (!isStrictPlainObject(rawOptions)) {
+              throw new Error('invalid-uninstall-options');
+            }
+            for (const key of Object.getOwnPropertyNames(rawOptions)) {
+              if (key !== 'removeData') {
+                throw new Error(`Disallowed property "${key}" on addons:uninstall options`);
+              }
+            }
+            if (rawOptions.removeData !== undefined) {
+              if (typeof rawOptions.removeData !== 'boolean') {
+                throw new Error('invalid-remove-data-flag');
+              }
+              removeData = rawOptions.removeData;
+            }
+          } else if (isPayloadObj) {
+            for (const key of Object.getOwnPropertyNames(rawArg)) {
+              if (key !== 'addonId' && key !== 'removeData') {
+                throw new Error(`Disallowed property "${key}" on addons:uninstall payload`);
+              }
+            }
+            if (rawArg.removeData !== undefined) {
+              if (typeof rawArg.removeData !== 'boolean') {
+                throw new Error('invalid-remove-data-flag');
+              }
+              removeData = rawArg.removeData;
+            }
+          }
+          const service = this.requireAddonHostService();
+          await service.uninstall(validAddonId, removeData !== undefined ? { removeData } : undefined);
           return { ok: true };
         } catch (err: unknown) {
           this.logAndRethrow(channel, { addonId: candidateAddonId }, err);

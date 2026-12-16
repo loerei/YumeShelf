@@ -2501,6 +2501,7 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
         Yumeshelf_Host_Pid: '424242',
         yumeshelf_game_dir: 'C:\\evil\\dir',
         YumeShelf_Game_Key: 'evil-key',
+        yumeshelf_addon_data_dir: 'C:\\evil\\data',
       },
       variants: [
         {
@@ -2573,6 +2574,8 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
     expect(env.YUMESHELF_GAME_DIR).toBe('/games/shadow-test');
     expect(env.YUMESHELF_GAME_KEY).toBe('g-shadow');
     expect(env.YUMESHELF_HOST_PID).toBe(String(process.pid));
+    expect(env.YUMESHELF_ADDON_DATA_DIR).toBe('/addon-data/comp-env-shadow');
+    expect(await memFs.exists('/addon-data/comp-env-shadow')).toBe(true);
 
     expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_GAME_EXE')).toEqual([
       'YUMESHELF_GAME_EXE',
@@ -2585,6 +2588,9 @@ describe('AddonHostService task runner integration & mutual exclusion', () => {
     ]);
     expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_HOST_PID')).toEqual([
       'YUMESHELF_HOST_PID',
+    ]);
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'YUMESHELF_ADDON_DATA_DIR')).toEqual([
+      'YUMESHELF_ADDON_DATA_DIR',
     ]);
 
     await harness.service.dispose();
@@ -3040,6 +3046,160 @@ describe('AddonHostService.processPendingMigratedAddons', () => {
     );
     expect(clearPendingMigratedAddon).toHaveBeenCalledTimes(1);
     expect(clearPendingMigratedAddon).toHaveBeenCalledWith('xunity-autotranslator');
+
+    await harness.service.dispose();
+  });
+});
+
+describe('AddonHostService persistent addon-data provisioning, env injection & uninstall cleanup', () => {
+  it('provisions addon-data/<id>/, interpolates {{addonDataDir}}, and strips case-insensitive YUMESHELF_ADDON_DATA_DIR collisions in task env', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const dummyZip = buildZipBuffer([{ name: 'bin/runner.exe', data: Buffer.from('bin') }]);
+    const taskManifest = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'heavy-task',
+      name: 'Heavy Task',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Task using addonDataDir',
+      engineCompatibility: ['Unity'],
+      category: 'translation',
+      strategy: 'task',
+      variants: [
+        {
+          id: 'default',
+          downloadUrl: 'https://addons.example.com/heavy-task.zip',
+          sha256: sha256Hex(dummyZip),
+          entryPoint: 'bin/runner.exe',
+        },
+      ],
+      actions: [
+        {
+          id: 'run',
+          label: 'Run',
+          argsTemplate: ['--data', '{{addonDataDir}}', '--game', '{{gameDir}}'],
+        },
+      ],
+    });
+
+    await memFs.mkdir('/user/addons/heavy-task/bin', { recursive: true });
+    await memFs.writeFileAtomic('/user/addons/heavy-task/bin/runner.exe', Buffer.from('bin'));
+    await memFs.mkdir('/games/task-game', { recursive: true });
+
+    const installedStore = new InstalledAddonStore('/user/addons/installed.json', memFs);
+    await installedStore.upsert({
+      id: taskManifest.id,
+      version: taskManifest.version,
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/user/addons/heavy-task',
+      manifest: taskManifest,
+    });
+
+    let capturedArgs: readonly string[] | undefined;
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    let spawnedChild: ReturnType<typeof createFakeChildProcess> | undefined;
+    const taskRunner = new TaskRunnerService({
+      fs: memFs,
+      spawnFn: (_cmd, args, opts) => {
+        capturedArgs = args;
+        capturedEnv = opts.env;
+        spawnedChild = createFakeChildProcess(9701);
+        return spawnedChild;
+      },
+    });
+
+    const harness = createMemoryHarness({
+      addonsDir: '/user/addons',
+      addonDataDir: '/user/custom-addon-data',
+      fs: memFs,
+      installedStore,
+      taskRunner,
+      initialGames: {
+        'g-task': {
+          folderPath: '/games/task-game',
+          addons: [],
+        },
+      },
+    });
+
+    const prevShadow = process.env.yumeshelf_addon_data_dir;
+    process.env.yumeshelf_addon_data_dir = '/evil/shadow-dir';
+    try {
+      await harness.service.enqueueAddonTask({
+        gameKey: 'g-task',
+        addonId: 'heavy-task',
+        actionId: 'run',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+    } finally {
+      if (prevShadow === undefined) {
+        delete process.env.yumeshelf_addon_data_dir;
+      } else {
+        process.env.yumeshelf_addon_data_dir = prevShadow;
+      }
+    }
+
+    expect(await memFs.exists('/user/custom-addon-data/heavy-task')).toBe(true);
+    expect(capturedArgs).toEqual(['--data', '/user/custom-addon-data/heavy-task', '--game', '/games/task-game']);
+    expect(capturedEnv?.YUMESHELF_ADDON_DATA_DIR).toBe('/user/custom-addon-data/heavy-task');
+    expect(
+      Object.keys(capturedEnv ?? {}).filter((k) => k.toUpperCase() === 'YUMESHELF_ADDON_DATA_DIR')
+    ).toEqual(['YUMESHELF_ADDON_DATA_DIR']);
+
+    spawnedChild?.emit('close', 0, null);
+    await new Promise((r) => setTimeout(r, 15));
+    await harness.service.dispose();
+  });
+
+  it('reports hasAddonData accurately and deletes addon-data/<id>/ on uninstall only when removeData is true', async () => {
+    const memFs = new InMemoryAddonFileSystem();
+    const installedStore = new InstalledAddonStore('/user/addons/installed.json', memFs);
+    await memFs.mkdir('/user/addons/data-addon', { recursive: true });
+    await installedStore.upsert({
+      id: 'data-addon',
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/user/addons/data-addon',
+    });
+
+    const harness = createMemoryHarness({
+      addonsDir: '/user/addons',
+      fs: memFs,
+      installedStore,
+    });
+
+    expect(await harness.service.hasAddonData('data-addon')).toBe(false);
+
+    await memFs.mkdir('/user/addon-data/data-addon', { recursive: true });
+    expect(await harness.service.hasAddonData('data-addon')).toBe(false);
+
+    await memFs.writeFile('/user/addon-data/data-addon/weights.bin', Buffer.from('data'));
+    expect(await harness.service.hasAddonData('data-addon')).toBe(true);
+
+    // Default uninstall preserves addon-data
+    await harness.service.uninstall('data-addon');
+    expect(await memFs.exists('/user/addons/data-addon')).toBe(false);
+    expect(await memFs.exists('/user/addon-data/data-addon/weights.bin')).toBe(true);
+    expect(await harness.service.hasAddonData('data-addon')).toBe(true);
+
+    // Re-add install record and uninstall with removeData: true
+    await memFs.mkdir('/user/addons/data-addon', { recursive: true });
+    await installedStore.upsert({
+      id: 'data-addon',
+      version: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      pinned: false,
+      autoUpdate: true,
+      installDir: '/user/addons/data-addon',
+    });
+    await harness.service.uninstall('data-addon', { removeData: true });
+    expect(await memFs.exists('/user/addons/data-addon')).toBe(false);
+    expect(await memFs.exists('/user/addon-data/data-addon')).toBe(false);
+    expect(await harness.service.hasAddonData('data-addon')).toBe(false);
 
     await harness.service.dispose();
   });

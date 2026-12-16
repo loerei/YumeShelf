@@ -12,6 +12,7 @@ import type {
     GamePlaytimeUpdatedPayload,
     GameStoppedPayload,
     RunAddonTaskIpcInput,
+    UninstallAddonIpcOptions,
 } from './shared/types/ipc';
 
 const api: ElectronAPI = {
@@ -166,7 +167,11 @@ const api: ElectronAPI = {
     listAddonsForGame: (gameKey: string) => ipcRenderer.invoke('addons:list-for-game', gameKey),
     installAddon: (addonId: string) => ipcRenderer.invoke('addons:install', addonId),
     importAddonArchive: () => ipcRenderer.invoke('addons:import-archive'),
-    uninstallAddon: (addonId: string) => ipcRenderer.invoke('addons:uninstall', addonId),
+    hasAddonData: (addonId: string) => ipcRenderer.invoke('addons:has-data', addonId),
+    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) =>
+        options !== undefined
+            ? ipcRenderer.invoke('addons:uninstall', addonId, options)
+            : ipcRenderer.invoke('addons:uninstall', addonId),
     setAddonPinned: (addonId: string, pinned: boolean) =>
         ipcRenderer.invoke('addons:set-pin', { addonId, pinned }),
     setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) =>

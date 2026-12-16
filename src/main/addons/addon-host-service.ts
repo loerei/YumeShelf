@@ -20,6 +20,7 @@ import {
   isAddonError,
   isStrictlyContained,
   parseAddonManifest,
+  resolveContainedAddonDataPath,
   resolveRegistryUrlFromEnv,
   safeFetch,
   validateTaskActionInputs,
@@ -72,6 +73,7 @@ const RESERVED_COMPANION_HOST_ENV_KEYS = new Set([
   'YUMESHELF_GAME_DIR',
   'YUMESHELF_GAME_KEY',
   'YUMESHELF_HOST_PID',
+  'YUMESHELF_ADDON_DATA_DIR',
 ]);
 
 const SENSITIVE_LOG_KEYS = new Set([
@@ -154,6 +156,7 @@ export const MIGRATED_AUTO_INSTALL_ALLOWLIST = new Set<string>([
 
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
+  readonly addonDataDir?: string;
   readonly appVersion: string;
   readonly libraryState: Pick<
     ReturnType<typeof import('../library-state/index').createLibraryState>,
@@ -289,6 +292,21 @@ export function normalizeGameDirPath(rawPath: string): string {
   return path.resolve(trimmed);
 }
 
+function dirnameCrossPlatform(p: string): string {
+  const norm = p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  if (/^[a-zA-Z]:(\/.*)?$/.test(norm) || /^\/\/[^/]+\/[^/]+/.test(norm)) {
+    const dir = path.win32.dirname(norm).replace(/\\/g, '/');
+    return dir.length > 3 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
+  }
+  const dir = path.posix.dirname(norm);
+  return dir.length > 1 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
+}
+
+function resolveDefaultAddonDataDir(normAddonsDir: string): string {
+  const parent = dirnameCrossPlatform(normAddonsDir);
+  return parent.endsWith('/') ? `${parent}addon-data` : `${parent}/addon-data`;
+}
+
 function assertValidAddonId(addonId: unknown): asserts addonId is string {
   if (
     typeof addonId !== 'string' ||
@@ -313,6 +331,7 @@ function assertValidGameKey(gameKey: unknown): asserts gameKey is string {
 
 export class AddonHostService {
   private readonly addonsDir: string;
+  private readonly addonDataDir: string;
   private readonly appVersion: string;
   private readonly libraryState: AddonHostServiceOptions['libraryState'];
   private readonly playtimeSessionManager: AddonHostServiceOptions['playtimeSessionManager'];
@@ -371,6 +390,9 @@ export class AddonHostService {
       options.inspectExecutable ?? ((exePath) => YumeEngine.inspectExecutable(exePath));
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    this.addonDataDir = options.addonDataDir
+      ? options.addonDataDir.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+      : resolveDefaultAddonDataDir(normAddonsDir);
     this.registryCachePath = `${normAddonsDir}/registry-cache.json`;
     const installedStorePath = `${normAddonsDir}/installed.json`;
 
@@ -475,6 +497,12 @@ export class AddonHostService {
     if (this.isDisposed || this.disposeAbortController.signal.aborted) {
       throw createAbortError('AddonHostService is disposed');
     }
+  }
+
+  private async ensureAddonDataDir(addonId: string): Promise<string> {
+    const dataDir = resolveContainedAddonDataPath(this.addonDataDir, addonId);
+    await this.fs.mkdir(dataDir, { recursive: true });
+    return dataDir;
   }
 
   public onInstallProgress(listener: (event: AddonInstallProgressEvent) => void): () => void {
@@ -742,6 +770,8 @@ export class AddonHostService {
             companionCredEnv = resolved.env;
           }
 
+          const addonDataDir = await this.ensureAddonDataDir(comp.addonId);
+
           const mergedEnv: NodeJS.ProcessEnv = {
             ...process.env,
             ...context.launchParams.env,
@@ -759,6 +789,7 @@ export class AddonHostService {
             YUMESHELF_GAME_DIR: gameDir,
             YUMESHELF_GAME_KEY: context.gameKey,
             YUMESHELF_HOST_PID: String(process.pid),
+            YUMESHELF_ADDON_DATA_DIR: addonDataDir,
           };
 
           await this.companionSupervisor.launch(context.gameKey, {
@@ -1259,8 +1290,27 @@ export class AddonHostService {
     });
   }
 
-  public async uninstall(addonId: string): Promise<void> {
+  public async hasAddonData(addonId: string): Promise<boolean> {
     assertValidAddonId(addonId);
+    const dataDir = resolveContainedAddonDataPath(this.addonDataDir, addonId);
+    try {
+      const entries = await this.fs.readdir(dataDir);
+      return entries.length > 0;
+    } catch (err) {
+      const code = getErrCode(err);
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  public async uninstall(
+    addonId: string,
+    options?: { readonly removeData?: boolean }
+  ): Promise<void> {
+    assertValidAddonId(addonId);
+    const removeData = options?.removeData === true;
 
     return this.enqueueForAddon(addonId, async () => {
       if (await this.isAddonUsedByActiveGame(addonId)) {
@@ -1269,7 +1319,10 @@ export class AddonHostService {
         );
       }
       await this.taskRunner.cancelByAddon(addonId);
-      await this.installer.uninstall(addonId);
+      await this.installer.uninstall(
+        addonId,
+        removeData ? { removeData: true, addonDataDir: this.addonDataDir } : undefined
+      );
       await this.libraryState.pruneAddonFromAllGames(addonId);
       try {
         await this.credentialVault.clearAddonCredentials(addonId);
@@ -1884,6 +1937,8 @@ export class AddonHostService {
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
     const addonDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+    const addonDataDir = await this.ensureAddonDataDir(record.id);
+    this.assertNotDisposed();
 
     const gameAddonCfg = Array.isArray(gameRecord.addons)
       ? gameRecord.addons.find((entry) => entry && entry.addonId === params.addonId)
@@ -1895,6 +1950,7 @@ export class AddonHostService {
         gameExe,
         gameKey: params.gameKey,
         addonDir,
+        addonDataDir,
       },
       actionInputs: validatedInputs,
       addonSettings: gameAddonCfg?.settings,
@@ -1931,6 +1987,14 @@ export class AddonHostService {
       );
     }
 
+    const taskBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(taskBaseEnv)) {
+      if (key.toUpperCase() === 'YUMESHELF_ADDON_DATA_DIR') {
+        delete taskBaseEnv[key];
+      }
+    }
+    taskBaseEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+
     return this.taskRunner.enqueue({
       gameKey: params.gameKey,
       ...(gameName !== undefined ? { gameName } : {}),
@@ -1942,6 +2006,7 @@ export class AddonHostService {
       entryPoint: variant.entryPoint,
       args,
       cwd: addonDir,
+      env: taskBaseEnv,
       ...(action.progressFormat !== undefined ? { progressFormat: action.progressFormat } : {}),
       ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
       mutatesGameFiles,
@@ -1971,7 +2036,14 @@ export class AddonHostService {
                   { addonId: params.addonId, missingKeys: resolved.missingRequired }
                 );
               }
-              return { env: resolved.env, secretValues: resolved.secretValues };
+              const safeCredEnv: Record<string, string> = {};
+              for (const [key, val] of Object.entries(resolved.env)) {
+                if (key.toUpperCase() !== 'YUMESHELF_ADDON_DATA_DIR') {
+                  safeCredEnv[key] = val;
+                }
+              }
+              safeCredEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+              return { env: safeCredEnv, secretValues: resolved.secretValues };
             },
           }
         : {}),

@@ -293,7 +293,8 @@ export interface ElectronAPI {
     listAddonsForGame: (gameKey: string) => Promise<GameAddonCompatibilityIpcEntry[]>;
     installAddon: (addonId: string) => Promise<InstalledAddonRecord>;
     importAddonArchive: () => Promise<AddonImportArchiveIpcResult>;
-    uninstallAddon: (addonId: string) => Promise<{ ok: true }>;
+    hasAddonData: (addonId: string) => Promise<boolean>;
+    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) => Promise<{ ok: true }>;
     setAddonPinned: (addonId: string, pinned: boolean) => Promise<InstalledAddonRecord[]>;
     setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<InstalledAddonRecord[]>;
     setGameAddonConfig: (gameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[]>;
@@ -371,6 +372,10 @@ export interface BergamotRuntimeStatus {
 }
 
 export type AddonDocType = 'readme' | 'changelog' | 'license';
+
+export interface UninstallAddonIpcOptions {
+    readonly removeData?: boolean;
+}
 
 export interface AddonCredentialsStatusIpcResult {
     readonly persistenceMode: 'os-keychain' | 'session-memory';

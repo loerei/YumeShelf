@@ -195,3 +195,76 @@ body {
     outline: 2px solid var(--accent, #0078d4);
     outline-offset: 2px;
 }
+
+/* Shared MarqueeText hover-scroll primitive */
+span.marquee-viewport {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+span.marquee-viewport.is-overflowing {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
+}
+
+span.marquee-viewport > span.marquee-track {
+    display: block;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+}
+
+span.marquee-viewport > span.marquee-track > span.marquee-text {
+    display: inline;
+}
+
+span.marquee-viewport > span.marquee-track > span.marquee-duplicate {
+    display: none;
+}
+
+.marquee-host:hover span.marquee-viewport.is-overflowing > span.marquee-track,
+.marquee-host:focus-visible span.marquee-viewport.is-overflowing > span.marquee-track {
+    display: inline-flex;
+    align-items: center;
+    overflow: visible;
+    text-overflow: clip;
+    will-change: transform;
+    animation: marquee-scroll var(--marquee-duration, 4s) linear infinite;
+}
+
+.marquee-host:hover span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-text,
+.marquee-host:focus-visible span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-text {
+    padding-right: 28px;
+}
+
+.marquee-host:hover span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-duplicate,
+.marquee-host:focus-visible span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-duplicate {
+    display: inline;
+}
+
+@keyframes marquee-scroll {
+    0% {
+        transform: translateX(0);
+    }
+    100% {
+        transform: translateX(-50%);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .marquee-host:hover span.marquee-viewport.is-overflowing > span.marquee-track,
+    .marquee-host:focus-visible span.marquee-viewport.is-overflowing > span.marquee-track {
+        animation: none;
+        display: block;
+        overflow: hidden;
+        text-overflow: clip;
+    }
+
+    .marquee-host:hover span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-duplicate,
+    .marquee-host:focus-visible span.marquee-viewport.is-overflowing > span.marquee-track > span.marquee-duplicate {
+        display: none;
+    }
+}

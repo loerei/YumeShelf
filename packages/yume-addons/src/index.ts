@@ -59,6 +59,13 @@ export {
 } from './registry.js';
 
 export {
+  AddonDocFetcher,
+  MAX_ADDON_DOC_BYTES,
+  type AddonDocFetcherOptions,
+  type AddonDocType,
+} from './doc-fetcher.js';
+
+export {
   InstalledAddonStore,
   type InstalledAddonStoreOptions,
   type InstalledAddonsEnvelope,

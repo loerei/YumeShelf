@@ -40,6 +40,9 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'validateHttpOrHttpsUrl',
       'buildGitHubSearchIssueUrl',
       'buildGitHubDraftIssueUrl',
+      'AddonDocFetcher',
+      'normalizeGameDirPath',
+      'resolveDefaultAddonDataDir',
     ] as const;
 
     for (const key of requiredExports) {
@@ -57,6 +60,8 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.DEFAULT_MAX_ENTRY_BUFFER_BYTES, 16 * 1024 * 1024);
     assert.equal(esm.SENT_REQUESTS_SCHEMA_VERSION, 1);
     assert.equal(cjs.SENT_REQUESTS_SCHEMA_VERSION, 1);
+    assert.equal(esm.MAX_ADDON_DOC_BYTES, 1_048_576);
+    assert.equal(cjs.MAX_ADDON_DOC_BYTES, 1_048_576);
 
     const cjsErr = new cjs.AddonError('MANIFEST_INVALID', 'x');
     const esmCollision = new esm.ShimFileCollisionError(['a', 'b'], 'foo.dll');

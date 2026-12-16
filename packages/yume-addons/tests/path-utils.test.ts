@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { isStrictlyContained } from '../dist/index.js';
+import * as path from 'node:path';
+import {
+  isStrictlyContained,
+  normalizeGameDirPath,
+  resolveDefaultAddonDataDir,
+} from '../dist/index.js';
 
 describe('isStrictlyContained cross-platform containment', () => {
   it('enforces strict containment for Windows drive, UNC, and POSIX paths', () => {
@@ -37,5 +42,31 @@ describe('isStrictlyContained cross-platform containment', () => {
     );
     assert.equal(isStrictlyContained('/addons/bg', '/addons/bg/bin/launcher'), true);
     assert.equal(isStrictlyContained('/addons/bg', '/addons/bg2/bin/launcher'), false);
+  });
+});
+
+describe('normalizeGameDirPath', () => {
+  it('normalizes Windows drive, Windows UNC, POSIX-normalized UNC, POSIX, whitespace, and relative paths', () => {
+    assert.equal(normalizeGameDirPath('C:\\Games\\Foo\\..\\Bar'), 'C:\\Games\\Bar');
+    assert.equal(normalizeGameDirPath('\\\\server\\share\\game'), '\\\\server\\share\\game');
+    assert.equal(normalizeGameDirPath('//server/share/Demo'), '\\\\server\\share\\Demo');
+    assert.equal(normalizeGameDirPath('/opt/games/../game'), '/opt/game');
+    assert.equal(normalizeGameDirPath('  /opt/game  \n'), '/opt/game');
+    assert.equal(normalizeGameDirPath('relative/game/dir'), path.resolve('relative/game/dir'));
+  });
+});
+
+describe('resolveDefaultAddonDataDir', () => {
+  it('resolves sibling addon-data across POSIX and Windows paths', () => {
+    assert.equal(resolveDefaultAddonDataDir('/addons'), '/addon-data');
+    assert.equal(
+      resolveDefaultAddonDataDir('/Users/alice/Library/Application Support/YumeShelf/addons'),
+      '/Users/alice/Library/Application Support/YumeShelf/addon-data'
+    );
+    assert.equal(
+      resolveDefaultAddonDataDir('C:\\Users\\Alice\\AppData\\Roaming\\YumeShelf\\addons'),
+      'C:/Users/Alice/AppData/Roaming/YumeShelf/addon-data'
+    );
+    assert.equal(resolveDefaultAddonDataDir('C:/addons'), 'C:/addon-data');
   });
 });

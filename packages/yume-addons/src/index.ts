@@ -24,6 +24,11 @@ export {
 } from './external-executable.js';
 
 export {
+  normalizeGameDirPath,
+  resolveDefaultAddonDataDir,
+} from './path-utils.js';
+
+export {
   compareSemver,
   isBlockedCredentialEnvVar,
   isValidSemver,

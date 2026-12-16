@@ -581,7 +581,6 @@ export const GameCard = React.memo(
                   gameAddons={game.addons ?? []}
                   pinnedAddons={pinnedAddons}
                   isLoadingPinnedAddons={isLoadingPinnedAddons}
-                  parentOpenLeft={addonsOpenLeft}
                   strings={strings}
                   onManageAddons={() => handleMenuSelect('manage-addons')}
                   onToggleAddon={(addonId, enabled) =>

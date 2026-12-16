@@ -774,6 +774,49 @@
   pointer-events: none;
 }
 
+.addons-pinned-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 12px 2px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-sub, #a0aec0);
+  user-select: none;
+}
+
+.addons-pinned-count-badge {
+  font-size: 0.6875rem;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--hover-bg, rgba(255, 255, 255, 0.08));
+  color: var(--text-sub, #a0aec0);
+}
+
+.addons-pinned-list {
+  min-width: 12rem;
+  max-width: 18.5rem;
+  max-height: 9.5rem;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.action-pinned-addon-item {
+  max-width: 18.5rem;
+}
+
+.addons-pinned-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 /* Floating Add-on Task Drawer */
 .addons-task-drawer {
   position: fixed;

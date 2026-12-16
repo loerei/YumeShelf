@@ -95,7 +95,9 @@
       "assets/**/*",
       "!src/**/*",
       "!YumeShelf/**/*",
-      "!build_output/**/*"
+      "!build_output/**/*",
+      "!**/node_modules/@yumeshelf/*/native{,/**/*}",
+      "!**/node_modules/@yumeshelf/*/src{,/**/*}"
     ],
     "directories": {
       "output": "build_output"

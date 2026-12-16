@@ -1,5 +1,5 @@
 ---
-bump: minor
+bump: major
 ---
 
 - Staged the zero-binary `background-chromium` (`strategy: 'launch-args'`) add-on manifest, registry entry, and documentation under `docs/addons/background-chromium/` for Chromium/NW.js engines (`RPG Maker MV`, `RPG Maker MZ`, `HTML`), with automated manifest, compatibility, and launch-args lifecycle tests.

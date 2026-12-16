@@ -12,6 +12,12 @@ import {
   parseAddonManifest,
   validateExternalExecutablePath,
   type AddonManifest,
+  type AddonTaskRuntime,
+  type AddonVariantAsset,
+  type CompanionVariantAsset,
+  type CompositeVariantAsset,
+  type ShimVariantAsset,
+  type TaskVariantAsset,
 } from '../dist/index.js';
 
 const VALID_SHA = 'a'.repeat(64);
@@ -968,4 +974,488 @@ describe('parseAddonManifest', () => {
       (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
     );
   });
+
+  it('validates TaskVariantAsset.runtime across variants[], top-level, registry/local, non-task strategies, and externalExecutable', () => {
+    const makeTaskBase = (overrides: Record<string, unknown> = {}) =>
+      makeBaseManifest({
+        id: 'node-task-addon',
+        strategy: 'task',
+        shimFiles: undefined,
+        actions: [{ id: 'run', label: 'Run', argsTemplate: ['--dir', '{{gameDir}}'] }],
+        ...overrides,
+      });
+
+    // Valid runtime: 'node' with .mjs/.cjs/.js and uppercase .MJS/.CJS/.JS (top-level & variants[])
+    for (const ext of ['.mjs', '.cjs', '.js', '.MJS', '.CJS', '.JS']) {
+      const topLevel = parseAddonManifest(
+        makeTaskBase({
+          entryPoint: `dist/cli${ext}`,
+          runtime: 'node',
+        })
+      );
+      assert.equal(topLevel.strategy, 'task');
+      assert.equal(topLevel.variants?.[0]?.runtime, 'node');
+      assert.equal(topLevel.variants?.[0]?.entryPoint, `dist/cli${ext}`);
+
+      const viaVariants = parseAddonManifest(
+        makeTaskBase({
+          downloadUrl: undefined,
+          sha256: undefined,
+          variants: [
+            {
+              downloadUrl: 'https://example.com/addon.zip',
+              sha256: VALID_SHA,
+              entryPoint: `dist/cli${ext}`,
+              runtime: 'node',
+            },
+          ],
+        })
+      );
+      assert.equal(viaVariants.strategy, 'task');
+      assert.equal(viaVariants.variants?.[0]?.runtime, 'node');
+    }
+
+    // Explicit normalized runtime assertions: 'native' and omitted (undefined) across variants[] & top-level (registry & local)
+    const registryTopNative = parseAddonManifest(
+      makeTaskBase({ entryPoint: 'bin/tool.exe', runtime: 'native' }),
+      { source: 'registry' }
+    );
+    assert.equal(registryTopNative.strategy, 'task');
+    assert.equal(registryTopNative.variants?.[0]?.runtime, 'native');
+
+    const registryTopOmitted = parseAddonManifest(
+      makeTaskBase({ entryPoint: 'bin/tool.exe' }),
+      { source: 'registry' }
+    );
+    assert.equal(registryTopOmitted.strategy, 'task');
+    assert.equal(registryTopOmitted.variants?.[0]?.runtime, undefined);
+
+    const registryVariantsMixed = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        variants: [
+          { downloadUrl: 'https://example.com/a.zip', sha256: VALID_SHA, entryPoint: 'dist/a.mjs', runtime: 'node' },
+          { downloadUrl: 'https://example.com/b.zip', sha256: VALID_SHA, entryPoint: 'bin/b.exe', runtime: 'native' },
+          { downloadUrl: 'https://example.com/c.zip', sha256: VALID_SHA, entryPoint: 'bin/c.exe' },
+        ],
+      }),
+      { source: 'registry' }
+    );
+    assert.equal(registryVariantsMixed.strategy, 'task');
+    assert.equal(registryVariantsMixed.variants?.[0]?.runtime, 'node');
+    assert.equal(registryVariantsMixed.variants?.[1]?.runtime, 'native');
+    assert.equal(registryVariantsMixed.variants?.[2]?.runtime, undefined);
+
+    const localTopNode = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        entryPoint: 'dist/cli.mjs',
+        runtime: 'node',
+      }),
+      { source: 'local' }
+    );
+    assert.equal(localTopNode.strategy, 'task');
+    assert.equal(localTopNode.variants?.[0]?.runtime, 'node');
+
+    const localTopNative = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        entryPoint: 'bin/tool.exe',
+        runtime: 'native',
+      }),
+      { source: 'local' }
+    );
+    assert.equal(localTopNative.strategy, 'task');
+    assert.equal(localTopNative.variants?.[0]?.runtime, 'native');
+
+    const localTopOmitted = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        entryPoint: 'bin/tool.exe',
+      }),
+      { source: 'local' }
+    );
+    assert.equal(localTopOmitted.strategy, 'task');
+    assert.equal(localTopOmitted.variants?.[0]?.runtime, undefined);
+
+    const localVariants = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        variants: [
+          { entryPoint: 'dist/cli.mjs', runtime: 'node' },
+          { entryPoint: 'bin/tool.exe', runtime: 'native' },
+          { entryPoint: 'bin/default.exe' },
+        ],
+      }),
+      { source: 'local' }
+    );
+    assert.equal(localVariants.strategy, 'task');
+    assert.equal(localVariants.variants?.[0]?.runtime, 'node');
+    assert.equal(localVariants.variants?.[1]?.runtime, 'native');
+    assert.equal(localVariants.variants?.[2]?.runtime, undefined);
+
+    // Reject unknown runtime value (top-level & variants[])
+    for (const badRuntime of ['python', 'deno', '', 123, null]) {
+      assert.throws(
+        () => parseAddonManifest(makeTaskBase({ entryPoint: 'dist/cli.mjs', runtime: badRuntime })),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeTaskBase({
+              downloadUrl: undefined,
+              sha256: undefined,
+              variants: [
+                {
+                  downloadUrl: 'https://example.com/a.zip',
+                  sha256: VALID_SHA,
+                  entryPoint: 'dist/cli.mjs',
+                  runtime: badRuntime,
+                },
+              ],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+
+    // Reject both runtime: 'node' and runtime: 'native' on shim/companion/launch-args/composite
+    const nonTaskCases: readonly Record<string, unknown>[] = [
+      makeBaseManifest({ strategy: 'shim', shimFiles: ['a.dll'] }),
+      makeBaseManifest({ strategy: 'companion', shimFiles: undefined, entryPoint: 'dist/cli.mjs' }),
+      makeBaseManifest({ strategy: 'launch-args', shimFiles: undefined, launchArgs: ['--foo'] }),
+      makeBaseManifest({ strategy: 'composite', shimFiles: ['a.dll'], entryPoint: 'dist/cli.mjs' }),
+    ];
+    for (const runtime of ['node', 'native'] as const) {
+      for (const nonTask of nonTaskCases) {
+        assert.throws(
+          () => parseAddonManifest({ ...nonTask, runtime }),
+          (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+          `Expected strategy=${String(nonTask.strategy)} with top-level runtime=${runtime} to be rejected`
+        );
+        assert.throws(
+          () =>
+            parseAddonManifest({
+              ...nonTask,
+              downloadUrl: undefined,
+              sha256: undefined,
+              shimFiles: undefined,
+              entryPoint: undefined,
+              variants: [
+                {
+                  downloadUrl: 'https://example.com/a.zip',
+                  sha256: VALID_SHA,
+                  ...(nonTask.shimFiles !== undefined ? { shimFiles: nonTask.shimFiles } : {}),
+                  ...(nonTask.entryPoint !== undefined ? { entryPoint: nonTask.entryPoint } : {}),
+                  runtime,
+                },
+              ],
+            }),
+          (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+          `Expected strategy=${String(nonTask.strategy)} with variant runtime=${runtime} to be rejected`
+        );
+      }
+    }
+
+    // Reject runtime: 'node' without entryPoint
+    assert.throws(
+      () => parseAddonManifest(makeTaskBase({ runtime: 'node' })),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject runtime: 'node' with .exe / .bat / .sh
+    for (const badEntry of ['bin/tool.exe', 'scripts/run.bat', 'scripts/run.sh']) {
+      assert.throws(
+        () => parseAddonManifest(makeTaskBase({ entryPoint: badEntry, runtime: 'node' })),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID',
+        `Expected runtime=node with entryPoint="${badEntry}" to be rejected`
+      );
+    }
+
+    // Reject top-level runtime: 'node' alongside variants[]
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTaskBase({
+            downloadUrl: undefined,
+            sha256: undefined,
+            runtime: 'node',
+            variants: [
+              {
+                downloadUrl: 'https://example.com/a.zip',
+                sha256: VALID_SHA,
+                entryPoint: 'dist/cli.mjs',
+              },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Reject top-level runtime: 'node' / 'invalid' on registry manifest-only launch-args & externalExecutable-only companion/task
+    for (const badRuntime of ['node', 'invalid']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            {
+              manifestVersion: 1,
+              id: 'manifest-only-launch',
+              name: 'Launch Args',
+              version: '1.0.0',
+              author: 'YumeShelf',
+              description: 'Manifest-only launch-args',
+              engineCompatibility: '*',
+              category: 'utility',
+              strategy: 'launch-args',
+              launchArgs: ['--flag'],
+              runtime: badRuntime,
+            },
+            { source: 'registry' }
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            {
+              manifestVersion: 1,
+              id: 'ext-only-companion',
+              name: 'External Companion',
+              version: '1.0.0',
+              author: 'YumeShelf',
+              description: 'External-only companion',
+              engineCompatibility: '*',
+              category: 'utility',
+              strategy: 'companion',
+              externalExecutable: { label: 'Tool' },
+              runtime: badRuntime,
+            },
+            { source: 'registry' }
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            {
+              manifestVersion: 1,
+              id: 'ext-only-task',
+              name: 'External Task',
+              version: '1.0.0',
+              author: 'YumeShelf',
+              description: 'External-only task',
+              engineCompatibility: '*',
+              category: 'utility',
+              strategy: 'task',
+              externalExecutable: { label: 'Tool' },
+              actions: [{ id: 'run', label: 'Run', argsTemplate: [] }],
+              runtime: badRuntime,
+            },
+            { source: 'registry' }
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+
+    // Under source: 'local', reject orphan top-level runtime: 'native' without entryPoint/variants[]
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTaskBase({
+            downloadUrl: undefined,
+            sha256: undefined,
+            externalExecutable: { label: 'Tool' },
+            runtime: 'native',
+          }),
+          { source: 'local' }
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // strategy: 'task' with externalExecutable: reject variants[] having runtime: 'node' without entryPoint, accept with dist/wrapper.mjs
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeTaskBase({
+            downloadUrl: undefined,
+            sha256: undefined,
+            externalExecutable: { label: 'External CLI' },
+            variants: [
+              {
+                downloadUrl: 'https://example.com/a.zip',
+                sha256: VALID_SHA,
+                runtime: 'node',
+              },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    const extWithNodeWrapper = parseAddonManifest(
+      makeTaskBase({
+        downloadUrl: undefined,
+        sha256: undefined,
+        externalExecutable: { label: 'External CLI' },
+        variants: [
+          {
+            downloadUrl: 'https://example.com/a.zip',
+            sha256: VALID_SHA,
+            entryPoint: 'dist/wrapper.mjs',
+            runtime: 'node',
+          },
+        ],
+      })
+    );
+    assert.equal(extWithNodeWrapper.strategy, 'task');
+    assert.equal(extWithNodeWrapper.variants?.[0]?.runtime, 'node');
+    assert.equal(extWithNodeWrapper.variants?.[0]?.entryPoint, 'dist/wrapper.mjs');
+  });
+
+  it('hardens parseConfigSchema ingress validation and preserves valid falsy defaults and boolean required', () => {
+    const valid = parseAddonManifest(
+      makeBaseManifest({
+        configSchema: [
+          { key: 'prefix', type: 'string', label: 'Prefix', default: '', required: false },
+          { key: 'threads', type: 'number', label: 'Threads', default: 0, required: true },
+          { key: 'dryRun', type: 'boolean', label: 'Dry Run', default: false },
+        ],
+      })
+    );
+    assert.deepEqual(valid.configSchema, [
+      { key: 'prefix', type: 'string', label: 'Prefix', default: '', required: false },
+      { key: 'threads', type: 'number', label: 'Threads', default: 0, required: true },
+      { key: 'dryRun', type: 'boolean', label: 'Dry Run', default: false },
+    ]);
+
+    // Duplicate configSchema[].key
+    assert.throws(
+      () =>
+        parseAddonManifest(
+          makeBaseManifest({
+            configSchema: [
+              { key: 'model', type: 'string', label: 'Model 1' },
+              { key: 'model', type: 'string', label: 'Model 2' },
+            ],
+          })
+        ),
+      (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+    );
+
+    // Forbidden configSchema[].key
+    for (const forbidden of ['__proto__', 'constructor', 'prototype']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              configSchema: [{ key: forbidden, type: 'string', label: 'Bad' }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+
+    // Non-boolean configSchema[].required
+    for (const badReq of ['true', 1, 0, null, {}]) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              configSchema: [{ key: 'k', type: 'string', label: 'K', required: badReq }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+
+    // Non-primitive / non-finite / NUL-containing configSchema[].default
+    for (const badDefault of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, null, {}, [], 'bad\0val']) {
+      assert.throws(
+        () =>
+          parseAddonManifest(
+            makeBaseManifest({
+              configSchema: [{ key: 'k', type: 'string', label: 'K', default: badDefault }],
+            })
+          ),
+        (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
+      );
+    }
+  });
 });
+
+function _typeContractChecks(): void {
+  const nativeRuntime: AddonTaskRuntime = 'native';
+  const nodeRuntime: AddonTaskRuntime = 'node';
+
+  const validNativeTaskVariant: TaskVariantAsset = {
+    downloadUrl: 'https://example.com/a.zip',
+    sha256: VALID_SHA,
+    entryPoint: 'bin/tool.exe',
+    runtime: nativeRuntime,
+  };
+  const validNodeTaskVariant: TaskVariantAsset = {
+    downloadUrl: 'https://example.com/b.zip',
+    sha256: VALID_SHA,
+    entryPoint: 'dist/cli.mjs',
+    runtime: nodeRuntime,
+  };
+
+  // @ts-expect-error TaskVariantAsset.runtime is readonly
+  validNodeTaskVariant.runtime = 'native';
+
+  const invalidRuntimeTaskVariant: TaskVariantAsset = {
+    downloadUrl: 'https://example.com/c.zip',
+    sha256: VALID_SHA,
+    entryPoint: 'script.py',
+    // @ts-expect-error runtime must be 'native' | 'node'
+    runtime: 'python',
+  };
+
+  const invalidBaseVariant: AddonVariantAsset = {
+    downloadUrl: 'https://example.com/d.zip',
+    sha256: VALID_SHA,
+    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
+    runtime: 'node',
+  };
+
+  const invalidShimVariant: ShimVariantAsset = {
+    downloadUrl: 'https://example.com/e.zip',
+    sha256: VALID_SHA,
+    shimFiles: ['a.dll'],
+    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
+    runtime: 'node',
+  };
+
+  const invalidCompanionVariant: CompanionVariantAsset = {
+    downloadUrl: 'https://example.com/f.zip',
+    sha256: VALID_SHA,
+    entryPoint: 'helper.exe',
+    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
+    runtime: 'node',
+  };
+
+  const invalidCompositeVariant: CompositeVariantAsset = {
+    downloadUrl: 'https://example.com/g.zip',
+    sha256: VALID_SHA,
+    shimFiles: ['a.dll'],
+    // @ts-expect-error runtime is declared exclusively on TaskVariantAsset
+    runtime: 'node',
+  };
+
+  void [
+    validNativeTaskVariant,
+    validNodeTaskVariant,
+    invalidRuntimeTaskVariant,
+    invalidBaseVariant,
+    invalidShimVariant,
+    invalidCompanionVariant,
+    invalidCompositeVariant,
+  ];
+}
+void _typeContractChecks;

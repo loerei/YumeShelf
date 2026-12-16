@@ -15,6 +15,7 @@ import type {
   AddonManifest,
   AddonManifestBase,
   AddonStrategy,
+  AddonTaskRuntime,
   AddonVariantAsset,
   CompanionVariantAsset,
   CompositeVariantAsset,
@@ -31,6 +32,7 @@ const CREDENTIAL_ENV_VAR_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const MAX_CREDENTIAL_FIELDS = 16;
 const SHA256_PATTERN = /^[a-fA-F0-9]{64}$/;
 const BLOCKED_TASK_SCRIPT_EXT = /\.(?:bat|cmd)$/i;
+const ALLOWED_NODE_TASK_SCRIPT_EXT = /\.(?:mjs|cjs|js)$/i;
 const MAX_ARGS_TEMPLATE_LENGTH = 64;
 const MAX_ARG_TEMPLATE_ITEM_CHARS = 1024;
 const MAX_PROGRESS_REGEX_CHARS = 255;
@@ -413,7 +415,11 @@ export interface ParseAddonManifestOptions {
   readonly source?: 'registry' | 'local';
 }
 
-function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): AddonVariantAsset {
+type ParsedVariantAsset = AddonVariantAsset & {
+  readonly runtime?: AddonTaskRuntime;
+};
+
+function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): ParsedVariantAsset {
   const obj = assertPlainObject(raw, field);
   const downloadUrl =
     isLocal && obj.downloadUrl === undefined
@@ -441,6 +447,7 @@ function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): Addon
     shimTemplates?: readonly ShimTemplateSpec[];
     entryPoint?: string;
     companionArgs?: readonly string[];
+    runtime?: AddonTaskRuntime;
   } = {
     downloadUrl,
     sha256,
@@ -485,6 +492,15 @@ function parseVariantAsset(raw: unknown, field: string, isLocal: boolean): Addon
   if (obj.companionArgs !== undefined) {
     asset.companionArgs = parseStringArray(obj.companionArgs, `${field}.companionArgs`);
   }
+  if (obj.runtime !== undefined) {
+    if (obj.runtime !== 'native' && obj.runtime !== 'node') {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Invalid runtime "${String(obj.runtime)}" at ${field}.runtime (expected "native" or "node")`
+      );
+    }
+    asset.runtime = obj.runtime;
+  }
 
   return asset;
 }
@@ -505,26 +521,62 @@ function parseConfigSchema(value: unknown): readonly AddonConfigField[] {
   if (!Array.isArray(value)) {
     throw new AddonError('MANIFEST_INVALID', 'Field "configSchema" must be an array');
   }
+  const seenKeys = new Set<string>();
   return value.map((item, idx) => {
-    const obj = assertPlainObject(item, `configSchema[${idx}]`);
-    const key = assertNonEmptyString(obj.key, `configSchema[${idx}].key`);
-    const label = assertNonEmptyString(obj.label, `configSchema[${idx}].label`);
+    const itemField = `configSchema[${idx}]`;
+    const obj = assertPlainObject(item, itemField);
+    const key = assertNonEmptyString(obj.key, `${itemField}.key`);
+    if (FORBIDDEN_KEYS.has(key)) {
+      throw new AddonError('MANIFEST_INVALID', `Forbidden key "${key}" at ${itemField}.key`);
+    }
+    if (seenKeys.has(key)) {
+      throw new AddonError('MANIFEST_INVALID', `Duplicate config key "${key}" at ${itemField}.key`);
+    }
+    seenKeys.add(key);
+
+    const label = assertNonEmptyString(obj.label, `${itemField}.label`);
     if (
       obj.type !== 'string' &&
       obj.type !== 'number' &&
       obj.type !== 'boolean' &&
       obj.type !== 'select'
     ) {
-      throw new AddonError('MANIFEST_INVALID', `Invalid type at configSchema[${idx}].type`);
+      throw new AddonError('MANIFEST_INVALID', `Invalid type at ${itemField}.type`);
     }
+
+    if (obj.default !== undefined) {
+      const isValidDefault =
+        typeof obj.default === 'string' ||
+        typeof obj.default === 'boolean' ||
+        (typeof obj.default === 'number' && Number.isFinite(obj.default));
+      if (!isValidDefault) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "${itemField}.default" must be a string, finite number, or boolean`
+        );
+      }
+      if (typeof obj.default === 'string' && obj.default.includes('\0')) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "${itemField}.default" must not contain null bytes`
+        );
+      }
+    }
+
+    if (obj.required !== undefined && typeof obj.required !== 'boolean') {
+      throw new AddonError('MANIFEST_INVALID', `Field "${itemField}.required" must be a boolean`);
+    }
+
     return {
       key,
       type: obj.type,
       label,
-      ...(obj.description !== undefined ? { description: assertNonEmptyString(obj.description, `configSchema[${idx}].description`) } : {}),
+      ...(obj.description !== undefined
+        ? { description: assertNonEmptyString(obj.description, `${itemField}.description`) }
+        : {}),
       ...(obj.default !== undefined ? { default: obj.default as string | number | boolean } : {}),
-      ...(obj.required !== undefined ? { required: Boolean(obj.required) } : {}),
-      ...(obj.options !== undefined ? { options: parseStringArray(obj.options, `configSchema[${idx}].options`) } : {}),
+      ...(obj.required !== undefined ? { required: obj.required } : {}),
+      ...(obj.options !== undefined ? { options: parseStringArray(obj.options, `${itemField}.options`) } : {}),
     };
   });
 }
@@ -1039,8 +1091,32 @@ export function parseAddonManifest(
       'Manifest cannot specify both top-level downloadUrl/sha256 and variants[] simultaneously'
     );
   }
+  if (obj.runtime !== undefined && hasVariants) {
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      'Manifest cannot specify top-level "runtime" alongside "variants[]"; declare "runtime" on individual variants'
+    );
+  }
+  if (obj.runtime !== undefined && !hasTopLevelAsset) {
+    if (strategy !== 'task') {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Field "runtime" is only supported for strategy "task" (got strategy "${strategy}")`
+      );
+    }
+    if (obj.runtime !== 'native' && obj.runtime !== 'node') {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        `Invalid runtime "${String(obj.runtime)}" at manifest.runtime (expected "native" or "node")`
+      );
+    }
+    throw new AddonError(
+      'MANIFEST_INVALID',
+      'Field "runtime" requires a variant asset or entryPoint'
+    );
+  }
 
-  let normalizedVariants: AddonVariantAsset[] | undefined;
+  let normalizedVariants: ParsedVariantAsset[] | undefined;
   if (hasTopLevelAsset) {
     normalizedVariants = [
       parseVariantAsset(
@@ -1052,6 +1128,7 @@ export function parseAddonManifest(
           shimTemplates: obj.shimTemplates,
           entryPoint: obj.entryPoint,
           companionArgs: obj.companionArgs,
+          runtime: obj.runtime,
         },
         'manifest',
         isLocal
@@ -1062,6 +1139,17 @@ export function parseAddonManifest(
       throw new AddonError('MANIFEST_INVALID', 'Field "variants" must be a non-empty array');
     }
     normalizedVariants = obj.variants.map((v, i) => parseVariantAsset(v, `variants[${i}]`, isLocal));
+  }
+
+  if (strategy !== 'task' && normalizedVariants !== undefined) {
+    for (let i = 0; i < normalizedVariants.length; i++) {
+      if (normalizedVariants[i].runtime !== undefined) {
+        throw new AddonError(
+          'MANIFEST_INVALID',
+          `Field "runtime" is only supported for strategy "task" (got strategy "${strategy}" on variants[${i}])`
+        );
+      }
+    }
   }
 
   const launchArgs = obj.launchArgs !== undefined ? parseStringArray(obj.launchArgs, 'launchArgs') : undefined;
@@ -1131,7 +1219,20 @@ export function parseAddonManifest(
     }
     for (let i = 0; i < normalizedVariants.length; i++) {
       const v = normalizedVariants[i];
-      if (!v.entryPoint) {
+      if (v.runtime === 'node') {
+        if (!v.entryPoint) {
+          throw new AddonError(
+            'MANIFEST_INVALID',
+            `Strategy "task" with runtime "node" requires non-empty entryPoint on variants[${i}]`
+          );
+        }
+        if (!ALLOWED_NODE_TASK_SCRIPT_EXT.test(v.entryPoint)) {
+          throw new AddonError(
+            'MANIFEST_INVALID',
+            `Strategy "task" with runtime "node" requires a .mjs, .cjs, or .js entryPoint (got "${v.entryPoint}") on variants[${i}]`
+          );
+        }
+      } else if (!v.entryPoint) {
         if (externalExecutable === undefined) {
           throw new AddonError('MANIFEST_INVALID', `Strategy "task" requires non-empty entryPoint on variants[${i}]`);
         }

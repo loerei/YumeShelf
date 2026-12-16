@@ -5,8 +5,14 @@ import {
   type KillTreeFn,
 } from './companion-supervisor.js';
 import { AddonError, isAddonError, type AddonErrorCode } from './errors.js';
+import { validateExternalExecutablePath } from './external-executable.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
-import { isStrictlyContained, resolveCrossPlatformPath, toPosixPath } from './path-utils.js';
+import {
+  dirnameCrossPlatform,
+  isStrictlyContained,
+  resolveCrossPlatformPath,
+  toPosixPath,
+} from './path-utils.js';
 import {
   LineBufferedProgressParser,
   MAX_TASK_STEP_CHARS,
@@ -21,6 +27,7 @@ import {
   type AddonTaskEvent,
   type AddonTaskListSnapshot,
   type AddonTaskRecord,
+  type ExternalExecutableSpec,
 } from './types.js';
 
 export const MAX_STDERR_TAIL_BYTES = 16 * 1024;
@@ -61,7 +68,9 @@ export interface TaskEnqueueRequest {
   readonly actionId: string;
   readonly actionLabel: string;
   readonly addonDir: string;
-  readonly entryPoint: string;
+  readonly entryPoint?: string;
+  readonly externalExecutablePath?: string;
+  readonly externalExecutableSpec?: ExternalExecutableSpec;
   readonly args: readonly string[];
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -637,43 +646,117 @@ export class TaskRunnerService implements AsyncDisposable {
       }
     };
 
-    if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
-      finalize({
-        status: 'failed',
-        errorCode: 'TASK_EXEC_BLOCKED',
-        errorMessage: `Blocked raw batch/cmd task entryPoint "${request.entryPoint}"`,
-      });
-      return;
-    }
+    let executablePath: string;
+    let defaultCwd: string;
 
-    let addonDirReal: string;
-    let entryReal: string;
-    try {
-      addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
-      const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
-      entryReal = toPosixPath(await this.fs.realpath(candidate));
-    } catch (err) {
-      if (entry.cancelling || this.isDisposed) {
-        finalize({ status: 'cancelled' });
+    if (!request.entryPoint) {
+      if (!request.externalExecutablePath) {
+        finalize({
+          status: 'failed',
+          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+          errorMessage: `Task "${request.addonId}" requires an external executable path`,
+        });
         return;
       }
-      finalize({
-        status: 'failed',
-        errorCode: 'PATH_CONTAINMENT_VIOLATION',
-        errorMessage: `Failed to resolve task entryPoint "${request.entryPoint}": ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      });
-      return;
-    }
 
-    if (!isStrictlyContained(addonDirReal, entryReal)) {
-      finalize({
-        status: 'failed',
-        errorCode: 'PATH_CONTAINMENT_VIOLATION',
-        errorMessage: `Task entryPoint "${request.entryPoint}" escapes addonDir`,
-      });
-      return;
+      try {
+        const externalExeReal = toPosixPath(
+          await validateExternalExecutablePath(
+            this.fs,
+            request.externalExecutablePath,
+            request.externalExecutableSpec
+          )
+        );
+        executablePath = externalExeReal;
+        defaultCwd = dirnameCrossPlatform(externalExeReal);
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+    } else {
+      if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
+        finalize({
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: `Blocked raw batch/cmd task entryPoint "${request.entryPoint}"`,
+        });
+        return;
+      }
+
+      let addonDirReal: string;
+      let entryReal: string;
+      try {
+        addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+        const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+        entryReal = toPosixPath(await this.fs.realpath(candidate));
+      } catch (err) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Failed to resolve task entryPoint "${request.entryPoint}": ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        });
+        return;
+      }
+
+      if (!isStrictlyContained(addonDirReal, entryReal)) {
+        finalize({
+          status: 'failed',
+          errorCode: 'PATH_CONTAINMENT_VIOLATION',
+          errorMessage: `Task entryPoint "${request.entryPoint}" escapes addonDir`,
+        });
+        return;
+      }
+
+      if (
+        request.externalExecutableSpec &&
+        request.externalExecutableSpec.required !== false &&
+        !request.externalExecutablePath
+      ) {
+        finalize({
+          status: 'failed',
+          errorCode: 'EXTERNAL_EXECUTABLE_MISSING',
+          errorMessage: `Task "${request.addonId}" requires an external executable path`,
+        });
+        return;
+      }
+
+      if (request.externalExecutablePath !== undefined) {
+        try {
+          await validateExternalExecutablePath(
+            this.fs,
+            request.externalExecutablePath,
+            request.externalExecutableSpec
+          );
+        } catch (err) {
+          if (entry.cancelling || this.isDisposed) {
+            finalize({ status: 'cancelled' });
+            return;
+          }
+          finalize({
+            status: 'failed',
+            errorCode: isAddonError(err) ? err.code : 'EXTERNAL_EXECUTABLE_INVALID',
+            errorMessage: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+
+      executablePath = entryReal;
+      defaultCwd = addonDirReal;
     }
 
     let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
@@ -712,11 +795,11 @@ export class TaskRunnerService implements AsyncDisposable {
     const isPosix = this.targetPlatform !== 'win32';
     let child: ChildProcess;
     try {
-      child = this.spawnFn(entryReal, request.args, {
+      child = this.spawnFn(executablePath, request.args, {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        cwd: request.cwd ?? addonDirReal,
+        cwd: request.cwd ?? defaultCwd,
         env: mergedEnv,
         ...(isPosix ? { detached: true } : {}),
       });

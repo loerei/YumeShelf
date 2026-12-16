@@ -476,4 +476,63 @@ describe('AddonLifecycleEngine', () => {
       (err: unknown) => err instanceof ShimFileCollisionError && err.code === 'SHIM_FILE_COLLISION'
     );
   });
+
+  it('emits CompanionLaunchSpec with externalExecutableSpec for manifest-only companion and omits it when absent', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/game', { recursive: true });
+    await fs.mkdir('/addons/ext-comp', { recursive: true });
+    await fs.mkdir('/addons/std-comp', { recursive: true });
+
+    const extCompanion = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'ext-comp',
+      name: 'External Companion',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'External executable companion',
+      engineCompatibility: '*',
+      category: 'translation',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+
+    const stdCompanion = parseAddonManifest({
+      manifestVersion: 1,
+      id: 'std-comp',
+      name: 'Standard Companion',
+      version: '1.0.0',
+      author: 'YumeShelf',
+      description: 'Bundled companion',
+      engineCompatibility: '*',
+      category: 'utility',
+      strategy: 'companion',
+      variants: [
+        {
+          downloadUrl: 'https://example.com/std.zip',
+          sha256: VALID_SHA,
+          entryPoint: 'bin/helper.exe',
+          companionArgs: ['--flag'],
+        },
+      ],
+    });
+
+    const engine = new AddonLifecycleEngine(fs);
+    const plan = await engine.prepareLaunch('/game', [
+      { manifest: extCompanion, installDir: '/addons/ext-comp' },
+      { manifest: stdCompanion, installDir: '/addons/std-comp' },
+    ]);
+
+    assert.equal(plan.companions.length, 2);
+    assert.equal(plan.companions[0].addonId, 'ext-comp');
+    assert.equal(plan.companions[0].entryPoint, undefined);
+    assert.deepEqual(plan.companions[0].externalExecutableSpec, extCompanion.externalExecutable);
+
+    assert.equal(plan.companions[1].addonId, 'std-comp');
+    assert.equal(plan.companions[1].entryPoint, 'bin/helper.exe');
+    assert.equal('externalExecutableSpec' in plan.companions[1], false);
+  });
 });

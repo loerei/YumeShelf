@@ -7,7 +7,13 @@ import {
   resolveCrossPlatformPath,
   toPosixPath,
 } from './path-utils.js';
-import { NOOP_LOGGER, safeLog, type AddonLogger, type AddonManifest } from './types.js';
+import {
+  NOOP_LOGGER,
+  safeLog,
+  type AddonLogger,
+  type AddonManifest,
+  type ExternalExecutableSpec,
+} from './types.js';
 
 export { isStrictlyContained };
 
@@ -32,8 +38,9 @@ export interface EnabledAddonInput {
 export interface CompanionLaunchSpec {
   readonly addonId: string;
   readonly addonDir: string;
-  readonly entryPoint: string;
+  readonly entryPoint?: string;
   readonly args: readonly string[];
+  readonly externalExecutableSpec?: ExternalExecutableSpec;
 }
 
 export interface PreparedLaunchPlan {
@@ -262,12 +269,18 @@ export class AddonLifecycleEngine {
 
       const variant = manifest.variants?.[entry.variantIndex ?? 0];
 
-      if ((manifest.strategy === 'companion' || manifest.strategy === 'composite') && variant?.entryPoint) {
+      if (
+        (manifest.strategy === 'companion' || manifest.strategy === 'composite') &&
+        (Boolean(variant?.entryPoint) || manifest.externalExecutable !== undefined)
+      ) {
         companions.push({
           addonId: manifest.id,
           addonDir: toPosixPath(installDir),
-          entryPoint: variant.entryPoint,
-          args: variant.companionArgs ?? [],
+          ...(variant?.entryPoint ? { entryPoint: variant.entryPoint } : {}),
+          args: variant?.companionArgs ?? [],
+          ...(manifest.externalExecutable !== undefined
+            ? { externalExecutableSpec: manifest.externalExecutable }
+            : {}),
         });
       }
 

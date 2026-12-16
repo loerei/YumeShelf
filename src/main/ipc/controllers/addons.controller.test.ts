@@ -87,12 +87,19 @@ function createHarness(overrides: {
     }),
     install: vi.fn(async (addonId: string) => createSampleRecord(addonId)),
     importLocalArchive: vi.fn(async () => createSampleRecord('imported-addon')),
+    hasAddonData: vi.fn(async () => false),
     uninstall: vi.fn(async () => undefined),
     setPinned: vi.fn(async (addonId: string, pinned: boolean) => [
       { ...createSampleRecord(addonId), pinned },
     ]),
     setAutoUpdate: vi.fn(async (addonId: string, autoUpdate: boolean) => [
       { ...createSampleRecord(addonId), autoUpdate },
+    ]),
+    setExternalExecutable: vi.fn(async (addonId: string, exePath: string | null) => [
+      {
+        ...createSampleRecord(addonId),
+        ...(exePath !== null ? { externalExecutablePath: exePath } : {}),
+      },
     ]),
     setGameAddonConfig: vi.fn(async (_gameKey: string, config: GameAddonConfig) => [config]),
     removeGameAddonConfig: vi.fn(async () => []),
@@ -261,6 +268,7 @@ describe('AddonsIpcController', () => {
       'addons:list-for-game',
       'addons:install',
       'addons:import-archive',
+      'addons:has-data',
       'addons:uninstall',
       'addons:set-pin',
       'addons:set-auto-update',
@@ -297,6 +305,7 @@ describe('AddonsIpcController', () => {
       ['addons:list-for-game', 'game-1'],
       ['addons:install', 'sample-addon'],
       ['addons:import-archive'],
+      ['addons:has-data', 'sample-addon'],
       ['addons:uninstall', 'sample-addon'],
       ['addons:set-pin', { addonId: 'sample-addon', pinned: true }],
       ['addons:set-auto-update', { addonId: 'sample-addon', autoUpdate: false }],
@@ -942,5 +951,126 @@ describe('AddonsIpcController', () => {
     expect(payload.seq).toBe(5);
     expect(payload.task.step).toContain('<USER_DIR>');
     expect(payload.task.step).not.toContain('alice');
+  });
+
+  it('delegates addons:has-data and validates optional removeData on addons:uninstall', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { handlers, addonHostService } = createHarness({
+      addonHostService: {
+        hasAddonData: vi.fn(async () => true),
+      },
+    });
+    const mockEvt = createMockEvent();
+
+    expect(await handlers.get('addons:has-data')!(mockEvt.event, 'sample-addon')).toBe(true);
+    expect(addonHostService.hasAddonData).toHaveBeenCalledWith('sample-addon');
+
+    // Backward-compatible single-argument uninstall
+    expect(await handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon')).toEqual({ ok: true });
+    expect(addonHostService.uninstall).toHaveBeenCalledWith('sample-addon', undefined);
+
+    // Explicit removeData: true
+    expect(
+      await handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon', { removeData: true })
+    ).toEqual({ ok: true });
+    expect(addonHostService.uninstall).toHaveBeenCalledWith('sample-addon', { removeData: true });
+
+    // Rejects non-boolean removeData, non-plain-object options, and unknown properties
+    await expect(
+      handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon', { removeData: 'yes' })
+    ).rejects.toThrow('invalid-remove-data-flag');
+    await expect(
+      handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon', 'not-an-object')
+    ).rejects.toThrow('invalid-uninstall-options');
+    await expect(
+      handlers.get('addons:uninstall')!(mockEvt.event, 'sample-addon', { removeData: true, extra: 1 })
+    ).rejects.toThrow('Disallowed property');
+  });
+
+  it('handles addons:pick-external-executable and addons:clear-external-executable with dialog validation and senderFrame checks', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const updatedRecords = [
+      {
+        id: 'luna-addon',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        pinned: false,
+        autoUpdate: true,
+        externalExecutablePath: 'C:/Tools/LunaTranslator.exe',
+      },
+    ];
+    const clearedRecords = [
+      {
+        id: 'luna-addon',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        pinned: false,
+        autoUpdate: true,
+      },
+    ];
+
+    const showOpenDialog = vi
+      .fn()
+      .mockResolvedValueOnce({ canceled: false, filePaths: ['C:/Tools/LunaTranslator.exe'] })
+      .mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      .mockRejectedValueOnce(new Error('dialog crashed at C:\\Users\\Alice\\tools'));
+
+    const setExternalExecutable = vi.fn(async (_addonId: string, exePath: string | null) =>
+      exePath === null ? clearedRecords : updatedRecords
+    );
+
+    const { handlers } = createHarness({
+      dialog: { showOpenDialog },
+      addonHostService: { setExternalExecutable },
+    });
+
+    const mockEvt = createMockEvent();
+    const evilEvt = createMockEvent({ frameUrl: 'https://evil.example.com' });
+
+    // Rejects untrusted senderFrame
+    await expect(
+      handlers.get('addons:pick-external-executable')!(evilEvt.event, 'luna-addon')
+    ).rejects.toThrow();
+    await expect(
+      handlers.get('addons:clear-external-executable')!(evilEvt.event, 'luna-addon')
+    ).rejects.toThrow();
+
+    // 1. Successful pick
+    const pickRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(pickRes).toEqual({
+      cancelled: false,
+      path: 'C:/Tools/LunaTranslator.exe',
+      installed: updatedRecords,
+    });
+    expect(setExternalExecutable).toHaveBeenCalledWith('luna-addon', 'C:/Tools/LunaTranslator.exe');
+
+    // 2. Cancelled dialog
+    const cancelRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(cancelRes).toEqual({ cancelled: true });
+
+    // 3. Dialog rejection logs sanitized cause chain and returns cancelled: true
+    const errRes = await handlers.get('addons:pick-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(errRes).toEqual({ cancelled: true });
+    expect(warnSpy).toHaveBeenCalled();
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('Alice');
+
+    // 4. Clear binding
+    const clearRes = await handlers.get('addons:clear-external-executable')!(
+      mockEvt.event,
+      'luna-addon'
+    );
+    expect(clearRes).toEqual(clearedRecords);
+    expect(setExternalExecutable).toHaveBeenLastCalledWith('luna-addon', null);
   });
 });

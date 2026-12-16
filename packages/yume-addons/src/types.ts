@@ -71,7 +71,7 @@ export type ShimVariantAsset = AddonVariantAsset & {
 };
 
 export type CompanionVariantAsset = AddonVariantAsset & {
-  readonly entryPoint: string;
+  readonly entryPoint?: string;
   readonly companionArgs?: readonly string[];
 };
 
@@ -82,7 +82,7 @@ export type CompositeVariantAsset = AddonVariantAsset & {
 };
 
 export type TaskVariantAsset = AddonVariantAsset & {
-  readonly entryPoint: string;
+  readonly entryPoint?: string;
 };
 
 export type AddonActionProgressFormat = 'json-stream' | 'percent' | 'regex';
@@ -181,6 +181,13 @@ export interface AddonCredentialField {
   readonly required?: boolean;
 }
 
+export interface ExternalExecutableSpec {
+  readonly label: string;
+  readonly description?: string;
+  readonly allowedFileNames?: readonly string[];
+  readonly required?: boolean;
+}
+
 export interface AddonManifestBase {
   readonly manifestVersion: 1;
   readonly id: string;
@@ -198,11 +205,12 @@ export interface AddonManifestBase {
   readonly licenseUrl?: string;
   readonly configSchema?: readonly AddonConfigField[];
   readonly credentialsSchema?: readonly AddonCredentialField[];
+  readonly externalExecutable?: ExternalExecutableSpec;
 }
 
 export type TaskAddonManifest = AddonManifestBase & {
   readonly strategy: 'task';
-  readonly variants: readonly TaskVariantAsset[];
+  readonly variants?: readonly TaskVariantAsset[];
   readonly actions: readonly AddonActionSpec[];
 };
 
@@ -219,7 +227,7 @@ export type AddonManifest =
     })
   | (AddonManifestBase & {
       readonly strategy: 'companion';
-      readonly variants: readonly CompanionVariantAsset[];
+      readonly variants?: readonly CompanionVariantAsset[];
     })
   | (AddonManifestBase & {
       readonly strategy: 'composite';
@@ -237,6 +245,7 @@ export interface InstalledAddonRecord {
   readonly autoUpdate: boolean;
   readonly selectedVariant?: string;
   readonly installDir?: string;
+  readonly externalExecutablePath?: string;
   readonly manifest?: AddonManifest;
 }
 

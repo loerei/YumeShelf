@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import {
   AddonError,
@@ -8,6 +7,7 @@ import {
   AddonRegistryClient,
   CompanionSupervisor,
   DEFAULT_FETCH_TIMEOUT_MS,
+  DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
   InstalledAddonStore,
   LocalArchiveImporter,
   NodeAddonFileSystem,
@@ -20,8 +20,10 @@ import {
   isAddonError,
   isStrictlyContained,
   parseAddonManifest,
+  resolveContainedAddonDataPath,
   resolveRegistryUrlFromEnv,
   safeFetch,
+  validateExternalExecutablePath,
   validateTaskActionInputs,
   type AddonCatalogUpdateSummary,
   type AddonCredentialField,
@@ -72,6 +74,8 @@ const RESERVED_COMPANION_HOST_ENV_KEYS = new Set([
   'YUMESHELF_GAME_DIR',
   'YUMESHELF_GAME_KEY',
   'YUMESHELF_HOST_PID',
+  'YUMESHELF_ADDON_DATA_DIR',
+  'YUMESHELF_EXTERNAL_EXE',
 ]);
 
 const SENSITIVE_LOG_KEYS = new Set([
@@ -154,6 +158,7 @@ export const MIGRATED_AUTO_INSTALL_ALLOWLIST = new Set<string>([
 
 export interface AddonHostServiceOptions {
   readonly addonsDir: string;
+  readonly addonDataDir?: string;
   readonly appVersion: string;
   readonly libraryState: Pick<
     ReturnType<typeof import('../library-state/index').createLibraryState>,
@@ -176,6 +181,7 @@ export interface AddonHostServiceOptions {
   readonly installedStore?: InstalledAddonStore;
   readonly installer?: AddonInstaller;
   readonly localArchiveImporter?: LocalArchiveImporter;
+  readonly localArchiveMaxUncompressedBytes?: number;
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
   readonly taskRunner?: TaskRunnerService;
@@ -289,6 +295,21 @@ export function normalizeGameDirPath(rawPath: string): string {
   return path.resolve(trimmed);
 }
 
+function dirnameCrossPlatform(p: string): string {
+  const norm = p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  if (/^[a-zA-Z]:(\/.*)?$/.test(norm) || /^\/\/[^/]+\/[^/]+/.test(norm)) {
+    const dir = path.win32.dirname(norm).replace(/\\/g, '/');
+    return dir.length > 3 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
+  }
+  const dir = path.posix.dirname(norm);
+  return dir.length > 1 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
+}
+
+function resolveDefaultAddonDataDir(normAddonsDir: string): string {
+  const parent = dirnameCrossPlatform(normAddonsDir);
+  return parent.endsWith('/') ? `${parent}addon-data` : `${parent}/addon-data`;
+}
+
 function assertValidAddonId(addonId: unknown): asserts addonId is string {
   if (
     typeof addonId !== 'string' ||
@@ -313,6 +334,7 @@ function assertValidGameKey(gameKey: unknown): asserts gameKey is string {
 
 export class AddonHostService {
   private readonly addonsDir: string;
+  private readonly addonDataDir: string;
   private readonly appVersion: string;
   private readonly libraryState: AddonHostServiceOptions['libraryState'];
   private readonly playtimeSessionManager: AddonHostServiceOptions['playtimeSessionManager'];
@@ -333,6 +355,7 @@ export class AddonHostService {
   private readonly registryClient: AddonRegistryClient;
   private readonly installedStore: InstalledAddonStore;
   private readonly installer: AddonInstaller;
+  private readonly localZipExtractor: ZipExtractor;
   private readonly localArchiveImporter: LocalArchiveImporter;
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly companionSupervisor: CompanionSupervisor;
@@ -371,6 +394,9 @@ export class AddonHostService {
       options.inspectExecutable ?? ((exePath) => YumeEngine.inspectExecutable(exePath));
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
+    this.addonDataDir = options.addonDataDir
+      ? options.addonDataDir.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+      : resolveDefaultAddonDataDir(normAddonsDir);
     this.registryCachePath = `${normAddonsDir}/registry-cache.json`;
     const installedStorePath = `${normAddonsDir}/installed.json`;
 
@@ -399,6 +425,10 @@ export class AddonHostService {
       });
 
     const zipExtractor = new ZipExtractor(this.fs);
+    this.localZipExtractor = new ZipExtractor(this.fs, {
+      maxUncompressedBytes:
+        options.localArchiveMaxUncompressedBytes ?? DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
+    });
     const progressAwareFetchFn = this.createProgressAwareFetch();
 
     this.installer =
@@ -412,7 +442,7 @@ export class AddonHostService {
 
     this.localArchiveImporter =
       options.localArchiveImporter ??
-      new LocalArchiveImporter(this.addonsDir, this.fs, zipExtractor, this.installedStore, {
+      new LocalArchiveImporter(this.addonsDir, this.fs, this.localZipExtractor, this.installedStore, {
         nowFn: this.nowFn,
         logger: this.logger,
       });
@@ -475,6 +505,12 @@ export class AddonHostService {
     if (this.isDisposed || this.disposeAbortController.signal.aborted) {
       throw createAbortError('AddonHostService is disposed');
     }
+  }
+
+  private async ensureAddonDataDir(addonId: string): Promise<string> {
+    const dataDir = resolveContainedAddonDataPath(this.addonDataDir, addonId);
+    await this.fs.mkdir(dataDir, { recursive: true });
+    return dataDir;
   }
 
   public onInstallProgress(listener: (event: AddonInstallProgressEvent) => void): () => void {
@@ -742,6 +778,8 @@ export class AddonHostService {
             companionCredEnv = resolved.env;
           }
 
+          const addonDataDir = await this.ensureAddonDataDir(comp.addonId);
+
           const mergedEnv: NodeJS.ProcessEnv = {
             ...process.env,
             ...context.launchParams.env,
@@ -759,14 +797,24 @@ export class AddonHostService {
             YUMESHELF_GAME_DIR: gameDir,
             YUMESHELF_GAME_KEY: context.gameKey,
             YUMESHELF_HOST_PID: String(process.pid),
+            YUMESHELF_ADDON_DATA_DIR: addonDataDir,
+            ...(compRecord?.externalExecutablePath !== undefined
+              ? { YUMESHELF_EXTERNAL_EXE: compRecord.externalExecutablePath }
+              : {}),
           };
 
           await this.companionSupervisor.launch(context.gameKey, {
             addonId: comp.addonId,
             addonDir: comp.addonDir,
-            entryPoint: comp.entryPoint,
+            ...(comp.entryPoint !== undefined ? { entryPoint: comp.entryPoint } : {}),
+            ...(compRecord?.externalExecutablePath !== undefined
+              ? { externalExecutablePath: compRecord.externalExecutablePath }
+              : {}),
+            ...(comp.externalExecutableSpec !== undefined
+              ? { externalExecutableSpec: comp.externalExecutableSpec }
+              : {}),
             args: comp.args,
-            cwd: comp.addonDir,
+            ...(comp.entryPoint !== undefined ? { cwd: comp.addonDir } : {}),
             env: companionEnv,
           });
         }
@@ -1130,6 +1178,9 @@ export class AddonHostService {
             pinned: existing.pinned,
             autoUpdate: existing.autoUpdate,
             installedAt: existing.installedAt,
+            ...(existing.externalExecutablePath !== undefined
+              ? { externalExecutablePath: existing.externalExecutablePath }
+              : {}),
           };
           await this.installedStore.upsert(finalRecord);
         }
@@ -1166,59 +1217,30 @@ export class AddonHostService {
       throw new Error('Invalid archivePath');
     }
 
-    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const stagingDir = `${normAddonsDir}/.import_probe_${crypto.randomUUID()}`;
-    const extractor = new ZipExtractor(this.fs);
-
-    let manifest: AddonManifest;
-    try {
-      await extractor.extract(archivePath, stagingDir, {
-        signal: this.disposeAbortController.signal,
+    const manifestBuf = await this.localZipExtractor.readEntryBuffer(archivePath, 'manifest.json', {
+      maxBytes: MAX_ADDON_DOC_BYTES,
+      signal: this.disposeAbortController.signal,
+    });
+    if (manifestBuf === null) {
+      throw new AddonError('MANIFEST_INVALID', 'Archive does not contain a root manifest.json', {
+        operation: 'importLocalArchive.readManifest',
       });
-
-      const manifestPath = `${stagingDir}/manifest.json`;
-      let manifestStat;
-      try {
-        manifestStat = await this.fs.stat(manifestPath);
-      } catch (statErr) {
-        if (getErrCode(statErr) === 'ENOENT') {
-          throw new AddonError(
-            'MANIFEST_INVALID',
-            'Archive does not contain a root manifest.json',
-            { operation: 'importLocalArchive.statManifest' },
-            { cause: statErr }
-          );
-        }
-        throw statErr;
-      }
-
-      if (!manifestStat.isFile() || manifestStat.size > MAX_ADDON_DOC_BYTES) {
-        throw new AddonError(
-          'ARCHIVE_LIMIT_EXCEEDED',
-          `Archive manifest.json must be a regular file <= ${MAX_ADDON_DOC_BYTES} bytes`,
-          { operation: 'importLocalArchive.statManifest', size: manifestStat.size }
-        );
-      }
-
-      const rawContent = await this.fs.readFile(manifestPath, 'utf8');
-      const text = typeof rawContent === 'string' ? rawContent : rawContent.toString('utf8');
-
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(text);
-      } catch (parseErr) {
-        throw new AddonError(
-          'MANIFEST_INVALID',
-          'Archive manifest.json is not valid JSON',
-          { operation: 'importLocalArchive.parseManifest' },
-          { cause: parseErr }
-        );
-      }
-
-      manifest = parseAddonManifest(parsedJson, { source: 'local' });
-    } finally {
-      await this.fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     }
+    const text = manifestBuf.toString('utf8');
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(text);
+    } catch (parseErr) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        'Archive manifest.json is not valid JSON',
+        { operation: 'importLocalArchive.parseManifest' },
+        { cause: parseErr }
+      );
+    }
+
+    const manifest = parseAddonManifest(parsedJson, { source: 'local' });
 
     assertValidAddonId(manifest.id);
 
@@ -1250,6 +1272,9 @@ export class AddonHostService {
           pinned: existing.pinned,
           autoUpdate: existing.autoUpdate,
           installedAt: existing.installedAt,
+          ...(existing.externalExecutablePath !== undefined
+            ? { externalExecutablePath: existing.externalExecutablePath }
+            : {}),
         };
         await this.installedStore.upsert(preserved);
         return preserved;
@@ -1259,8 +1284,27 @@ export class AddonHostService {
     });
   }
 
-  public async uninstall(addonId: string): Promise<void> {
+  public async hasAddonData(addonId: string): Promise<boolean> {
     assertValidAddonId(addonId);
+    const dataDir = resolveContainedAddonDataPath(this.addonDataDir, addonId);
+    try {
+      const entries = await this.fs.readdir(dataDir);
+      return entries.length > 0;
+    } catch (err) {
+      const code = getErrCode(err);
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  public async uninstall(
+    addonId: string,
+    options?: { readonly removeData?: boolean }
+  ): Promise<void> {
+    assertValidAddonId(addonId);
+    const removeData = options?.removeData === true;
 
     return this.enqueueForAddon(addonId, async () => {
       if (await this.isAddonUsedByActiveGame(addonId)) {
@@ -1269,7 +1313,10 @@ export class AddonHostService {
         );
       }
       await this.taskRunner.cancelByAddon(addonId);
-      await this.installer.uninstall(addonId);
+      await this.installer.uninstall(
+        addonId,
+        removeData ? { removeData: true, addonDataDir: this.addonDataDir } : undefined
+      );
       await this.libraryState.pruneAddonFromAllGames(addonId);
       try {
         await this.credentialVault.clearAddonCredentials(addonId);
@@ -1308,6 +1355,49 @@ export class AddonHostService {
 
     return this.enqueueForAddon(addonId, async () => {
       const envelope = await this.installedStore.setAutoUpdate(addonId, autoUpdate);
+      return [...envelope.addons];
+    });
+  }
+
+  public async setExternalExecutable(
+    addonId: string,
+    exePath: string | null
+  ): Promise<InstalledAddonRecord[]> {
+    assertValidAddonId(addonId);
+    if (exePath !== null && typeof exePath !== 'string') {
+      throw new Error('Invalid external executable path: expected string or null');
+    }
+
+    return this.enqueueForAddon(addonId, async () => {
+      if (exePath === null) {
+        const envelope = await this.installedStore.setExternalExecutablePath(addonId, null);
+        return [...envelope.addons];
+      }
+
+      const existing = (await this.installedStore.load()).addons.find(
+        (entry) => entry.id === addonId
+      );
+      if (!existing || !existing.manifest) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_INVALID',
+          `Add-on "${addonId}" is not installed`,
+          { addonId }
+        );
+      }
+      if (!existing.manifest.externalExecutable) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_INVALID',
+          `Add-on "${addonId}" does not declare externalExecutable`,
+          { addonId }
+        );
+      }
+
+      const validatedPath = await validateExternalExecutablePath(
+        this.fs,
+        exePath,
+        existing.manifest.externalExecutable
+      );
+      const envelope = await this.installedStore.setExternalExecutablePath(addonId, validatedPath);
       return [...envelope.addons];
     });
   }
@@ -1419,6 +1509,9 @@ export class AddonHostService {
         pinned: existing.pinned,
         autoUpdate: existing.autoUpdate,
         installedAt: existing.installedAt,
+        ...(existing.externalExecutablePath !== undefined
+          ? { externalExecutablePath: existing.externalExecutablePath }
+          : {}),
       };
       await this.installedStore.upsert(preserved);
       return preserved;
@@ -1845,9 +1938,14 @@ export class AddonHostService {
 
     const validatedInputs = validateTaskActionInputs(action.inputSchema, params.inputs);
 
+    const variants = record.manifest.variants;
     const variantIndex = this.selectVariantIndex(record) ?? 0;
-    const variant = record.manifest.variants[variantIndex];
-    if (!variant || !variant.entryPoint) {
+    const variant = variants?.[variantIndex];
+    const hasExternalExeSpec = record.manifest.externalExecutable !== undefined;
+    if (
+      (variants && variants.length > 0 && !variant) ||
+      (!hasExternalExeSpec && !variant?.entryPoint)
+    ) {
       throw new AddonError(
         'VARIANT_NOT_FOUND',
         `No runnable variant found for add-on "${params.addonId}"`,
@@ -1884,6 +1982,8 @@ export class AddonHostService {
 
     const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
     const addonDir = record.installDir ?? `${normAddonsDir}/${record.id}`;
+    const addonDataDir = await this.ensureAddonDataDir(record.id);
+    this.assertNotDisposed();
 
     const gameAddonCfg = Array.isArray(gameRecord.addons)
       ? gameRecord.addons.find((entry) => entry && entry.addonId === params.addonId)
@@ -1895,6 +1995,10 @@ export class AddonHostService {
         gameExe,
         gameKey: params.gameKey,
         addonDir,
+        addonDataDir,
+        ...(record.externalExecutablePath !== undefined
+          ? { externalExe: record.externalExecutablePath }
+          : {}),
       },
       actionInputs: validatedInputs,
       addonSettings: gameAddonCfg?.settings,
@@ -1931,6 +2035,18 @@ export class AddonHostService {
       );
     }
 
+    const taskBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of Object.keys(taskBaseEnv)) {
+      const upper = key.toUpperCase();
+      if (upper === 'YUMESHELF_ADDON_DATA_DIR' || upper === 'YUMESHELF_EXTERNAL_EXE') {
+        delete taskBaseEnv[key];
+      }
+    }
+    taskBaseEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+    if (record.externalExecutablePath !== undefined) {
+      taskBaseEnv.YUMESHELF_EXTERNAL_EXE = record.externalExecutablePath;
+    }
+
     return this.taskRunner.enqueue({
       gameKey: params.gameKey,
       ...(gameName !== undefined ? { gameName } : {}),
@@ -1939,9 +2055,16 @@ export class AddonHostService {
       actionId: action.id,
       actionLabel: action.label,
       addonDir,
-      entryPoint: variant.entryPoint,
+      ...(variant?.entryPoint !== undefined ? { entryPoint: variant.entryPoint } : {}),
+      ...(record.externalExecutablePath !== undefined
+        ? { externalExecutablePath: record.externalExecutablePath }
+        : {}),
+      ...(record.manifest.externalExecutable !== undefined
+        ? { externalExecutableSpec: record.manifest.externalExecutable }
+        : {}),
       args,
-      cwd: addonDir,
+      ...(variant?.entryPoint !== undefined ? { cwd: addonDir } : {}),
+      env: taskBaseEnv,
       ...(action.progressFormat !== undefined ? { progressFormat: action.progressFormat } : {}),
       ...(action.progressRegex !== undefined ? { progressRegex: action.progressRegex } : {}),
       mutatesGameFiles,
@@ -1971,7 +2094,18 @@ export class AddonHostService {
                   { addonId: params.addonId, missingKeys: resolved.missingRequired }
                 );
               }
-              return { env: resolved.env, secretValues: resolved.secretValues };
+              const safeCredEnv: Record<string, string> = {};
+              for (const [key, val] of Object.entries(resolved.env)) {
+                const upper = key.toUpperCase();
+                if (upper !== 'YUMESHELF_ADDON_DATA_DIR' && upper !== 'YUMESHELF_EXTERNAL_EXE') {
+                  safeCredEnv[key] = val;
+                }
+              }
+              safeCredEnv.YUMESHELF_ADDON_DATA_DIR = addonDataDir;
+              if (record.externalExecutablePath !== undefined) {
+                safeCredEnv.YUMESHELF_EXTERNAL_EXE = record.externalExecutablePath;
+              }
+              return { env: safeCredEnv, secretValues: resolved.secretValues };
             },
           }
         : {}),

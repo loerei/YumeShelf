@@ -186,3 +186,103 @@ describe('NodeAddonFileSystem.writeFileAtomic', () => {
     assert.match(unlinkedPath, /\.out\.json\.[0-9a-f-]+\.tmp$/);
   });
 });
+
+describe('getAvailableBytes', () => {
+  it('InMemoryAddonFileSystem defaults to null (unlimited) and honors injectable availableBytes', async () => {
+    const unlimited = new InMemoryAddonFileSystem();
+    assert.equal(await unlimited.getAvailableBytes('/addons'), null);
+
+    const limited = new InMemoryAddonFileSystem({ availableBytes: 4096 });
+    assert.equal(await limited.getAvailableBytes('/addons'), 4096);
+  });
+
+  it('NodeAddonFileSystem computes bavail * bsize via injected fsOps.statfs on existing directory', async () => {
+    const probedPaths: string[] = [];
+    const nodeFs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: (async (targetPath: Parameters<typeof fsPromises.statfs>[0]) => {
+          probedPaths.push(String(targetPath));
+          return { bavail: 1024, bsize: 4096 } as Awaited<ReturnType<typeof fsPromises.statfs>>;
+        }) as typeof fsPromises.statfs,
+      },
+    });
+
+    const bytes = await nodeFs.getAvailableBytes('/mnt/addons/staging');
+    assert.equal(bytes, 1024 * 4096);
+    assert.deepEqual(probedPaths, ['/mnt/addons/staging']);
+  });
+
+  it('NodeAddonFileSystem walks up ancestors on ENOENT and terminates safely at POSIX / and Windows C:/ roots', async () => {
+    const posixProbed: string[] = [];
+    const posixFs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: (async (targetPath: Parameters<typeof fsPromises.statfs>[0]) => {
+          const p = String(targetPath);
+          posixProbed.push(p);
+          if (p === '/mnt/data') {
+            return { bavail: 500, bsize: 1024 } as Awaited<ReturnType<typeof fsPromises.statfs>>;
+          }
+          const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }) as typeof fsPromises.statfs,
+      },
+    });
+
+    assert.equal(await posixFs.getAvailableBytes('/mnt/data/addons/staging/sub'), 500 * 1024);
+    assert.deepEqual(posixProbed, [
+      '/mnt/data/addons/staging/sub',
+      '/mnt/data/addons/staging',
+      '/mnt/data/addons',
+      '/mnt/data',
+    ]);
+
+    const posixRootProbed: string[] = [];
+    const posixRootMissingFs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: (async (targetPath: Parameters<typeof fsPromises.statfs>[0]) => {
+          posixRootProbed.push(String(targetPath));
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }) as typeof fsPromises.statfs,
+      },
+    });
+    assert.equal(await posixRootMissingFs.getAvailableBytes('/a/b'), null);
+    assert.deepEqual(posixRootProbed, ['/a/b', '/a', '/']);
+
+    const winProbed: string[] = [];
+    const winRootMissingFs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: (async (targetPath: Parameters<typeof fsPromises.statfs>[0]) => {
+          winProbed.push(String(targetPath));
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }) as typeof fsPromises.statfs,
+      },
+    });
+    assert.equal(await winRootMissingFs.getAvailableBytes('C:\\Users\\test\\addons'), null);
+    assert.deepEqual(winProbed, ['C:/Users/test/addons', 'C:/Users/test', 'C:/Users', 'C:/']);
+  });
+
+  it('NodeAddonFileSystem returns null when fsOps.statfs fails with ENOSYS/ENOTSUP or is unavailable', async () => {
+    const enosysFs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: (async () => {
+          const err = new Error('not implemented') as NodeJS.ErrnoException;
+          err.code = 'ENOSYS';
+          throw err;
+        }) as typeof fsPromises.statfs,
+      },
+    });
+    assert.equal(await enosysFs.getAvailableBytes('/addons'), null);
+
+    const missingStatfs = new NodeAddonFileSystem({
+      fsOps: {
+        statfs: undefined,
+      },
+    });
+    assert.equal(await missingStatfs.getAvailableBytes('/addons'), null);
+  });
+});

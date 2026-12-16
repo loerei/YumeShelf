@@ -1,8 +1,19 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { AddonError, isAddonError } from './errors.js';
+import { validateExternalExecutablePath } from './external-executable.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
-import { isStrictlyContained, resolveCrossPlatformPath, toPosixPath } from './path-utils.js';
-import { NOOP_LOGGER, safeLog, type AddonLogger } from './types.js';
+import {
+  dirnameCrossPlatform,
+  isStrictlyContained,
+  resolveCrossPlatformPath,
+  toPosixPath,
+} from './path-utils.js';
+import {
+  NOOP_LOGGER,
+  safeLog,
+  type AddonLogger,
+  type ExternalExecutableSpec,
+} from './types.js';
 
 export const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 
@@ -35,7 +46,9 @@ export interface CompanionSupervisorOptions {
 export interface CompanionLaunchRequest {
   readonly addonId: string;
   readonly addonDir: string;
-  readonly entryPoint: string;
+  readonly entryPoint?: string;
+  readonly externalExecutablePath?: string;
+  readonly externalExecutableSpec?: ExternalExecutableSpec;
   readonly args?: readonly string[];
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -106,49 +119,94 @@ export class CompanionSupervisor implements AsyncDisposable {
       return null;
     }
 
-    if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
-      throw new AddonError(
-        'COMPANION_EXEC_BLOCKED',
-        `Blocked raw batch/cmd companion entryPoint "${request.entryPoint}"`,
-        { operation: 'companion.launch', addonId: request.addonId }
+    let executablePath: string;
+    let defaultCwd: string;
+
+    if (!request.entryPoint) {
+      if (!request.externalExecutablePath) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_MISSING',
+          `Companion "${request.addonId}" requires an external executable path`,
+          { operation: 'companion.launch', addonId: request.addonId }
+        );
+      }
+      const externalExeReal = toPosixPath(
+        await validateExternalExecutablePath(
+          this.fs,
+          request.externalExecutablePath,
+          request.externalExecutableSpec
+        )
       );
+      executablePath = externalExeReal;
+      defaultCwd = dirnameCrossPlatform(externalExeReal);
+    } else {
+      if (BLOCKED_SCRIPT_EXT.test(request.entryPoint)) {
+        throw new AddonError(
+          'COMPANION_EXEC_BLOCKED',
+          `Blocked raw batch/cmd companion entryPoint "${request.entryPoint}"`,
+          { operation: 'companion.launch', addonId: request.addonId }
+        );
+      }
+
+      let addonDirReal: string;
+      let entryReal: string;
+      try {
+        addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
+        const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
+        entryReal = toPosixPath(await this.fs.realpath(candidate));
+      } catch (err) {
+        throw new AddonError(
+          'PATH_CONTAINMENT_VIOLATION',
+          `Failed to resolve companion entryPoint "${request.entryPoint}"`,
+          { operation: 'companion.launch', addonId: request.addonId },
+          { cause: err }
+        );
+      }
+
+      if (!isStrictlyContained(addonDirReal, entryReal)) {
+        throw new AddonError(
+          'PATH_CONTAINMENT_VIOLATION',
+          `Companion entryPoint "${request.entryPoint}" escapes addonDir`,
+          { operation: 'companion.launch', addonId: request.addonId }
+        );
+      }
+
+      if (
+        request.externalExecutableSpec &&
+        request.externalExecutableSpec.required !== false &&
+        !request.externalExecutablePath
+      ) {
+        throw new AddonError(
+          'EXTERNAL_EXECUTABLE_MISSING',
+          `Companion "${request.addonId}" requires an external executable path`,
+          { operation: 'companion.launch', addonId: request.addonId }
+        );
+      }
+
+      if (request.externalExecutablePath !== undefined) {
+        await validateExternalExecutablePath(
+          this.fs,
+          request.externalExecutablePath,
+          request.externalExecutableSpec
+        );
+      }
+
+      executablePath = entryReal;
+      defaultCwd = addonDirReal;
     }
 
-    let addonDirReal: string;
-    let entryReal: string;
-    try {
-      addonDirReal = toPosixPath(await this.fs.realpath(request.addonDir));
-      const candidate = resolveCrossPlatformPath(addonDirReal, request.entryPoint);
-      entryReal = toPosixPath(await this.fs.realpath(candidate));
-    } catch (err) {
-      throw new AddonError(
-        'PATH_CONTAINMENT_VIOLATION',
-        `Failed to resolve companion entryPoint "${request.entryPoint}"`,
-        { operation: 'companion.launch', addonId: request.addonId },
-        { cause: err }
-      );
-    }
-
-    if (!isStrictlyContained(addonDirReal, entryReal)) {
-      throw new AddonError(
-        'PATH_CONTAINMENT_VIOLATION',
-        `Companion entryPoint "${request.entryPoint}" escapes addonDir`,
-        { operation: 'companion.launch', addonId: request.addonId }
-      );
-    }
-
-    // Re-check disposed AFTER async realpath to prevent TOCTOU spawn after dispose()
+    // Re-check disposed AFTER async realpath/validation to prevent TOCTOU spawn after dispose()
     if (this.disposed) {
       return null;
     }
 
     let child: ChildProcess;
     try {
-      child = this.spawnFn(entryReal, request.args ?? [], {
+      child = this.spawnFn(executablePath, request.args ?? [], {
         shell: false,
         windowsHide: true,
         stdio: 'ignore',
-        cwd: request.cwd ?? addonDirReal,
+        cwd: request.cwd ?? defaultCwd,
         env: request.env,
       });
     } catch (err) {

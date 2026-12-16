@@ -27,6 +27,8 @@ type DetailTestElectronAPI = Pick<
   | 'uninstallAddon'
   | 'setAddonPinned'
   | 'setAddonAutoUpdate'
+  | 'pickAddonExternalExecutable'
+  | 'clearAddonExternalExecutable'
   | 'setGameAddonConfig'
   | 'getAddonDoc'
   | 'onAddonInstallProgress'
@@ -391,6 +393,8 @@ describe('AddonDetailView & AddonSettingsForm', () => {
       uninstallAddon: vi.fn(async () => ({ ok: true as const })),
       setAddonPinned: vi.fn(async (_id, pinned) => [{ ...alphaRecord, pinned }]),
       setAddonAutoUpdate: vi.fn(async (_id, autoUpdate) => [{ ...alphaRecord, autoUpdate }]),
+      pickAddonExternalExecutable: vi.fn(async () => ({ cancelled: true as const })),
+      clearAddonExternalExecutable: vi.fn(async () => [alphaRecord]),
       setGameAddonConfig: vi.fn(() => saveDeferred.promise),
       getAddonDoc: vi.fn(async () => '# Alpha Docs'),
       onAddonInstallProgress: vi.fn((cb) => {
@@ -797,5 +801,167 @@ describe('AddonDetailView & AddonSettingsForm', () => {
     expect(screen.getByTestId('addon-doc-license')).toHaveTextContent(
       'No license available for this add-on.'
     );
+  });
+
+  it('renders externalExecutable binding section with 260-char truncation + title, aria-disabled pending guard, and Clear -> Browse focus handoff', async () => {
+    const api: Pick<ElectronAPI, 'getAddonDoc' | 'openExternalUrl'> = {
+      getAddonDoc: vi.fn(async () => '# Readme'),
+      openExternalUrl: vi.fn(async () => ({ ok: true })),
+    };
+
+    const extManifest = makeManifest({
+      id: 'luna-ext',
+      name: 'LunaTranslator',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator Executable',
+        description: 'Select your local LunaTranslator.exe binary.',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+
+    // 1. Standard manifest without externalExecutable does not render section
+    const { rerender } = render(
+      <AddonDetailView
+        addonId="addon-alpha"
+        installedRecord={makeInstalled({ id: 'addon-alpha' })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+    expect(screen.queryByTestId('addon-external-exe-section')).not.toBeInTheDocument();
+
+    // 2. Installed add-on with required externalExecutable unbound shows warning badge
+    const onPick = vi.fn(async (_addonId: string) => true);
+    const onClear = vi.fn(async (_addonId: string) => true);
+    rerender(
+      <AddonDetailView
+        addonId="luna-ext"
+        installedRecord={makeInstalled({ id: 'luna-ext', manifest: extManifest })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onPickExternalExecutable={onPick}
+        onClearExternalExecutable={onClear}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+    const section = screen.getByTestId('addon-external-exe-section');
+    expect(section).toHaveTextContent('LunaTranslator Executable');
+    expect(section).toHaveTextContent('Select your local LunaTranslator.exe binary.');
+    const missingBadge = screen.getByTestId('addon-external-exe-missing');
+    expect(missingBadge).toHaveClass('addons-badge', 'is-warning');
+    expect(missingBadge).toHaveTextContent('Not configured');
+    expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('addon-external-exe-browse'));
+    expect(onPick).toHaveBeenCalledWith('luna-ext');
+
+    // 3. 260-char unbroken path renders with .addons-external-exe-path and title attribute + aria-disabled when pending
+    const longPath = `C:/Tools/${'VeryLongUnbrokenDirectorySegment'.repeat(8)}/LunaTranslator.exe`;
+    expect(longPath.length).toBeGreaterThanOrEqual(260);
+
+    rerender(
+      <AddonDetailView
+        addonId="luna-ext"
+        installedRecord={makeInstalled({
+          id: 'luna-ext',
+          manifest: extManifest,
+          externalExecutablePath: longPath,
+        })}
+        appVersion="2.10.0"
+        pendingAction="externalExe"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onPickExternalExecutable={onPick}
+        onClearExternalExecutable={onClear}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+    const pathEl = screen.getByTestId('addon-external-exe-path');
+    expect(pathEl).toHaveClass('addons-external-exe-path');
+    expect(pathEl).toHaveAttribute('title', longPath);
+    const browseBtn = screen.getByTestId('addon-external-exe-browse');
+    const clearBtn = screen.getByTestId('addon-external-exe-clear');
+    expect(browseBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(browseBtn).not.toBeDisabled();
+    expect(clearBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(clearBtn).not.toBeDisabled();
+
+    // Pending state blocks clicks
+    fireEvent.click(browseBtn);
+    fireEvent.click(clearBtn);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onClear).not.toHaveBeenCalled();
+
+    // 4. Clear -> Browse focus handoff when Clear succeeds and unmounts
+    rerender(
+      <AddonDetailView
+        addonId="luna-ext"
+        installedRecord={makeInstalled({
+          id: 'luna-ext',
+          manifest: extManifest,
+          externalExecutablePath: longPath,
+        })}
+        appVersion="2.10.0"
+        electronAPI={api}
+        strings={STRINGS}
+        onInstall={vi.fn(async () => null)}
+        onUninstall={vi.fn(async () => true)}
+        onTogglePin={vi.fn(async () => true)}
+        onToggleAutoUpdate={vi.fn(async () => true)}
+        onPickExternalExecutable={onPick}
+        onClearExternalExecutable={async (id) => {
+          await onClear(id);
+          rerender(
+            <AddonDetailView
+              addonId="luna-ext"
+              installedRecord={makeInstalled({ id: 'luna-ext', manifest: extManifest })}
+              appVersion="2.10.0"
+              electronAPI={api}
+              strings={STRINGS}
+              onInstall={vi.fn(async () => null)}
+              onUninstall={vi.fn(async () => true)}
+              onTogglePin={vi.fn(async () => true)}
+              onToggleAutoUpdate={vi.fn(async () => true)}
+              onPickExternalExecutable={onPick}
+              onClearExternalExecutable={onClear}
+              onSaveSettings={vi.fn(async () => true)}
+            />
+          );
+          return true;
+        }}
+        onSaveSettings={vi.fn(async () => true)}
+      />
+    );
+
+    const activeClearBtn = screen.getByTestId('addon-external-exe-clear');
+    activeClearBtn.focus();
+    expect(document.activeElement).toBe(activeClearBtn);
+
+    await act(async () => {
+      fireEvent.click(activeClearBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(onClear).toHaveBeenCalledWith('luna-ext');
+    expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
   });
 });

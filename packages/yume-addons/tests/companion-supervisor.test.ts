@@ -248,4 +248,105 @@ describe('CompanionSupervisor', () => {
     );
     await supervisor.dispose();
   });
+
+  it('supports direct-launch and wrapper dual execution modes for externalExecutable with strict validation', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/addons/wrap', { recursive: true });
+    await fs.writeFile('/addons/wrap/wrapper.exe', 'wrap');
+    await fs.mkdir('/external/luna', { recursive: true });
+    await fs.writeFile('/external/luna/LunaTranslator.exe', 'exe');
+    await fs.writeFile('/external/luna/evil.bat', '@echo off');
+    fs.addSymlink('/external/luna/link.exe', '/external/luna/evil.bat');
+
+    const calls: Array<{ cmd: string; args: readonly string[]; shell: boolean; cwd?: string }> = [];
+    const spawnedChildren: FakeChildProcess[] = [];
+    const supervisor = new CompanionSupervisor({
+      fs,
+      gracefulShutdownTimeoutMs: 10,
+      spawnFn: (cmd, args, opts) => {
+        calls.push({ cmd, args, shell: opts.shell, cwd: opts.cwd });
+        const child = new FakeChildProcess(400 + calls.length);
+        spawnedChildren.push(child);
+        return child as unknown as ChildProcess;
+      },
+      killTreeFn: () => {},
+    });
+
+    // Direct launch mode: entryPoint omitted, spawns externalExeReal with shell: false and cwd = dirname(exe)
+    await supervisor.launch('game-direct', {
+      addonId: 'luna',
+      addonDir: '/addons/luna',
+      externalExecutablePath: '/external/luna/LunaTranslator.exe',
+      externalExecutableSpec: { label: 'Luna', allowedFileNames: ['lunatranslator.exe'] },
+      args: ['--attach'],
+    });
+    assert.deepEqual(calls[0], {
+      cmd: '/external/luna/LunaTranslator.exe',
+      args: ['--attach'],
+      shell: false,
+      cwd: '/external/luna',
+    });
+
+    // Direct launch rejects missing path, .bat symlink, directory, and disallowed basename
+    await assert.rejects(
+      () => supervisor.launch('g1', { addonId: 'luna', addonDir: '/addons/luna' }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_MISSING'
+    );
+    await assert.rejects(
+      () =>
+        supervisor.launch('g2', {
+          addonId: 'luna',
+          addonDir: '/addons/luna',
+          externalExecutablePath: '/external/luna/link.exe',
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+    await assert.rejects(
+      () =>
+        supervisor.launch('g3', {
+          addonId: 'luna',
+          addonDir: '/addons/luna',
+          externalExecutablePath: '/external/luna',
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+    await assert.rejects(
+      () =>
+        supervisor.launch('g4', {
+          addonId: 'luna',
+          addonDir: '/addons/luna',
+          externalExecutablePath: '/external/luna/LunaTranslator.exe',
+          externalExecutableSpec: { label: 'Other', allowedFileNames: ['other.exe'] },
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_INVALID'
+    );
+
+    // Wrapper mode: enforces required externalExecutableSpec, validates path, and keeps entryPoint containment
+    await assert.rejects(
+      () =>
+        supervisor.launch('g5', {
+          addonId: 'wrap',
+          addonDir: '/addons/wrap',
+          entryPoint: 'wrapper.exe',
+          externalExecutableSpec: { label: 'Luna', required: true },
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'EXTERNAL_EXECUTABLE_MISSING'
+    );
+
+    await supervisor.launch('g6', {
+      addonId: 'wrap',
+      addonDir: '/addons/wrap',
+      entryPoint: 'wrapper.exe',
+      externalExecutablePath: '/external/luna/LunaTranslator.exe',
+      externalExecutableSpec: { label: 'Luna', allowedFileNames: ['LunaTranslator.exe'] },
+    });
+    assert.deepEqual(calls[1], {
+      cmd: '/addons/wrap/wrapper.exe',
+      args: [],
+      shell: false,
+      cwd: '/addons/wrap',
+    });
+
+    await supervisor.dispose();
+  });
 });

@@ -203,12 +203,14 @@ const iconPipeline = createIconPipeline({
 });
 
 const addonsDir = path.join(app.getPath('userData'), 'addons');
+const addonDataDir = path.join(app.getPath('userData'), 'addon-data');
 const addonCredentialVault = new AddonCredentialVault({
     safeStorage,
     credentialsFilePath: path.join(app.getPath('userData'), 'credentials.enc')
 });
 const addonHostService = new AddonHostService({
     addonsDir,
+    addonDataDir,
     appVersion: app.getVersion(),
     libraryState,
     playtimeSessionManager,

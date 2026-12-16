@@ -200,4 +200,24 @@ export class InstalledAddonStore {
       return this.saveEnvelope(updated);
     });
   }
+
+  async setExternalExecutablePath(
+    id: string,
+    exePath: string | null
+  ): Promise<InstalledAddonsEnvelope> {
+    return this.enqueue(async () => {
+      const current = await this.load();
+      const updated = current.addons.map((item) => {
+        if (item.id !== id) {
+          return item;
+        }
+        if (exePath === null) {
+          const { externalExecutablePath: _omit, ...rest } = item;
+          return rest;
+        }
+        return { ...item, externalExecutablePath: exePath };
+      });
+      return this.saveEnvelope(updated);
+    });
+  }
 }

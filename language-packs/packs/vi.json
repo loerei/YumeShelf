@@ -615,6 +615,8 @@
     "addons_auto_update_aria": "Tự động cập nhật {name}",
     "addons_uninstall": "Gỡ cài đặt",
     "addons_uninstalling": "Đang gỡ...",
+    "addons_uninstall_remove_data_label": "Xóa luôn dữ liệu tiện ích đã lưu (mô hình, bộ đệm, cài đặt)",
+    "addons_uninstall_remove_data_hint": "Để trống để giữ lại các mô hình và dữ liệu đã tải cho lần cài đặt sau.",
     "addons_local_badge": "Cục bộ",
     "addons_game_tab_empty": "Chưa có tiện ích nào được cài cho game này.",
     "addons_detail_placeholder": "Chọn một tiện ích để xem chi tiết và cài đặt.",
@@ -752,6 +754,12 @@
     "addons_task_error_generic": "Khởi chạy tác vụ thất bại: {error}",
     "addons_task_action_run_aria": "Chạy {action} ({addon})",
     "addons_task_started_toast": "Đã bắt đầu {action} cho {game}.",
-    "addons_task_missing_credentials_toast": "{addon} cần thông tin xác thực để chạy {action}."
+    "addons_task_missing_credentials_toast": "{addon} cần thông tin xác thực để chạy {action}.",
+    "addons_external_exe_browse": "Chọn tệp...",
+    "addons_external_exe_clear": "Xóa",
+    "addons_external_exe_not_configured": "Chưa cấu hình",
+    "addons_external_exe_optional_not_configured": "Chưa cấu hình (tùy chọn)",
+    "addons_toast_external_exe_failed": "Chọn tệp thực thi thất bại: {error}",
+    "addons_toast_external_exe_clear_failed": "Xóa tệp thực thi thất bại: {error}"
   }
 }

@@ -28,9 +28,12 @@ type AddonsTestElectronAPI = Pick<
   | 'listAddonsForGame'
   | 'installAddon'
   | 'importAddonArchive'
+  | 'hasAddonData'
   | 'uninstallAddon'
   | 'setAddonPinned'
   | 'setAddonAutoUpdate'
+  | 'pickAddonExternalExecutable'
+  | 'clearAddonExternalExecutable'
   | 'setGameAddonConfig'
   | 'removeGameAddonConfig'
   | 'onAddonInstallProgress'
@@ -124,9 +127,12 @@ function createMockAddonsApi(
         manifest: makeManifest({ id: 'local-custom', name: 'Local Custom Tool', version: '0.9.0' }),
       }),
     })),
+    hasAddonData: vi.fn(async () => false),
     uninstallAddon: vi.fn(async () => ({ ok: true as const })),
     setAddonPinned: vi.fn(async () => []),
     setAddonAutoUpdate: vi.fn(async () => []),
+    pickAddonExternalExecutable: vi.fn(async () => ({ cancelled: true as const })),
+    clearAddonExternalExecutable: vi.fn(async () => []),
     setGameAddonConfig: vi.fn(async (_gameKey: string, config: GameAddonConfig) => [config]),
     removeGameAddonConfig: vi.fn(async () => []),
     onAddonInstallProgress: vi.fn((cb) => {
@@ -571,6 +577,8 @@ describe('AddonsManagerModal', () => {
       );
 
       const list = await screen.findByTestId('addons-installed-list');
+      await screen.findByTestId('installed-row-addon-alpha');
+      await screen.findByTestId('installed-row-addon-beta');
       const rows = list.querySelectorAll<HTMLElement>('[data-testid^="installed-row-"]');
       expect(rows).toHaveLength(2);
       // Oldest (2026-01-05) first, newest (2026-03-10) second
@@ -1498,6 +1506,280 @@ describe('AddonsManagerModal', () => {
     expect(within(bgRow).queryByText('Local')).toBeNull();
     expect(within(localRow).getByText('Local')).toBeInTheDocument();
   });
+
+  it('guards duplicate Uninstall clicks while hasAddonData is pending and returns focus on Cancel and Escape', async () => {
+    const store = createUiRuntimeState();
+    const installedList = [
+      makeInstalled({
+        id: 'heavy-ocr',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        manifest: makeManifest({ id: 'heavy-ocr', name: 'Heavy OCR', version: '1.0.0' }),
+      }),
+    ];
+    const hasDataDeferred = createDeferred<boolean>();
+    const hasAddonData = vi.fn(() => hasDataDeferred.promise);
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => installedList),
+      hasAddonData,
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            initialTab="installed"
+            onClose={vi.fn()}
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const row = screen.getByTestId('installed-row-heavy-ocr');
+    const uninstallBtn = within(row).getByRole('button', { name: 'Uninstall' });
+    uninstallBtn.focus();
+    expect(document.activeElement).toBe(uninstallBtn);
+
+    // First click triggers hasAddonData probe; second click while pending is ignored
+    fireEvent.click(uninstallBtn);
+    expect(hasAddonData).toHaveBeenCalledTimes(1);
+    expect(uninstallBtn).toHaveAttribute('aria-disabled', 'true');
+    expect((uninstallBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(uninstallBtn);
+    expect(hasAddonData).toHaveBeenCalledTimes(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+
+    // Resolve hasAddonData -> true: confirmation dialog opens with unchecked removeData checkbox
+    await act(async () => {
+      hasDataDeferred.resolve(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs.length).toBe(2);
+    const confirmDialog = dialogs[1];
+    const checkbox = within(confirmDialog).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+
+    // Cancel via Cancel button -> uninstallAddon not called, focus returns to invoking Uninstall button
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getAllByRole('dialog').length).toBe(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(uninstallBtn);
+
+    // Re-open confirmation and dismiss via Escape -> uninstallAddon not called, focus returns to Uninstall button
+    hasAddonData.mockResolvedValueOnce(true);
+    await act(async () => {
+      fireEvent.click(uninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const confirmDialog2 = screen.getAllByRole('dialog')[1];
+    fireEvent.keyDown(confirmDialog2, { key: 'Escape' });
+    expect(screen.getAllByRole('dialog').length).toBe(1);
+    expect(api.uninstallAddon).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(uninstallBtn);
+  });
+
+  it('forwards removeData: true on confirm and transfers focus to neighbor row and then installed empty state', async () => {
+    const store = createUiRuntimeState();
+    const installedList = [
+      makeInstalled({
+        id: 'addon-first',
+        version: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        manifest: makeManifest({ id: 'addon-first', name: 'First Addon', version: '1.0.0' }),
+      }),
+      makeInstalled({
+        id: 'addon-second',
+        version: '1.0.0',
+        installedAt: '2026-01-02T00:00:00.000Z',
+        manifest: makeManifest({ id: 'addon-second', name: 'Second Addon', version: '1.0.0' }),
+      }),
+    ];
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => installedList),
+      hasAddonData: vi.fn(async () => true),
+    });
+
+    render(
+      <LibraryStateProvider store={store}>
+        <OverlayProvider>
+          <AddonsManagerModal
+            isOpen
+            initialTab="installed"
+            onClose={vi.fn()}
+            electronAPI={api}
+          />
+        </OverlayProvider>
+      </LibraryStateProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Uninstall first add-on with removeData checked -> focus moves to surviving neighbor (addon-second)
+    const firstUninstallBtn = within(screen.getByTestId('installed-row-addon-first')).getByRole(
+      'button',
+      { name: 'Uninstall' }
+    );
+    firstUninstallBtn.focus();
+    await act(async () => {
+      fireEvent.click(firstUninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const confirmDialog = screen.getAllByRole('dialog')[1];
+    const checkbox = within(confirmDialog).getByRole('checkbox') as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Uninstall' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(api.uninstallAddon).toHaveBeenCalledWith('addon-first', { removeData: true });
+    const secondUninstallBtn = within(screen.getByTestId('installed-row-addon-second')).getByRole(
+      'button',
+      { name: 'Uninstall' }
+    );
+    expect(document.activeElement).toBe(secondUninstallBtn);
+
+    // Uninstall last remaining add-on with checkbox unchecked -> calls uninstallAddon without removeData, focus moves to empty state
+    await act(async () => {
+      fireEvent.click(secondUninstallBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const confirmDialog2 = screen.getAllByRole('dialog')[1];
+    await act(async () => {
+      fireEvent.click(within(confirmDialog2).getByRole('button', { name: 'Uninstall' }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(api.uninstallAddon).toHaveBeenCalledWith('addon-second');
+    expect(document.activeElement).toBe(screen.getByTestId('addons-installed-empty'));
+  });
+
+  it('wires externalExecutable browse/clear in AddonDetailView and reports sanitized EXTERNAL_EXECUTABLE_INVALID errors while clearing pending state', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const showToast = vi.fn();
+
+    const extManifest = makeManifest({
+      id: 'luna-ext',
+      name: 'LunaTranslator',
+      strategy: 'companion',
+      externalExecutable: {
+        label: 'LunaTranslator Executable',
+        allowedFileNames: ['LunaTranslator.exe'],
+        required: true,
+      },
+    });
+    const unboundRecord = makeInstalled({ id: 'luna-ext', manifest: extManifest });
+    const boundRecord = makeInstalled({
+      id: 'luna-ext',
+      manifest: extManifest,
+      externalExecutablePath: 'C:/Tools/Luna/LunaTranslator.exe',
+    });
+
+    const pickDeferred = createDeferred<
+      | { readonly cancelled: true }
+      | { readonly cancelled: false; readonly path: string; readonly installed: InstalledAddonRecord[] }
+    >();
+
+    const { api } = createMockAddonsApi({
+      listInstalledAddons: vi.fn(async () => [unboundRecord]),
+      pickAddonExternalExecutable: vi
+        .fn()
+        .mockImplementationOnce(() => pickDeferred.promise)
+        .mockResolvedValueOnce({
+          cancelled: false as const,
+          path: 'C:/Tools/Luna/LunaTranslator.exe',
+          installed: [boundRecord],
+        }),
+      clearAddonExternalExecutable: vi.fn(async () => [unboundRecord]),
+    });
+
+    render(
+      <OverlayProvider>
+        <LibraryStateProvider>
+          <AddonsManagerModal
+            isOpen
+            onClose={vi.fn()}
+            initialTab="installed"
+            electronAPI={api}
+            showToast={showToast}
+          />
+        </LibraryStateProvider>
+      </OverlayProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open detail view for luna-ext
+    fireEvent.click(screen.getByTestId('installed-row-luna-ext'));
+    const browseBtn = screen.getByTestId('addon-external-exe-browse');
+
+    // 1. Trigger Browse -> enters pending aria-disabled state -> rejects with EXTERNAL_EXECUTABLE_INVALID
+    fireEvent.click(browseBtn);
+    expect(browseBtn).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => {
+      pickDeferred.reject(
+        new Error('EXTERNAL_EXECUTABLE_INVALID: Batch scripts (.bat/.cmd) are forbidden at C:\\Users\\Alice\\bad.bat')
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(browseBtn).toHaveAttribute('aria-disabled', 'false');
+    expect(showToast).toHaveBeenCalledWith(expect.stringContaining('EXTERNAL_EXECUTABLE_INVALID'));
+    expect(showToast).not.toHaveBeenCalledWith(expect.stringContaining('Alice'));
+    expect(screen.getByRole('alert')).toHaveTextContent('EXTERNAL_EXECUTABLE_INVALID');
+
+    // 2. Retry Browse -> succeeds and displays bound path
+    await act(async () => {
+      fireEvent.click(browseBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('addon-external-exe-path')).toHaveTextContent(
+      'C:/Tools/Luna/LunaTranslator.exe'
+    );
+
+    // 3. Clear -> unmounts Clear and hands focus to Browse
+    const clearBtn = screen.getByTestId('addon-external-exe-clear');
+    clearBtn.focus();
+    await act(async () => {
+      fireEvent.click(clearBtn);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('addon-external-exe-clear')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('addon-external-exe-browse'));
+  });
 });
 
 describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
@@ -1526,5 +1808,10 @@ describe('Stylesheet Contract: src/styles/addons.css & src/style.css', () => {
     expect(addonsCss).toContain('flex-shrink: 0;');
     expect(addonsCss).toContain('overflow-y: auto;');
     expect(addonsCss).toContain('scrollbar-gutter: stable;');
+    expect(addonsCss).toContain('.addons-external-exe-section');
+    expect(addonsCss).toContain('.addons-external-exe-row');
+    expect(addonsCss).toContain('.addons-external-exe-path');
+    expect(addonsCss).toContain('text-overflow: ellipsis;');
+    expect(addonsCss).toContain('white-space: nowrap;');
   });
 });

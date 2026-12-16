@@ -293,9 +293,12 @@ export interface ElectronAPI {
     listAddonsForGame: (gameKey: string) => Promise<GameAddonCompatibilityIpcEntry[]>;
     installAddon: (addonId: string) => Promise<InstalledAddonRecord>;
     importAddonArchive: () => Promise<AddonImportArchiveIpcResult>;
-    uninstallAddon: (addonId: string) => Promise<{ ok: true }>;
+    hasAddonData: (addonId: string) => Promise<boolean>;
+    uninstallAddon: (addonId: string, options?: UninstallAddonIpcOptions) => Promise<{ ok: true }>;
     setAddonPinned: (addonId: string, pinned: boolean) => Promise<InstalledAddonRecord[]>;
     setAddonAutoUpdate: (addonId: string, autoUpdate: boolean) => Promise<InstalledAddonRecord[]>;
+    pickAddonExternalExecutable: (addonId: string) => Promise<AddonPickExternalExecutableIpcResult>;
+    clearAddonExternalExecutable: (addonId: string) => Promise<InstalledAddonRecord[]>;
     setGameAddonConfig: (gameKey: string, config: GameAddonConfig) => Promise<GameAddonConfig[]>;
     removeGameAddonConfig: (gameKey: string, addonId: string) => Promise<GameAddonConfig[]>;
     getAddonDoc: (addonId: string, docType: AddonDocType) => Promise<string | null>;
@@ -372,6 +375,10 @@ export interface BergamotRuntimeStatus {
 
 export type AddonDocType = 'readme' | 'changelog' | 'license';
 
+export interface UninstallAddonIpcOptions {
+    readonly removeData?: boolean;
+}
+
 export interface AddonCredentialsStatusIpcResult {
     readonly persistenceMode: 'os-keychain' | 'session-memory';
     readonly configured: Record<string, boolean>;
@@ -402,6 +409,14 @@ export interface GameAddonCompatibilityIpcEntry {
 export type AddonImportArchiveIpcResult =
     | { readonly canceled: true }
     | { readonly canceled: false; readonly record: InstalledAddonRecord };
+
+export type AddonPickExternalExecutableIpcResult =
+    | { readonly cancelled: true }
+    | {
+          readonly cancelled: false;
+          readonly path: string;
+          readonly installed: InstalledAddonRecord[];
+      };
 
 export type AddonInstallProgressEvent =
     | {

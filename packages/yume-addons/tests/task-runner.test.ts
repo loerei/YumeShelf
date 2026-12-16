@@ -651,4 +651,103 @@ describe('TaskRunnerService', () => {
     assert.equal(terminal.status, 'completed');
     await runner.dispose();
   });
+
+  it('supports direct-launch and wrapper dual execution modes for externalExecutable with strict validation', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    await fs.mkdir('/addons/wrap-task', { recursive: true });
+    await fs.writeFile('/addons/wrap-task/wrapper.exe', 'wrap');
+    await fs.mkdir('/tools/ocr', { recursive: true });
+    await fs.writeFile('/tools/ocr/ocr-cli.exe', 'exe');
+    await fs.writeFile('/tools/ocr/evil.cmd', '@echo off');
+    fs.addSymlink('/tools/ocr/sneaky.exe', '/tools/ocr/evil.cmd');
+
+    const calls: Array<{ cmd: string; shell: boolean; cwd?: string }> = [];
+    let child!: MockChild;
+    const runner = new TaskRunnerService({
+      fs,
+      spawnFn: (cmd, _args, opts) => {
+        calls.push({ cmd, shell: opts.shell, cwd: opts.cwd });
+        child = createMockChild(9200 + calls.length);
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const events: AddonTaskEvent[] = [];
+    runner.onTaskEvent((ev) => events.push(ev));
+
+    // 1. Direct launch mode (entryPoint omitted)
+    runner.enqueue(
+      makeRequest({
+        addonId: 'ext-ocr',
+        addonDir: '/addons/ext-ocr',
+        entryPoint: undefined,
+        externalExecutablePath: '/tools/ocr/ocr-cli.exe',
+        externalExecutableSpec: { label: 'OCR', allowedFileNames: ['OCR-CLI.EXE'] },
+      })
+    );
+    await flushMicrotasks();
+    assert.deepEqual(calls[0], {
+      cmd: '/tools/ocr/ocr-cli.exe',
+      shell: false,
+      cwd: '/tools/ocr',
+    });
+    child.exitCode = 0;
+    child.emit('close', 0, null);
+    await flushMicrotasks();
+    assert.equal(events[events.length - 1].task.status, 'completed');
+
+    // 2. Direct launch rejects symlink -> .cmd with EXTERNAL_EXECUTABLE_INVALID
+    runner.enqueue(
+      makeRequest({
+        addonId: 'ext-ocr',
+        addonDir: '/addons/ext-ocr',
+        entryPoint: undefined,
+        externalExecutablePath: '/tools/ocr/sneaky.exe',
+      })
+    );
+    await flushMicrotasks();
+    const badTask = events[events.length - 1].task;
+    assert.equal(badTask.status, 'failed');
+    if (badTask.status === 'failed') {
+      assert.equal(badTask.errorCode, 'EXTERNAL_EXECUTABLE_INVALID');
+    }
+
+    // 3. Wrapper mode rejects missing required externalExecutablePath with EXTERNAL_EXECUTABLE_MISSING
+    runner.enqueue(
+      makeRequest({
+        addonId: 'wrap-task',
+        addonDir: '/addons/wrap-task',
+        entryPoint: 'wrapper.exe',
+        externalExecutableSpec: { label: 'OCR', required: true },
+      })
+    );
+    await flushMicrotasks();
+    const missingTask = events[events.length - 1].task;
+    assert.equal(missingTask.status, 'failed');
+    if (missingTask.status === 'failed') {
+      assert.equal(missingTask.errorCode, 'EXTERNAL_EXECUTABLE_MISSING');
+    }
+
+    // 4. Wrapper mode succeeds with valid externalExecutablePath and spawns contained entryPoint
+    runner.enqueue(
+      makeRequest({
+        addonId: 'wrap-task',
+        addonDir: '/addons/wrap-task',
+        entryPoint: 'wrapper.exe',
+        externalExecutablePath: '/tools/ocr/ocr-cli.exe',
+        externalExecutableSpec: { label: 'OCR', allowedFileNames: ['ocr-cli.exe'] },
+      })
+    );
+    await flushMicrotasks();
+    assert.deepEqual(calls[1], {
+      cmd: '/addons/wrap-task/wrapper.exe',
+      shell: false,
+      cwd: '/addons/wrap-task',
+    });
+    child.exitCode = 0;
+    child.emit('close', 0, null);
+    await flushMicrotasks();
+    assert.equal(events[events.length - 1].task.status, 'completed');
+    await runner.dispose();
+  });
 });

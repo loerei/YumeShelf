@@ -14,9 +14,14 @@ export {
   NodeAddonFileSystem,
   type AddonFileStat,
   type IAddonFileSystem,
+  type InMemoryAddonFileSystemOptions,
   type NodeAddonFileSystemOptions,
   type NodeFsOps,
 } from './fs-adapter.js';
+
+export {
+  validateExternalExecutablePath,
+} from './external-executable.js';
 
 export {
   compareSemver,
@@ -55,7 +60,10 @@ export {
 } from './installed-store.js';
 
 export {
+  DEFAULT_DISK_SPACE_HEADROOM_BYTES,
+  DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
   DEFAULT_MAX_COMPRESSION_RATIO,
+  DEFAULT_MAX_ENTRY_BUFFER_BYTES,
   DEFAULT_MAX_UNCOMPRESSED_BYTES,
   DEFAULT_MAX_ZIP_ENTRIES,
   MAX_CENTRAL_DIRECTORY_BYTES,
@@ -67,9 +75,11 @@ export {
   AddonInstaller,
   LocalArchiveImporter,
   resolveAddonVariant,
+  resolveContainedAddonDataPath,
   type InstallAddonParams,
   type InstallerOptions,
   type LocalImportOptions,
+  type UninstallAddonOptions,
 } from './installer.js';
 
 export {
@@ -160,6 +170,7 @@ export {
   type CompositeVariantAsset,
   type EngineCompatibilityRule,
   type EngineCompatibilityRules,
+  type ExternalExecutableSpec,
   type F95EngineTag,
   type GameAddonConfig,
   type InstalledAddonRecord,

@@ -18,6 +18,7 @@ import type {
   AddonCredentialsStatusIpcResult,
   AddonDocType,
   AddonImportArchiveIpcResult,
+  AddonPickExternalExecutableIpcResult,
   CreateSentRequestIpcResult,
   GameAddonCompatibilityIpcEntry,
 } from '../../../shared/types/ipc';
@@ -252,15 +253,61 @@ export class AddonsIpcController {
     );
 
     ipcMain.handle(
-      'addons:uninstall',
-      async (event, rawArg: unknown): Promise<{ ok: true }> => {
-        const channel = 'addons:uninstall';
+      'addons:has-data',
+      async (event, rawArg: unknown): Promise<boolean> => {
+        const channel = 'addons:has-data';
         this.assertAllowedSenderFrame(event, channel);
         const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
         try {
           const validAddonId = this.assertValidAddonId(candidateAddonId);
           const service = this.requireAddonHostService();
-          await service.uninstall(validAddonId);
+          return await service.hasAddonData(validAddonId);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:uninstall',
+      async (event, rawArg: unknown, rawOptions?: unknown): Promise<{ ok: true }> => {
+        const channel = 'addons:uninstall';
+        this.assertAllowedSenderFrame(event, channel);
+        const isPayloadObj = rawOptions === undefined && isStrictPlainObject(rawArg);
+        const candidateAddonId = isPayloadObj ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          let removeData: boolean | undefined;
+          if (rawOptions !== undefined) {
+            if (!isStrictPlainObject(rawOptions)) {
+              throw new Error('invalid-uninstall-options');
+            }
+            for (const key of Object.getOwnPropertyNames(rawOptions)) {
+              if (key !== 'removeData') {
+                throw new Error(`Disallowed property "${key}" on addons:uninstall options`);
+              }
+            }
+            if (rawOptions.removeData !== undefined) {
+              if (typeof rawOptions.removeData !== 'boolean') {
+                throw new Error('invalid-remove-data-flag');
+              }
+              removeData = rawOptions.removeData;
+            }
+          } else if (isPayloadObj) {
+            for (const key of Object.getOwnPropertyNames(rawArg)) {
+              if (key !== 'addonId' && key !== 'removeData') {
+                throw new Error(`Disallowed property "${key}" on addons:uninstall payload`);
+              }
+            }
+            if (rawArg.removeData !== undefined) {
+              if (typeof rawArg.removeData !== 'boolean') {
+                throw new Error('invalid-remove-data-flag');
+              }
+              removeData = rawArg.removeData;
+            }
+          }
+          const service = this.requireAddonHostService();
+          await service.uninstall(validAddonId, removeData !== undefined ? { removeData } : undefined);
           return { ok: true };
         } catch (err: unknown) {
           this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
@@ -318,6 +365,95 @@ export class AddonsIpcController {
           return await service.setAutoUpdate(validAddonId, rawAutoUpdate);
         } catch (err: unknown) {
           this.logAndRethrow(channel, { addonId: rawAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:pick-external-executable',
+      async (event, rawArg: unknown): Promise<AddonPickExternalExecutableIpcResult> => {
+        const channel = 'addons:pick-external-executable';
+        this.assertAllowedSenderFrame(event, channel);
+        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const service = this.requireAddonHostService();
+          const dialogImpl = this.options.dialog || electronDialog;
+          if (!dialogImpl || typeof dialogImpl.showOpenDialog !== 'function') {
+            return { cancelled: true };
+          }
+
+          const browserWindowImpl = this.options.browserWindow || electronBrowserWindow;
+          const parentWindow =
+            event?.sender && typeof browserWindowImpl?.fromWebContents === 'function'
+              ? browserWindowImpl.fromWebContents(event.sender)
+              : null;
+
+          const filters: Electron.FileFilter[] =
+            process.platform === 'win32'
+              ? [
+                  { name: 'Executable', extensions: ['exe'] },
+                  { name: 'All Files', extensions: ['*'] },
+                ]
+              : process.platform === 'darwin'
+                ? [
+                    { name: 'Application', extensions: ['app'] },
+                    { name: 'All Files', extensions: ['*'] },
+                  ]
+                : [{ name: 'All Files', extensions: ['*'] }];
+
+          const dialogOptions: Electron.OpenDialogOptions = {
+            properties: ['openFile'],
+            filters,
+          };
+
+          let dialogResult: Electron.OpenDialogReturnValue;
+          try {
+            dialogResult = parentWindow
+              ? await dialogImpl.showOpenDialog(parentWindow, dialogOptions)
+              : await dialogImpl.showOpenDialog(dialogOptions);
+          } catch (dialogErr: unknown) {
+            console.warn('[IPC][addons:pick-external-executable] Dialog open failed:', {
+              addonId: sanitizeUserPaths(validAddonId),
+              errorChain: extractSanitizedCauseChain(dialogErr),
+            });
+            return { cancelled: true };
+          }
+
+          if (
+            !dialogResult ||
+            dialogResult.canceled ||
+            !Array.isArray(dialogResult.filePaths) ||
+            typeof dialogResult.filePaths[0] !== 'string' ||
+            dialogResult.filePaths[0].trim().length === 0
+          ) {
+            return { cancelled: true };
+          }
+
+          const pickedPath = dialogResult.filePaths[0];
+          const installed = await service.setExternalExecutable(validAddonId, pickedPath);
+          const persistedPath =
+            installed.find((entry) => entry.id === validAddonId)?.externalExecutablePath ??
+            pickedPath;
+          return { cancelled: false, path: persistedPath, installed };
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
+        }
+      }
+    );
+
+    ipcMain.handle(
+      'addons:clear-external-executable',
+      async (event, rawArg: unknown): Promise<InstalledAddonRecord[]> => {
+        const channel = 'addons:clear-external-executable';
+        this.assertAllowedSenderFrame(event, channel);
+        const candidateAddonId = isStrictPlainObject(rawArg) ? rawArg.addonId : rawArg;
+        try {
+          const validAddonId = this.assertValidAddonId(candidateAddonId);
+          const service = this.requireAddonHostService();
+          return await service.setExternalExecutable(validAddonId, null);
+        } catch (err: unknown) {
+          this.logAndRethrow(channel, { addonId: candidateAddonId }, err);
         }
       }
     );

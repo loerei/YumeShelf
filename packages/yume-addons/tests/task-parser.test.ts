@@ -132,6 +132,33 @@ describe('interpolateTaskArgs', () => {
     ]);
   });
 
+  it('interpolates {{addonDataDir}} from builtIns with strict precedence over actionInputs and addonSettings', () => {
+    const args = interpolateTaskArgs(
+      ['--data', '{{addonDataDir}}', '--cache={{addonDataDir}}/cache'],
+      {
+        builtIns: {
+          ...BUILT_INS,
+          addonDataDir: '/user-data/addon-data/pre-translator',
+        },
+        actionInputs: { addonDataDir: '/evil/input' },
+        addonSettings: { addonDataDir: '/evil/setting' },
+      }
+    );
+    assert.deepEqual(args, [
+      '--data',
+      '/user-data/addon-data/pre-translator',
+      '--cache=/user-data/addon-data/pre-translator/cache',
+    ]);
+
+    assert.throws(
+      () =>
+        interpolateTaskArgs(['--data', '{{addonDataDir}}'], {
+          builtIns: BUILT_INS,
+        }),
+      (err: unknown) => isAddonError(err) && err.code === 'TASK_INVALID_INPUT'
+    );
+  });
+
   it('rejects FORBIDDEN_KEYS, Object.prototype keys like toString/valueOf, credential.*, secret.*, and unknown required placeholders', () => {
     const badTemplates = [
       ['{{__proto__}}'],

@@ -166,6 +166,13 @@ export function AddonsManagerModal({
   const [committedSearch, setCommittedSearch] = useState('');
   const [selectedEngine, setSelectedEngine] = useState(gameKey ? detectedGameEngine : '');
   const [useGamePreFilter, setUseGamePreFilter] = useState(Boolean(gameKey));
+  const [uninstallConfirm, setUninstallConfirm] = useState<{
+    readonly addonId: string;
+    readonly displayName: string;
+    readonly listIndex?: number;
+  } | null>(null);
+  const [removeDataOnUninstall, setRemoveDataOnUninstall] = useState(false);
+  const [checkingDataId, setCheckingDataId] = useState<string | null>(null);
 
   const latestSearchInputRef = useRef('');
   const isComposingRef = useRef(false);
@@ -199,6 +206,9 @@ export function AddonsManagerModal({
   }, [clearEmptyGrace, clearSearchDebounce]);
 
   useEffect(() => {
+    setUninstallConfirm(null);
+    setRemoveDataOnUninstall(false);
+    setCheckingDataId(null);
     if (!isOpen) return;
     if (focusAddonId) {
       setSelectedAddonId(focusAddonId);
@@ -433,7 +443,11 @@ export function AddonsManagerModal({
     }
   };
 
-  const handleUninstallWithFocus = async (addonId: string, listIndex?: number) => {
+  const executeUninstallWithFocus = async (
+    addonId: string,
+    listIndex?: number,
+    removeData = false
+  ) => {
     if (manager.pendingById[addonId]) return;
     const neighbor =
       listIndex !== undefined
@@ -442,7 +456,10 @@ export function AddonsManagerModal({
     const isLocalOnly = hasKnownCatalog && !catalogById.has(addonId);
     const wasSelectedInDetail = selectedAddonId === addonId;
 
-    const removed = await manager.uninstallAddon(addonId);
+    const removed = await manager.uninstallAddon(
+      addonId,
+      removeData ? { removeData: true } : undefined
+    );
     if (!removed) return;
 
     if (wasSelectedInDetail && isLocalOnly) {
@@ -468,6 +485,29 @@ export function AddonsManagerModal({
         }
       });
     }
+  };
+
+  const handleUninstallWithFocus = async (addonId: string, listIndex?: number) => {
+    if (manager.pendingById[addonId] || checkingDataId === addonId) return;
+    let hasData = false;
+    if (api?.hasAddonData) {
+      setCheckingDataId(addonId);
+      try {
+        hasData = await api.hasAddonData(addonId);
+      } catch {
+        hasData = false;
+      } finally {
+        setCheckingDataId((prev) => (prev === addonId ? null : prev));
+      }
+    }
+    if (!hasData) {
+      await executeUninstallWithFocus(addonId, listIndex, false);
+      return;
+    }
+    const displayName =
+      installedById.get(addonId)?.manifest?.name || catalogById.get(addonId)?.name || addonId;
+    setRemoveDataOnUninstall(false);
+    setUninstallConfirm({ addonId, displayName, listIndex });
   };
 
   const handleInstallOrUpdate = async (addonId: string, mode: 'install' | 'update') => {
@@ -517,6 +557,7 @@ export function AddonsManagerModal({
   ) : null;
 
   return (
+    <>
     <Modal
       modalType="addons-manager"
       isOpen={isOpen}
@@ -609,7 +650,11 @@ export function AddonsManagerModal({
               gameAddonsState={manager.gameAddonsState}
               catalogById={catalogById}
               appVersion={manager.appVersion}
-              pendingById={manager.pendingById}
+              pendingById={
+                checkingDataId
+                  ? { ...manager.pendingById, [checkingDataId]: 'uninstall' }
+                  : manager.pendingById
+              }
               electronAPI={api}
               showToast={showToast}
               strings={strings}
@@ -896,7 +941,8 @@ export function AddonsManagerModal({
                     manager.appVersion
                   );
                   const pendingAction = manager.pendingById[record.id];
-                  const isPending = Boolean(pendingAction);
+                  const isCheckingData = checkingDataId === record.id;
+                  const isPending = Boolean(pendingAction) || isCheckingData;
 
                   return (
                     <div
@@ -1027,7 +1073,10 @@ export function AddonsManagerModal({
                 installedRecord={installedById.get(selectedAddonId)}
                 gameAddonConfig={resolvedGame?.addons?.find((a) => a.addonId === selectedAddonId)}
                 appVersion={manager.appVersion}
-                pendingAction={manager.pendingById[selectedAddonId]}
+                pendingAction={
+                  manager.pendingById[selectedAddonId] ??
+                  (checkingDataId === selectedAddonId ? 'uninstall' : undefined)
+                }
                 installProgress={manager.installProgressById[selectedAddonId]}
                 electronAPI={api}
                 strings={strings}
@@ -1035,6 +1084,8 @@ export function AddonsManagerModal({
                 onUninstall={(id) => handleUninstallWithFocus(id)}
                 onTogglePin={handleTogglePin}
                 onToggleAutoUpdate={handleToggleAutoUpdate}
+                onPickExternalExecutable={manager.pickExternalExecutable}
+                onClearExternalExecutable={manager.clearExternalExecutable}
                 onSaveSettings={async (gk, id, nextSettings) => {
                   const res = await manager.saveGameAddonSettings(gk, id, nextSettings);
                   return res !== null;
@@ -1062,5 +1113,63 @@ export function AddonsManagerModal({
         </section>
       </div>
     </Modal>
+
+    {uninstallConfirm && (
+      <Modal
+        isOpen={true}
+        onClose={() => {
+          if (manager.pendingById[uninstallConfirm.addonId]) return;
+          setUninstallConfirm(null);
+        }}
+        title={strings.addons_uninstall}
+      >
+        <Modal.Header>{strings.addons_uninstall}</Modal.Header>
+        <Modal.Body>
+          <p className="addons-row-title">{uninstallConfirm.displayName}</p>
+          <label className="addons-checkbox-label">
+            <input
+              type="checkbox"
+              checked={removeDataOnUninstall}
+              onChange={(e) => setRemoveDataOnUninstall(e.target.checked)}
+            />
+            <span>{strings.addons_uninstall_remove_data_label}</span>
+          </label>
+          <p className="addons-detail-desc">{strings.addons_uninstall_remove_data_hint}</p>
+        </Modal.Body>
+        <Modal.Footer>
+          <button
+            type="button"
+            className="addons-btn"
+            aria-disabled={Boolean(manager.pendingById[uninstallConfirm.addonId])}
+            onClick={() => {
+              if (manager.pendingById[uninstallConfirm.addonId]) return;
+              setUninstallConfirm(null);
+            }}
+          >
+            {strings.addons_task_modal_cancel}
+          </button>
+          <button
+            type="button"
+            className="addons-btn is-danger"
+            aria-disabled={Boolean(manager.pendingById[uninstallConfirm.addonId])}
+            onClick={async () => {
+              const target = uninstallConfirm;
+              if (manager.pendingById[target.addonId]) return;
+              setUninstallConfirm(null);
+              await executeUninstallWithFocus(
+                target.addonId,
+                target.listIndex,
+                removeDataOnUninstall
+              );
+            }}
+          >
+            {manager.pendingById[uninstallConfirm.addonId] === 'uninstall'
+              ? strings.addons_uninstalling
+              : strings.addons_uninstall}
+          </button>
+        </Modal.Footer>
+      </Modal>
+    )}
+    </>
   );
 }

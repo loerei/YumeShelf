@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { Readable, Writable } from 'node:stream';
+import { dirnameCrossPlatform, toPosixPath } from './path-utils.js';
 
 export interface AddonFileStat {
   size: number;
@@ -30,6 +31,7 @@ export interface IAddonFileSystem {
   rmdir(dirPath: string): Promise<void>;
   rm(targetPath: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
   exists(targetPath: string): Promise<boolean>;
+  getAvailableBytes?(dirPath: string): Promise<number | null>;
 }
 
 export type NodeFsOps = Pick<
@@ -48,7 +50,9 @@ export type NodeFsOps = Pick<
   | 'rmdir'
   | 'rm'
   | 'access'
->;
+> & {
+  statfs?: typeof fsPromises.statfs;
+};
 
 export interface NodeAddonFileSystemOptions {
   readonly fsOps?: Partial<NodeFsOps>;
@@ -88,6 +92,7 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
       rmdir: fsPromises.rmdir,
       rm: fsPromises.rm,
       access: fsPromises.access,
+      statfs: fsPromises.statfs,
       ...options?.fsOps,
     };
     this.sleepFn = options?.sleepFn ?? defaultSleep;
@@ -207,6 +212,30 @@ export class NodeAddonFileSystem implements IAddonFileSystem {
       return false;
     }
   }
+
+  async getAvailableBytes(dirPath: string): Promise<number | null> {
+    if (typeof this.fsOps.statfs !== 'function') return null;
+    let current = toPosixPath(dirPath);
+    while (true) {
+      try {
+        const stats = await this.fsOps.statfs(current);
+        const available = Number(stats.bavail) * Number(stats.bsize);
+        return Number.isFinite(available) && available >= 0 ? available : null;
+      } catch (err) {
+        const code = getErrorCode(err);
+        if (code === 'ENOSYS' || code === 'ENOTSUP' || code === 'EOPNOTSUPP') {
+          return null;
+        }
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          const parent = dirnameCrossPlatform(current);
+          if (parent === current) return null;
+          current = parent;
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
 }
 
 type InMemoryNode =
@@ -252,11 +281,21 @@ function makeStat(node: InMemoryNode): AddonFileStat {
   };
 }
 
+export interface InMemoryAddonFileSystemOptions {
+  readonly availableBytes?: number | null;
+}
+
 export class InMemoryAddonFileSystem implements IAddonFileSystem {
   private readonly nodes = new Map<string, InMemoryNode>();
+  public availableBytes: number | null;
 
-  constructor() {
+  constructor(options?: InMemoryAddonFileSystemOptions) {
     this.nodes.set('/', { kind: 'dir', mtimeMs: Date.now() });
+    this.availableBytes = options?.availableBytes ?? null;
+  }
+
+  async getAvailableBytes(_dirPath: string): Promise<number | null> {
+    return this.availableBytes;
   }
 
   private ensureParentDir(normalizedPath: string): void {

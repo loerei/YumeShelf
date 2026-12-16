@@ -14,6 +14,7 @@ export {
   NodeAddonFileSystem,
   type AddonFileStat,
   type IAddonFileSystem,
+  type InMemoryAddonFileSystemOptions,
   type NodeAddonFileSystemOptions,
   type NodeFsOps,
 } from './fs-adapter.js';

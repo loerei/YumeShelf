@@ -16,6 +16,7 @@ import {
   SESSION_FILE_NAME,
   SSRFValidator,
   TaskRunnerService,
+  ZipExtractor,
   isAddonError,
   parseAddonManifest,
   type AddonManifest,
@@ -3202,5 +3203,60 @@ describe('AddonHostService persistent addon-data provisioning, env injection & u
     expect(await harness.service.hasAddonData('data-addon')).toBe(false);
 
     await harness.service.dispose();
+  });
+
+  it('honors localArchiveMaxUncompressedBytes during readEntryBuffer probing and extracts exactly once per importLocalArchive', async () => {
+    const validManifest = {
+      manifestVersion: 1,
+      id: 'heavy-local-addon',
+      name: 'Heavy Local Addon',
+      version: '1.0.0',
+      author: 'Tester',
+      description: 'Tests single-pass importLocalArchive and configurable cap',
+      engineCompatibility: ['Unity'],
+      category: 'utility',
+      strategy: 'launch-args',
+      launchArgs: ['--heavy'],
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(validManifest), 'utf8');
+    const payloadBytes = Buffer.alloc(256, 0x61);
+    const archiveBuf = buildZipBuffer([
+      { name: 'manifest.json', data: manifestBytes, method: 8 },
+      { name: 'weights.bin', data: payloadBytes, method: 0 },
+    ]);
+
+    // (a) Small cap rejects larger synthetic archive with ARCHIVE_LIMIT_EXCEEDED during readEntryBuffer probing
+    const smallCapHarness = createMemoryHarness({
+      localArchiveMaxUncompressedBytes: 64,
+    });
+    await smallCapHarness.memFs.mkdir('/archives', { recursive: true });
+    await smallCapHarness.memFs.writeFile('/archives/heavy.zip', archiveBuf);
+
+    await expect(
+      smallCapHarness.service.importLocalArchive('/archives/heavy.zip')
+    ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'ARCHIVE_LIMIT_EXCEEDED');
+    await smallCapHarness.service.dispose();
+
+    // (b) & (c) Raising cap allows importLocalArchive to succeed with exactly 1 ZipExtractor.extract call
+    const allowedHarness = createMemoryHarness({
+      localArchiveMaxUncompressedBytes: manifestBytes.length + payloadBytes.length + 1024,
+    });
+    await allowedHarness.memFs.mkdir('/archives', { recursive: true });
+    await allowedHarness.memFs.writeFile('/archives/heavy.zip', archiveBuf);
+
+    const extractSpy = vi.spyOn(ZipExtractor.prototype, 'extract');
+    try {
+      const record = await allowedHarness.service.importLocalArchive('/archives/heavy.zip');
+      expect(record.id).toBe('heavy-local-addon');
+      expect(record.version).toBe('1.0.0');
+      expect(extractSpy).toHaveBeenCalledTimes(1);
+      expect(await allowedHarness.memFs.exists('/addons/heavy-local-addon/manifest.json')).toBe(true);
+      expect(await allowedHarness.memFs.readFile('/addons/heavy-local-addon/weights.bin')).toEqual(
+        payloadBytes
+      );
+    } finally {
+      extractSpy.mockRestore();
+      await allowedHarness.service.dispose();
+    }
   });
 });

@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import {
   AddonError,
@@ -8,6 +7,7 @@ import {
   AddonRegistryClient,
   CompanionSupervisor,
   DEFAULT_FETCH_TIMEOUT_MS,
+  DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
   InstalledAddonStore,
   LocalArchiveImporter,
   NodeAddonFileSystem,
@@ -179,6 +179,7 @@ export interface AddonHostServiceOptions {
   readonly installedStore?: InstalledAddonStore;
   readonly installer?: AddonInstaller;
   readonly localArchiveImporter?: LocalArchiveImporter;
+  readonly localArchiveMaxUncompressedBytes?: number;
   readonly lifecycleEngine?: AddonLifecycleEngine;
   readonly companionSupervisor?: CompanionSupervisor;
   readonly taskRunner?: TaskRunnerService;
@@ -352,6 +353,7 @@ export class AddonHostService {
   private readonly registryClient: AddonRegistryClient;
   private readonly installedStore: InstalledAddonStore;
   private readonly installer: AddonInstaller;
+  private readonly localZipExtractor: ZipExtractor;
   private readonly localArchiveImporter: LocalArchiveImporter;
   private readonly lifecycleEngine: AddonLifecycleEngine;
   private readonly companionSupervisor: CompanionSupervisor;
@@ -421,6 +423,10 @@ export class AddonHostService {
       });
 
     const zipExtractor = new ZipExtractor(this.fs);
+    this.localZipExtractor = new ZipExtractor(this.fs, {
+      maxUncompressedBytes:
+        options.localArchiveMaxUncompressedBytes ?? DEFAULT_LOCAL_MAX_UNCOMPRESSED_BYTES,
+    });
     const progressAwareFetchFn = this.createProgressAwareFetch();
 
     this.installer =
@@ -434,7 +440,7 @@ export class AddonHostService {
 
     this.localArchiveImporter =
       options.localArchiveImporter ??
-      new LocalArchiveImporter(this.addonsDir, this.fs, zipExtractor, this.installedStore, {
+      new LocalArchiveImporter(this.addonsDir, this.fs, this.localZipExtractor, this.installedStore, {
         nowFn: this.nowFn,
         logger: this.logger,
       });
@@ -1197,59 +1203,30 @@ export class AddonHostService {
       throw new Error('Invalid archivePath');
     }
 
-    const normAddonsDir = this.addonsDir.replace(/\\/g, '/').replace(/\/+$/, '');
-    const stagingDir = `${normAddonsDir}/.import_probe_${crypto.randomUUID()}`;
-    const extractor = new ZipExtractor(this.fs);
-
-    let manifest: AddonManifest;
-    try {
-      await extractor.extract(archivePath, stagingDir, {
-        signal: this.disposeAbortController.signal,
+    const manifestBuf = await this.localZipExtractor.readEntryBuffer(archivePath, 'manifest.json', {
+      maxBytes: MAX_ADDON_DOC_BYTES,
+      signal: this.disposeAbortController.signal,
+    });
+    if (manifestBuf === null) {
+      throw new AddonError('MANIFEST_INVALID', 'Archive does not contain a root manifest.json', {
+        operation: 'importLocalArchive.readManifest',
       });
-
-      const manifestPath = `${stagingDir}/manifest.json`;
-      let manifestStat;
-      try {
-        manifestStat = await this.fs.stat(manifestPath);
-      } catch (statErr) {
-        if (getErrCode(statErr) === 'ENOENT') {
-          throw new AddonError(
-            'MANIFEST_INVALID',
-            'Archive does not contain a root manifest.json',
-            { operation: 'importLocalArchive.statManifest' },
-            { cause: statErr }
-          );
-        }
-        throw statErr;
-      }
-
-      if (!manifestStat.isFile() || manifestStat.size > MAX_ADDON_DOC_BYTES) {
-        throw new AddonError(
-          'ARCHIVE_LIMIT_EXCEEDED',
-          `Archive manifest.json must be a regular file <= ${MAX_ADDON_DOC_BYTES} bytes`,
-          { operation: 'importLocalArchive.statManifest', size: manifestStat.size }
-        );
-      }
-
-      const rawContent = await this.fs.readFile(manifestPath, 'utf8');
-      const text = typeof rawContent === 'string' ? rawContent : rawContent.toString('utf8');
-
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(text);
-      } catch (parseErr) {
-        throw new AddonError(
-          'MANIFEST_INVALID',
-          'Archive manifest.json is not valid JSON',
-          { operation: 'importLocalArchive.parseManifest' },
-          { cause: parseErr }
-        );
-      }
-
-      manifest = parseAddonManifest(parsedJson, { source: 'local' });
-    } finally {
-      await this.fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     }
+    const text = manifestBuf.toString('utf8');
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(text);
+    } catch (parseErr) {
+      throw new AddonError(
+        'MANIFEST_INVALID',
+        'Archive manifest.json is not valid JSON',
+        { operation: 'importLocalArchive.parseManifest' },
+        { cause: parseErr }
+      );
+    }
+
+    const manifest = parseAddonManifest(parsedJson, { source: 'local' });
 
     assertValidAddonId(manifest.id);
 

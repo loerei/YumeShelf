@@ -66,6 +66,20 @@ export {
 } from './doc-fetcher.js';
 
 export {
+  AddonCatalogCoordinator,
+  MAX_AUTO_UPDATE_CONCURRENCY,
+  MIGRATED_AUTO_INSTALL_ALLOWLIST,
+  type AddonCatalogCoordinatorOptions,
+  type AddonInstallProgressEvent,
+  type GameAddonCompatibilityEntry,
+  type IAddonCredentialClearPort,
+  type IAddonGameLibraryPort,
+  type IAddonTaskControlPort,
+  type ListCatalogResult,
+  type SyncCatalogResult,
+} from './catalog-coordinator.js';
+
+export {
   InstalledAddonStore,
   type InstalledAddonStoreOptions,
   type InstalledAddonsEnvelope,

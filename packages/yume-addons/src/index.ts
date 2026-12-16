@@ -80,6 +80,20 @@ export {
 } from './catalog-coordinator.js';
 
 export {
+  AddonSessionCoordinator,
+  MAX_RECOVERY_CONCURRENCY,
+  type AddonSessionCoordinatorOptions,
+  type EnqueueAddonTaskParams,
+  type GameLaunchAddonResult,
+  type GameLaunchContext,
+  type GameSessionTerminatedContext,
+  type GameVariantProfile,
+  type IAddonCredentialReadPort,
+  type IAddonSessionGamePort,
+  type SessionGameRecordView,
+} from './session-coordinator.js';
+
+export {
   InstalledAddonStore,
   type InstalledAddonStoreOptions,
   type InstalledAddonsEnvelope,

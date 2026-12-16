@@ -44,6 +44,7 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'normalizeGameDirPath',
       'resolveDefaultAddonDataDir',
       'AddonCatalogCoordinator',
+      'AddonSessionCoordinator',
     ] as const;
 
     for (const key of requiredExports) {
@@ -65,6 +66,8 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
     assert.equal(cjs.MAX_ADDON_DOC_BYTES, 1_048_576);
     assert.equal(esm.MAX_AUTO_UPDATE_CONCURRENCY, 3);
     assert.equal(cjs.MAX_AUTO_UPDATE_CONCURRENCY, 3);
+    assert.equal(esm.MAX_RECOVERY_CONCURRENCY, 16);
+    assert.equal(cjs.MAX_RECOVERY_CONCURRENCY, 16);
     assert.equal(esm.MIGRATED_AUTO_INSTALL_ALLOWLIST instanceof Set, true);
     assert.equal(cjs.MIGRATED_AUTO_INSTALL_ALLOWLIST instanceof Set, true);
     assert.equal(esm.MIGRATED_AUTO_INSTALL_ALLOWLIST.has('background-chromium'), true);

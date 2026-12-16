@@ -59,6 +59,12 @@ const BLOCKED_CREDENTIAL_ENV_EXACT = new Set([
   'ENV',
   'IFS',
   'OPENSSL_CONF',
+  'YUMESHELF_GAME_EXE',
+  'YUMESHELF_GAME_DIR',
+  'YUMESHELF_GAME_KEY',
+  'YUMESHELF_HOST_PID',
+  'YUMESHELF_ADDON_DATA_DIR',
+  'YUMESHELF_EXTERNAL_EXE',
 ]);
 
 export function isBlockedCredentialEnvVar(name: string): boolean {

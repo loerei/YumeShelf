@@ -67,9 +67,11 @@ export {
   AddonInstaller,
   LocalArchiveImporter,
   resolveAddonVariant,
+  resolveContainedAddonDataPath,
   type InstallAddonParams,
   type InstallerOptions,
   type LocalImportOptions,
+  type UninstallAddonOptions,
 } from './installer.js';
 
 export {

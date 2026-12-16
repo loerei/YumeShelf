@@ -483,6 +483,13 @@ describe('parseAddonManifest', () => {
       'ComSpec',
       'ELECTRON_RUN_AS_NODE',
       'OPENSSL_CONF',
+      'YUMESHELF_GAME_EXE',
+      'YUMESHELF_GAME_DIR',
+      'YUMESHELF_GAME_KEY',
+      'YUMESHELF_HOST_PID',
+      'YUMESHELF_ADDON_DATA_DIR',
+      'YUMESHELF_EXTERNAL_EXE',
+      'yumeshelf_addon_data_dir',
     ]) {
       assert.equal(
         isBlockedCredentialEnvVar(blocked),
@@ -517,7 +524,19 @@ describe('parseAddonManifest', () => {
     assert.equal(valid.credentialsSchema?.length, 2);
 
     // Blocked env vars in manifest
-    for (const badEnv of ['DYLD_LIBRARY_PATH', 'LD_AUDIT', 'PATHEXT', 'NODE_EXTRA_CA_CERTS', 'PATH']) {
+    for (const badEnv of [
+      'DYLD_LIBRARY_PATH',
+      'LD_AUDIT',
+      'PATHEXT',
+      'NODE_EXTRA_CA_CERTS',
+      'PATH',
+      'YUMESHELF_GAME_EXE',
+      'YUMESHELF_GAME_DIR',
+      'YUMESHELF_GAME_KEY',
+      'YUMESHELF_HOST_PID',
+      'YUMESHELF_ADDON_DATA_DIR',
+      'YUMESHELF_EXTERNAL_EXE',
+    ]) {
       assert.throws(
         () =>
           parseAddonManifest(

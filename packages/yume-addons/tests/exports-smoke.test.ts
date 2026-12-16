@@ -23,6 +23,7 @@ describe('@yumeshelf/addons dual-format exports smoke test', () => {
       'ZipExtractor',
       'AddonInstaller',
       'LocalArchiveImporter',
+      'resolveContainedAddonDataPath',
       'AddonLifecycleEngine',
       'CompanionSupervisor',
       'TaskRunnerService',

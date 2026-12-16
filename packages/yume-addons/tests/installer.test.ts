@@ -11,6 +11,7 @@ import {
   ZipExtractor,
   isAddonError,
   parseAddonManifest,
+  resolveContainedAddonDataPath,
   type AddonLogger,
   type AddonManifest,
 } from '../dist/index.js';
@@ -526,5 +527,81 @@ describe('AddonInstaller & LocalArchiveImporter', () => {
       () => installer.install(localOnlyManifest, { targetOs: 'win32', targetArch: 'x64' }),
       (err: unknown) => isAddonError(err) && err.code === 'MANIFEST_INVALID'
     );
+  });
+
+  it('resolveContainedAddonDataPath enforces ADDON_ID_PATTERN and strict containment', () => {
+    assert.equal(resolveContainedAddonDataPath('/user-data/addon-data/', 'luna-ocr'), '/user-data/addon-data/luna-ocr');
+    assert.equal(
+      resolveContainedAddonDataPath('C:\\Users\\demo\\addon-data\\', 'luna-ocr'),
+      'C:/Users/demo/addon-data/luna-ocr'
+    );
+
+    for (const badId of ['', '../escape', 'a/b', 'a\\b', '..hidden', 'UPPER', '-leading', 'a']) {
+      assert.throws(
+        () => resolveContainedAddonDataPath('/user-data/addon-data', badId),
+        (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION',
+        `Expected invalid id "${badId}" to throw PATH_CONTAINMENT_VIOLATION`
+      );
+    }
+    for (const badDir of ['', '   ', '/user-data/addon\0data']) {
+      assert.throws(
+        () => resolveContainedAddonDataPath(badDir, 'luna-ocr'),
+        (err: unknown) => isAddonError(err) && err.code === 'PATH_CONTAINMENT_VIOLATION'
+      );
+    }
+  });
+
+  it('preserves addon-data/<id>/ across remote and local upgrades and deletes it only when removeData is true', async () => {
+    const fs = new InMemoryAddonFileSystem();
+    const store = new InstalledAddonStore('/user-data/addons/installed.json', fs);
+    const addonDataDir = '/user-data/addon-data';
+    const v1Zip = buildZipBuffer([{ name: 'plugin.dll', data: Buffer.from('v1-bin') }]);
+    const v2Zip = buildZipBuffer([{ name: 'plugin.dll', data: Buffer.from('v2-bin') }]);
+    const v3Zip = buildZipBuffer([{ name: 'plugin.dll', data: Buffer.from('v3-local') }]);
+
+    let currentZip = v1Zip;
+    const installer = new AddonInstaller('/user-data/addons', fs, new ZipExtractor(fs), store, {
+      fetchFn: (async () => new Response(new Uint8Array(currentZip), { status: 200 })) as typeof fetch,
+      ssrfValidator: makePublicValidator(),
+    });
+    const importer = new LocalArchiveImporter('/user-data/addons', fs, new ZipExtractor(fs), store);
+
+    await installer.install(makeManifest(v1Zip, { id: 'heavy-tool', version: '1.0.0' }), {
+      currentAppVersion: '2.11.0',
+    });
+
+    const dataFile = `${addonDataDir}/heavy-tool/models/ocr.bin`;
+    await fs.mkdir(`${addonDataDir}/heavy-tool/models`, { recursive: true });
+    await fs.writeFile(dataFile, Buffer.from('persistent-weights'));
+
+    // Remote upgrade swaps addons/heavy-tool/ while preserving addon-data/heavy-tool/
+    currentZip = v2Zip;
+    await installer.install(makeManifest(v2Zip, { id: 'heavy-tool', version: '2.0.0' }), {
+      currentAppVersion: '2.11.0',
+    });
+    assert.equal(String(await fs.readFile('/user-data/addons/heavy-tool/plugin.dll', 'utf8')), 'v2-bin');
+    assert.equal(String(await fs.readFile(dataFile, 'utf8')), 'persistent-weights');
+
+    // Local archive upgrade also preserves addon-data/heavy-tool/
+    await fs.mkdir('/tmp', { recursive: true });
+    await fs.writeFile('/tmp/v3.zip', v3Zip);
+    await importer.importArchive('/tmp/v3.zip', makeManifest(v3Zip, { id: 'heavy-tool', version: '3.0.0' }), {
+      currentAppVersion: '2.11.0',
+    });
+    assert.equal(String(await fs.readFile('/user-data/addons/heavy-tool/plugin.dll', 'utf8')), 'v3-local');
+    assert.equal(String(await fs.readFile(dataFile, 'utf8')), 'persistent-weights');
+
+    // Default uninstall preserves addon-data/heavy-tool/
+    await installer.uninstall('heavy-tool', { addonDataDir });
+    assert.equal(await fs.exists('/user-data/addons/heavy-tool'), false);
+    assert.equal(await fs.exists(dataFile), true);
+
+    // Re-install and uninstall with removeData: true deletes addon-data/heavy-tool/
+    await installer.install(makeManifest(v2Zip, { id: 'heavy-tool', version: '2.0.0' }), {
+      currentAppVersion: '2.11.0',
+    });
+    await installer.uninstall('heavy-tool', { removeData: true, addonDataDir });
+    assert.equal(await fs.exists('/user-data/addons/heavy-tool'), false);
+    assert.equal(await fs.exists(`${addonDataDir}/heavy-tool`), false);
   });
 });

@@ -5,6 +5,7 @@ import { AddonError, isAddonError } from './errors.js';
 import { NodeAddonFileSystem, type IAddonFileSystem } from './fs-adapter.js';
 import { InstalledAddonStore } from './installed-store.js';
 import { compareSemver } from './manifest-parser.js';
+import { isStrictlyContained, toPosixPath } from './path-utils.js';
 import { DEFAULT_FETCH_TIMEOUT_MS, SSRFValidator, safeFetch } from './ssrf-validator.js';
 import {
   NOOP_LOGGER,
@@ -41,6 +42,11 @@ export interface LocalImportOptions {
   readonly nowFn?: () => number;
 }
 
+export interface UninstallAddonOptions {
+  readonly removeData?: boolean;
+  readonly addonDataDir?: string;
+}
+
 function normalizeDir(dirPath: string): string {
   return dirPath.replace(/\\/g, '/').replace(/\/+$/, '');
 }
@@ -57,6 +63,30 @@ function resolveContainedAddonPath(addonsDir: string, id: string): string {
   if (!target.startsWith(`${base}/`) || target.includes('..')) {
     throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Add-on path escapes addonsDir: "${id}"`, {
       operation: 'installer.containment',
+      addonId: id,
+    });
+  }
+  return target;
+}
+
+export function resolveContainedAddonDataPath(addonDataDir: string, id: string): string {
+  if (typeof addonDataDir !== 'string' || addonDataDir.trim().length === 0 || addonDataDir.includes('\0')) {
+    throw new AddonError('PATH_CONTAINMENT_VIOLATION', 'Invalid addonDataDir for path resolution', {
+      operation: 'installer.dataContainment',
+      addonId: id,
+    });
+  }
+  if (!ADDON_ID_PATTERN.test(id)) {
+    throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Invalid add-on id "${id}" for data path resolution`, {
+      operation: 'installer.dataContainment',
+      addonId: id,
+    });
+  }
+  const base = toPosixPath(addonDataDir);
+  const target = base.endsWith('/') ? `${base}${id}` : `${base}/${id}`;
+  if (!isStrictlyContained(base, target) || target.includes('..')) {
+    throw new AddonError('PATH_CONTAINMENT_VIOLATION', `Add-on data path escapes addonDataDir: "${id}"`, {
+      operation: 'installer.dataContainment',
       addonId: id,
     });
   }
@@ -410,9 +440,16 @@ export class AddonInstaller {
     }
   }
 
-  async uninstall(id: string): Promise<void> {
+  async uninstall(id: string, options?: UninstallAddonOptions): Promise<void> {
     const targetDir = resolveContainedAddonPath(this.addonsDir, id);
+    const dataDir =
+      options?.removeData === true && options.addonDataDir !== undefined
+        ? resolveContainedAddonDataPath(options.addonDataDir, id)
+        : undefined;
     await this.fs.rm(targetDir, { recursive: true, force: true });
+    if (dataDir !== undefined) {
+      await this.fs.rm(dataDir, { recursive: true, force: true });
+    }
     await this.installedStore.remove(id);
   }
 }

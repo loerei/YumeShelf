@@ -897,7 +897,14 @@ export class TaskRunnerService implements AsyncDisposable {
       outcome:
         | { status: 'completed' }
         | { status: 'cancelled' }
-        | { status: 'failed'; errorCode?: AddonErrorCode; errorMessage: string; cause?: unknown }
+        | {
+            status: 'failed';
+            errorCode?: AddonErrorCode;
+            errorMessage: string;
+            cause?: unknown;
+            exitCode?: number | null;
+            signal?: NodeJS.Signals | null;
+          }
     ): void => {
       if (entry.settled) {
         return;
@@ -946,6 +953,29 @@ export class TaskRunnerService implements AsyncDisposable {
       }
 
       this.recordRecent(terminal);
+      if (outcome.status === 'failed' && terminal.status === 'failed') {
+        const failedTerminal = terminal;
+        safeLog(this.logger, 'warn', 'Task execution failed', () => {
+          const sanitize = (text: string) => this.sanitizeText(text, entry);
+          const errDetails = extractSanitizedErrorDetails(outcome.cause, sanitize);
+          return {
+            operation: 'task.run',
+            taskId: failedTerminal.taskId,
+            addonId: failedTerminal.addonId,
+            actionId: failedTerminal.actionId,
+            gameKey: failedTerminal.gameKey,
+            runtime: 'native',
+            finishedAt: failedTerminal.finishedAt,
+            ...(failedTerminal.errorCode !== undefined
+              ? { errorCode: failedTerminal.errorCode }
+              : {}),
+            ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
+            ...(outcome.signal !== undefined ? { signal: outcome.signal } : {}),
+            error: failedTerminal.errorMessage,
+            ...errDetails,
+          };
+        });
+      }
       this.emitEvent({ seq: terminal.seq, task: terminal }, entry);
 
       if (!this.isDisposed) {
@@ -953,31 +983,218 @@ export class TaskRunnerService implements AsyncDisposable {
       }
     };
 
-    if (entry.cancelling || this.isDisposed) {
-      finalize({ status: 'cancelled' });
-      return;
-    }
-
-    const target = await this.resolveLaunchTarget(entry);
-    if (!target.ok) {
-      finalize(target.outcome);
-      return;
-    }
-
-    let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
-    if (request.resolveEnv) {
+    let abortingOnError = false;
+    try {
       if (entry.cancelling || this.isDisposed) {
         finalize({ status: 'cancelled' });
         return;
       }
+
+      const target = await this.resolveLaunchTarget(entry);
+      if (!target.ok) {
+        finalize(target.outcome);
+        return;
+      }
+
+      let mergedEnv: NodeJS.ProcessEnv | undefined = request.env;
+      if (request.resolveEnv) {
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        try {
+          const resolved = await request.resolveEnv();
+          entry.redactSecrets = createSecretRedactor(resolved.secretValues ?? []);
+          mergedEnv = {
+            ...(request.env ?? process.env),
+            ...resolved.env,
+          };
+        } catch (err) {
+          if (entry.cancelling || this.isDisposed) {
+            finalize({ status: 'cancelled' });
+            return;
+          }
+          finalize({
+            status: 'failed',
+            errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
+            errorMessage: err instanceof Error ? err.message : safeToString(err),
+            cause: err,
+          });
+          return;
+        }
+      }
+
+      // Unconditionally re-check cancellation / disposal after BOTH realpath() and resolveEnv()
+      if (entry.cancelling || this.isDisposed) {
+        finalize({ status: 'cancelled' });
+        return;
+      }
+
+      const parser = new LineBufferedProgressParser({
+        format: request.progressFormat,
+        progressRegex: request.progressRegex,
+      });
+
+      const isPosix = this.targetPlatform !== 'win32';
+      let child: ChildProcess;
       try {
-        const resolved = await request.resolveEnv();
-        entry.redactSecrets = createSecretRedactor(resolved.secretValues ?? []);
-        mergedEnv = {
-          ...(request.env ?? process.env),
-          ...resolved.env,
-        };
+        child = this.spawnFn(target.spawnCommand, target.spawnArgs, {
+          shell: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          cwd: request.cwd ?? target.defaultCwd,
+          env: mergedEnv,
+          ...(isPosix ? { detached: true } : {}),
+        });
       } catch (err) {
+        finalize({
+          status: 'failed',
+          errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
+          errorMessage: err instanceof Error ? err.message : safeToString(err),
+          cause: err,
+        });
+        return;
+      }
+
+      entry.child = child;
+
+      let stderrTail = Buffer.alloc(0);
+      const appendStderr = (chunk: Buffer | string) => {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+        if (buf.length === 0) return;
+        if (buf.length >= MAX_STDERR_TAIL_BYTES) {
+          stderrTail = Buffer.from(buf.subarray(buf.length - MAX_STDERR_TAIL_BYTES));
+          return;
+        }
+        const total = stderrTail.length + buf.length;
+        if (total <= MAX_STDERR_TAIL_BYTES) {
+          stderrTail = Buffer.concat([stderrTail, buf]);
+        } else {
+          const keepFromTail = MAX_STDERR_TAIL_BYTES - buf.length;
+          stderrTail = Buffer.concat([
+            stderrTail.subarray(stderrTail.length - keepFromTail),
+            buf,
+          ]);
+        }
+      };
+
+      const applyProgressUpdates = (updates: readonly { percent: number | null; step: string | null }[]) => {
+        if (entry.settled || abortingOnError || updates.length === 0) {
+          return;
+        }
+        let changed = false;
+        let nextPercent = entry.record.percent;
+        let nextStep = entry.record.step;
+
+        for (const u of updates) {
+          if (u.percent !== null && u.percent !== nextPercent) {
+            nextPercent = u.percent;
+            changed = true;
+          }
+          if (u.step !== null) {
+            const redactedStep = truncateTaskStep(
+              this.sanitizeText(u.step, entry),
+              MAX_TASK_STEP_CHARS
+            );
+            if (redactedStep !== nextStep) {
+              nextStep = redactedStep;
+              changed = true;
+            }
+          }
+        }
+
+        if (changed) {
+          entry.record = {
+            ...entry.record,
+            percent: nextPercent,
+            step: nextStep,
+          };
+          this.scheduleProgressEmit(entry);
+        }
+      };
+
+      const flushStdout = () => {
+        applyProgressUpdates(parser.flush());
+      };
+
+      child.on('error', (err: Error) => {
+        if (abortingOnError) {
+          entry.exitAbortController.abort();
+          return;
+        }
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        finalize({
+          status: 'failed',
+          errorCode: 'TASK_EXEC_BLOCKED',
+          errorMessage: err.message || 'Failed to spawn task process',
+          cause: err,
+        });
+      });
+
+      child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+        if (abortingOnError) {
+          entry.exitAbortController.abort();
+          return;
+        }
+        flushStdout();
+        if (entry.cancelling || this.isDisposed) {
+          finalize({ status: 'cancelled' });
+          return;
+        }
+        if (code === 0) {
+          finalize({ status: 'completed' });
+          return;
+        }
+        const stderrText = stderrTail.toString('utf8').trim();
+        const errorMessage =
+          stderrText.length > 0
+            ? stderrText
+            : `Task process exited with code ${code ?? 'null'}${signal ? ` (signal ${signal})` : ''}`;
+        finalize({
+          status: 'failed',
+          errorMessage,
+          exitCode: code,
+          signal,
+        });
+      });
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        applyProgressUpdates(parser.push(chunk));
+      });
+      child.stdout?.once('end', flushStdout);
+      child.stdout?.once('close', flushStdout);
+
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        appendStderr(chunk);
+      });
+    } catch (err) {
+      if (
+        !entry.settled &&
+        entry.child &&
+        entry.child.exitCode === null &&
+        entry.child.signalCode === null
+      ) {
+        abortingOnError = true;
+        this.clearThrottleTimer(entry);
+        try {
+          entry.child.once?.('close', () => entry.exitAbortController.abort());
+        } catch {
+          // Ignore broken EventEmitter handles during error cleanup
+        }
+        try {
+          entry.child.on?.('error', () => entry.exitAbortController.abort());
+        } catch {
+          // Ignore broken EventEmitter handles during error cleanup
+        }
+        await this.killChildProcessTree(
+          entry,
+          'Task killTreeFn threw during post-spawn error cleanup'
+        );
+      }
+      if (!entry.settled) {
         if (entry.cancelling || this.isDisposed) {
           finalize({ status: 'cancelled' });
           return;
@@ -988,145 +1205,8 @@ export class TaskRunnerService implements AsyncDisposable {
           errorMessage: err instanceof Error ? err.message : safeToString(err),
           cause: err,
         });
-        return;
       }
     }
-
-    // Unconditionally re-check cancellation / disposal after BOTH realpath() and resolveEnv()
-    if (entry.cancelling || this.isDisposed) {
-      finalize({ status: 'cancelled' });
-      return;
-    }
-
-    const isPosix = this.targetPlatform !== 'win32';
-    let child: ChildProcess;
-    try {
-      child = this.spawnFn(target.spawnCommand, target.spawnArgs, {
-        shell: false,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        cwd: request.cwd ?? target.defaultCwd,
-        env: mergedEnv,
-        ...(isPosix ? { detached: true } : {}),
-      });
-    } catch (err) {
-      finalize({
-        status: 'failed',
-        errorCode: isAddonError(err) ? err.code : 'TASK_EXEC_BLOCKED',
-        errorMessage: err instanceof Error ? err.message : safeToString(err),
-        cause: err,
-      });
-      return;
-    }
-
-    entry.child = child;
-
-    const parser = new LineBufferedProgressParser({
-      format: request.progressFormat,
-      progressRegex: request.progressRegex,
-    });
-
-    let stderrTail = Buffer.alloc(0);
-    const appendStderr = (chunk: Buffer | string) => {
-      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-      if (buf.length === 0) return;
-      if (buf.length >= MAX_STDERR_TAIL_BYTES) {
-        stderrTail = Buffer.from(buf.subarray(buf.length - MAX_STDERR_TAIL_BYTES));
-        return;
-      }
-      const total = stderrTail.length + buf.length;
-      if (total <= MAX_STDERR_TAIL_BYTES) {
-        stderrTail = Buffer.concat([stderrTail, buf]);
-      } else {
-        const keepFromTail = MAX_STDERR_TAIL_BYTES - buf.length;
-        stderrTail = Buffer.concat([
-          stderrTail.subarray(stderrTail.length - keepFromTail),
-          buf,
-        ]);
-      }
-    };
-
-    const applyProgressUpdates = (updates: readonly { percent: number | null; step: string | null }[]) => {
-      if (entry.settled || updates.length === 0) {
-        return;
-      }
-      let changed = false;
-      let nextPercent = entry.record.percent;
-      let nextStep = entry.record.step;
-
-      for (const u of updates) {
-        if (u.percent !== null && u.percent !== nextPercent) {
-          nextPercent = u.percent;
-          changed = true;
-        }
-        if (u.step !== null) {
-          const redactedStep = truncateTaskStep(
-            this.sanitizeText(u.step, entry),
-            MAX_TASK_STEP_CHARS
-          );
-          if (redactedStep !== nextStep) {
-            nextStep = redactedStep;
-            changed = true;
-          }
-        }
-      }
-
-      if (changed) {
-        entry.record = {
-          ...entry.record,
-          percent: nextPercent,
-          step: nextStep,
-        };
-        this.scheduleProgressEmit(entry);
-      }
-    };
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      applyProgressUpdates(parser.push(chunk));
-    });
-
-    const flushStdout = () => {
-      applyProgressUpdates(parser.flush());
-    };
-    child.stdout?.once('end', flushStdout);
-    child.stdout?.once('close', flushStdout);
-
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      appendStderr(chunk);
-    });
-
-    child.on('error', (err: Error) => {
-      if (entry.cancelling || this.isDisposed) {
-        finalize({ status: 'cancelled' });
-        return;
-      }
-      finalize({
-        status: 'failed',
-        errorCode: 'TASK_EXEC_BLOCKED',
-        errorMessage: err.message || 'Failed to spawn task process',
-      });
-    });
-
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      flushStdout();
-      if (entry.cancelling || this.isDisposed) {
-        finalize({ status: 'cancelled' });
-        return;
-      }
-      if (code === 0) {
-        finalize({ status: 'completed' });
-        return;
-      }
-      const stderrText = stderrTail.toString('utf8').trim();
-      const errorMessage =
-        stderrText.length > 0
-          ? stderrText
-          : `Task process exited with code ${code ?? 'null'}${signal ? ` (signal ${signal})` : ''}`;
-      finalize({
-        status: 'failed',
-        errorMessage,
-      });
-    });
   }
 
   private scheduleProgressEmit(entry: ActiveEntry): void {

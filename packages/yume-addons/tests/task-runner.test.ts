@@ -750,4 +750,658 @@ describe('TaskRunnerService', () => {
     assert.equal(events[events.length - 1].task.status, 'completed');
     await runner.dispose();
   });
+
+  it('short-circuits after first realpath() cancellation without calling second realpath() or spawnFn', async () => {
+    const fs = await makeSeededFs();
+    const firstRealpathEntered = createDeferred<void>();
+    const firstRealpathGate = createDeferred<string>();
+    let realpathCalls = 0;
+    const origRealpath = fs.realpath.bind(fs);
+    fs.realpath = async (p: string) => {
+      realpathCalls += 1;
+      if (realpathCalls === 1) {
+        firstRealpathEntered.resolve();
+        return firstRealpathGate.promise;
+      }
+      return origRealpath(p);
+    };
+
+    let spawnCount = 0;
+    const runner = new TaskRunnerService({
+      fs,
+      spawnFn: () => {
+        spawnCount += 1;
+        return createMockChild() as unknown as ChildProcess;
+      },
+    });
+
+    const terminalDeferred = createDeferred<AddonTaskRecord>();
+    runner.onTaskEvent((ev) => {
+      if (ev.task.status === 'completed' || ev.task.status === 'failed' || ev.task.status === 'cancelled') {
+        terminalDeferred.resolve(ev.task);
+      }
+    });
+
+    try {
+      const task = runner.enqueue(makeRequest({ resolveEnv: undefined }));
+      await firstRealpathEntered.promise;
+      await runner.cancel(task.taskId);
+      firstRealpathGate.resolve('/addons/translator');
+      const terminal = await terminalDeferred.promise;
+
+      assert.equal(realpathCalls, 1);
+      assert.equal(spawnCount, 0);
+      assert.equal(terminal.status, 'cancelled');
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it('emits centralized structured failure logs with sanitized causeCode, stack, causeChain, exitCode/signal, and non-blocking logger isolation', async () => {
+    const FIXED_NOW = 1_700_000_000_123;
+    const redactUser = (line: string) => line.replace(/C:\\Users\\alice/gi, '<USER_DIR>');
+
+    // 1. Pre-resolveEnv realpath EACCES failure
+    {
+      const fs = await makeSeededFs();
+      const origRealpath = fs.realpath.bind(fs);
+      fs.realpath = async (p: string) => {
+        if (p.includes('translator')) {
+          const eacces = Object.assign(
+            new Error('EACCES: permission denied, realpath C:\\Users\\alice\\addons\\translator'),
+            { code: 'EACCES' }
+          );
+          throw eacces;
+        }
+        return origRealpath(p);
+      };
+
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => createMockChild() as unknown as ChildProcess,
+      });
+
+      const terminalDeferred = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled') {
+          terminalDeferred.resolve(ev.task);
+        }
+      });
+
+      try {
+        const task = runner.enqueue(makeRequest({ env: {} }));
+        const terminal = await terminalDeferred.promise;
+        assert.equal(terminal.status, 'failed');
+
+        const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+        assert.ok(failLog && failLog.meta);
+        assert.equal(failLog.meta.operation, 'task.run');
+        assert.equal(failLog.meta.taskId, task.taskId);
+        assert.equal(failLog.meta.addonId, 'rpgm-pre-translator');
+        assert.equal(failLog.meta.actionId, 'pre-translate');
+        assert.equal(failLog.meta.gameKey, 'f95:100');
+        assert.equal(failLog.meta.runtime, 'native');
+        assert.equal(failLog.meta.errorCode, 'PATH_CONTAINMENT_VIOLATION');
+        assert.equal(failLog.meta.causeCode, 'EACCES');
+        assert.equal(failLog.meta.finishedAt, FIXED_NOW);
+        assert.equal(typeof failLog.meta.stack, 'string');
+        assert.ok(String(failLog.meta.error).includes('<USER_DIR>'));
+        assert.ok(!JSON.stringify(failLog.meta).includes('alice'));
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 2. Post-resolveEnv throwing spawnFn: (a) cyclic & 7-deep cause chain + inner [EACCES] + unstringifiable, (b) AddonError omits causeCode
+    {
+      const fs = await makeSeededFs();
+      const secret = 'sk-live+key/999';
+      const encodedSecret = encodeURIComponent(secret);
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+
+      let spawnCall = 0;
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          spawnCall += 1;
+          if (spawnCall === 1) {
+            // 7-deep cause chain ending in null-prototype unstringifiable object + inner Error with code EACCES
+            const unstringifiable = Object.create(null) as Record<string, unknown>;
+            const c6 = new Error(`c6 ${secret}`, { cause: unstringifiable });
+            const c5 = new Error(`c5 ${encodedSecret}`, { cause: c6 });
+            const c4 = new Error(`c4 C:\\Users\\alice\\deep`, { cause: c5 });
+            const c3 = new Error(`c3 ${secret}`, { cause: c4 });
+            const c2 = Object.assign(new Error(`inner denied ${encodedSecret} at C:\\Users\\alice`), {
+              code: 'EACCES',
+              cause: c3,
+            });
+            const c1 = new Error(`mid ${secret}`, { cause: c2 });
+            const outer = new Error(`spawn failed ${secret} ${encodedSecret} C:\\Users\\alice\\bin`, {
+              cause: c1,
+            });
+            throw outer;
+          }
+          if (spawnCall === 2) {
+            // Cyclic cause chain
+            const inner = new Error(`cyclic inner ${secret}`);
+            const outer = new Error(`cyclic outer ${encodedSecret}`, { cause: inner });
+            (inner as { cause?: unknown }).cause = outer;
+            throw outer;
+          }
+          // AddonError thrown by spawnFn
+          throw new AddonError('TASK_EXEC_BLOCKED', `addon blocked ${secret}`);
+        },
+      });
+
+      const terminals: AddonTaskRecord[] = [];
+      const allDone = createDeferred<void>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled') {
+          terminals.push(ev.task);
+          if (terminals.length === 3) {
+            allDone.resolve();
+          }
+        }
+      });
+
+      try {
+        const resolveEnv = async () => ({ env: { API_KEY: secret }, secretValues: [secret] });
+        runner.enqueue(makeRequest({ actionId: 'deep-cause', env: {}, resolveEnv }));
+        runner.enqueue(makeRequest({ actionId: 'cyclic-cause', env: {}, resolveEnv }));
+        runner.enqueue(makeRequest({ actionId: 'addon-err', env: {}, resolveEnv }));
+        await allDone.promise;
+
+        assert.equal(warnings.length, 3);
+
+        // Deep cause chain assertions
+        const deepMeta = warnings[0].meta!;
+        assert.equal(deepMeta.finishedAt, FIXED_NOW);
+        assert.ok(Array.isArray(deepMeta.causeChain));
+        const deepChain = deepMeta.causeChain as readonly string[];
+        assert.equal(deepChain.length, 5);
+        assert.ok(deepChain.some((entry) => entry.includes('[EACCES]')));
+        const deepJson = JSON.stringify(deepMeta);
+        assert.ok(!deepJson.includes(secret));
+        assert.ok(!deepJson.includes(encodedSecret));
+        assert.ok(!deepJson.includes('alice'));
+        assert.ok(String(deepMeta.error).includes('[REDACTED]'));
+        assert.ok(String(deepMeta.error).includes('<USER_DIR>'));
+        assert.ok(String(deepMeta.stack).includes('[REDACTED]'));
+        assert.ok(String(deepMeta.stack).includes('<USER_DIR>'));
+        assert.ok(deepChain.some((entry) => entry.includes('[REDACTED]')));
+        assert.ok(deepChain.some((entry) => entry.includes('<USER_DIR>')));
+
+        // Cyclic cause chain terminates cleanly
+        const cyclicMeta = warnings[1].meta!;
+        assert.equal(cyclicMeta.finishedAt, FIXED_NOW);
+        assert.ok(Array.isArray(cyclicMeta.causeChain));
+        assert.equal((cyclicMeta.causeChain as readonly string[]).length, 1);
+        const cyclicJson = JSON.stringify(cyclicMeta);
+        assert.ok(!cyclicJson.includes(secret));
+        assert.ok(!cyclicJson.includes(encodedSecret));
+
+        // AddonError preserves errorCode and omits causeCode
+        const addonMeta = warnings[2].meta!;
+        assert.equal(addonMeta.errorCode, 'TASK_EXEC_BLOCKED');
+        assert.equal(addonMeta.causeCode, undefined);
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 3. Post-resolveEnv non-zero close(1, null) stderr failure
+    {
+      const fs = await makeSeededFs();
+      const secret = 'sk-live+key/999';
+      const encodedSecret = encodeURIComponent(secret);
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+      let child!: MockChild;
+
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          child = createMockChild(7100);
+          return child as unknown as ChildProcess;
+        },
+      });
+
+      const terminalDeferred = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled') {
+          terminalDeferred.resolve(ev.task);
+        }
+      });
+
+      try {
+        runner.enqueue(
+          makeRequest({
+            env: {},
+            resolveEnv: async () => ({ env: { API_KEY: secret }, secretValues: [secret] }),
+          })
+        );
+        await flushMicrotasks();
+        child.stderr.write(`Fatal at C:\\Users\\alice with ${secret} and ${encodedSecret}\n`);
+        child.exitCode = 1;
+        child.emit('close', 1, null);
+        const terminal = await terminalDeferred.promise;
+        assert.equal(terminal.status, 'failed');
+
+        const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+        assert.ok(failLog && failLog.meta);
+        assert.equal(failLog.meta.exitCode, 1);
+        assert.equal(failLog.meta.signal, null);
+        assert.equal(failLog.meta.finishedAt, FIXED_NOW);
+        const errStr = String(failLog.meta.error);
+        assert.ok(errStr.includes('[REDACTED]'));
+        assert.ok(errStr.includes('<USER_DIR>'));
+        assert.ok(!errStr.includes(secret));
+        assert.ok(!errStr.includes(encodedSecret));
+        assert.ok(!errStr.includes('alice'));
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // 4. Non-blocking throwing logger.warn isolation
+    {
+      const fs = await makeSeededFs();
+      let spawnedCount = 0;
+      let secondChild!: MockChild;
+      const runner = new TaskRunnerService({
+        fs,
+        logger: {
+          warn: () => {
+            throw new Error('logger.warn exploded');
+          },
+        },
+        spawnFn: () => {
+          spawnedCount += 1;
+          if (spawnedCount === 1) {
+            throw new Error('first failed');
+          }
+          secondChild = createMockChild(7102);
+          return secondChild as unknown as ChildProcess;
+        },
+      });
+
+      const t1Done = createDeferred<AddonTaskRecord>();
+      const t2Done = createDeferred<AddonTaskRecord>();
+      const t2Spawned = createDeferred<void>();
+      let firstTaskId = '';
+      let secondTaskId = '';
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'failed' && ev.task.taskId === firstTaskId) {
+          t1Done.resolve(ev.task);
+        }
+        if (ev.task.status === 'running' && ev.task.taskId === secondTaskId) {
+          t2Spawned.resolve();
+        }
+        if (ev.task.status === 'completed' && ev.task.taskId === secondTaskId) {
+          t2Done.resolve(ev.task);
+        }
+      });
+
+      try {
+        const t1 = runner.enqueue(makeRequest({ actionId: 'fail-first', env: {} }));
+        firstTaskId = t1.taskId;
+        const t2 = runner.enqueue(makeRequest({ actionId: 'ok-second', env: {} }));
+        secondTaskId = t2.taskId;
+
+        const r1 = await t1Done.promise;
+        assert.equal(r1.status, 'failed');
+        await t2Spawned.promise;
+        await flushMicrotasks();
+        secondChild.exitCode = 0;
+        secondChild.emit('close', 0, null);
+        const r2 = await t2Done.promise;
+        assert.equal(r2.status, 'completed');
+      } finally {
+        await runner.dispose();
+      }
+    }
+  });
+
+  it('catches pre-spawn LineBufferedProgressParser invalid regex in outer try/catch without spawning and advances FIFO queue', async () => {
+    const fs = await makeSeededFs();
+    const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+    const spawnedArgs: Array<readonly string[]> = [];
+    const childrenByArgs = new Map<string, MockChild>();
+
+    const runner = new TaskRunnerService({
+      fs,
+      redactOutput: (line) => line.replace(/RegExp|LineBufferedProgressParser/gi, '<REDACTED_FRAME>'),
+      logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+      spawnFn: (_cmd, args) => {
+        spawnedArgs.push(args);
+        const c = createMockChild(7150 + spawnedArgs.length);
+        childrenByArgs.set(args.join(' '), c);
+        return c as unknown as ChildProcess;
+      },
+    });
+
+    const t1Done = createDeferred<AddonTaskRecord>();
+    const t2Done = createDeferred<AddonTaskRecord>();
+    const t2Running = createDeferred<void>();
+    runner.onTaskEvent((ev) => {
+      if (ev.task.actionId === 'bad-regex' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+        t1Done.resolve(ev.task);
+      }
+      if (ev.task.actionId === 'next-ok' && ev.task.status === 'running') {
+        t2Running.resolve();
+      }
+      if (ev.task.actionId === 'next-ok' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+        t2Done.resolve(ev.task);
+      }
+    });
+
+    try {
+      runner.enqueue(
+        makeRequest({
+          actionId: 'bad-regex',
+          args: ['--bad-regex'],
+          progressFormat: 'regex',
+          progressRegex: '[',
+          env: {},
+        })
+      );
+      runner.enqueue(
+        makeRequest({
+          actionId: 'next-ok',
+          args: ['--next-ok'],
+          progressFormat: 'json-stream',
+          env: {},
+        })
+      );
+
+      const r1 = await t1Done.promise;
+      assert.equal(r1.status, 'failed');
+      if (r1.status === 'failed') {
+        assert.equal(r1.errorCode, 'TASK_EXEC_BLOCKED');
+      }
+
+      await t2Running.promise;
+      await flushMicrotasks();
+      assert.equal(
+        spawnedArgs.filter((a) => a.includes('--bad-regex')).length,
+        0
+      );
+      assert.equal(
+        spawnedArgs.filter((a) => a.includes('--next-ok')).length,
+        1
+      );
+
+      const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+      assert.ok(failLog && failLog.meta);
+      assert.equal(typeof failLog.meta.stack, 'string');
+      assert.ok(String(failLog.meta.stack).includes('<REDACTED_FRAME>'));
+
+      const nextChild = childrenByArgs.get('--next-ok')!;
+      nextChild.exitCode = 0;
+      nextChild.emit('close', 0, null);
+      const r2 = await t2Done.promise;
+      assert.equal(r2.status, 'completed');
+    } finally {
+      await runner.dispose();
+    }
+  });
+
+  it('kills unsettled child cleanly in outer try/catch on post-spawn stdout wiring throw across racing close/error, failing killTreeFn, and cancel race', async () => {
+    const FIXED_NOW = 1_700_000_000_123;
+    const secret = 'sk-post-spawn+secret/1';
+    const encodedSecret = encodeURIComponent(secret);
+    const redactUser = (line: string) => line.replace(/C:\\Users\\alice/gi, '<USER_DIR>');
+
+    const createThrowingStdoutChild = (pid: number): MockChild => {
+      const child = createMockChild(pid);
+      child.stdout.on = (() => {
+        throw new Error(
+          `stdout wiring exploded ${secret} ${encodedSecret} at C:\\Users\\alice\\pipe`
+        );
+      }) as unknown as typeof child.stdout.on;
+      return child;
+    };
+
+    // (a) Racing child 'error' and 'close' during kill preserves 'failed' with zero cancelling: true events
+    {
+      const fs = await makeSeededFs();
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+      const killedPids: number[] = [];
+      const allEvents: AddonTaskEvent[] = [];
+      let spawnedCount = 0;
+      let brokenChild!: MockChild;
+      let nextChild!: MockChild;
+
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          spawnedCount += 1;
+          if (spawnedCount === 1) {
+            brokenChild = createThrowingStdoutChild(7200);
+            return brokenChild as unknown as ChildProcess;
+          }
+          nextChild = createMockChild(7201);
+          return nextChild as unknown as ChildProcess;
+        },
+        killTreeFn: async (pid) => {
+          killedPids.push(pid);
+          // Emit racing 'error' and 'close' during kill
+          brokenChild.emit('error', new Error('spurious post-kill error'));
+          brokenChild.emit('close', 0, null);
+          brokenChild.emit('close', null, 'SIGKILL');
+        },
+      });
+
+      const t1Done = createDeferred<AddonTaskRecord>();
+      const t2Done = createDeferred<AddonTaskRecord>();
+      const t2Running = createDeferred<void>();
+      runner.onTaskEvent((ev) => {
+        allEvents.push(ev);
+        if (ev.task.actionId === 'broken' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+          t1Done.resolve(ev.task);
+        }
+        if (ev.task.actionId === 'next' && ev.task.status === 'running') {
+          t2Running.resolve();
+        }
+        if (ev.task.actionId === 'next' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+          t2Done.resolve(ev.task);
+        }
+      });
+
+      try {
+        runner.enqueue(
+          makeRequest({
+            actionId: 'broken',
+            env: {},
+            resolveEnv: async () => ({ env: { SECRET: secret }, secretValues: [secret] }),
+          })
+        );
+        runner.enqueue(makeRequest({ actionId: 'next', env: {} }));
+
+        const r1 = await t1Done.promise;
+        assert.deepEqual(killedPids, [7200]);
+        assert.equal(r1.status, 'failed');
+        const cancellingEvents = allEvents.filter(
+          (e) => e.task.actionId === 'broken' && e.task.status === 'running' && e.task.cancelling === true
+        );
+        assert.equal(cancellingEvents.length, 0);
+
+        const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+        assert.ok(failLog && failLog.meta);
+        assert.ok(String(failLog.meta.error).includes('stdout wiring exploded'));
+        assert.ok(String(failLog.meta.error).includes('[REDACTED]'));
+        assert.ok(String(failLog.meta.error).includes('<USER_DIR>'));
+        assert.ok(String(failLog.meta.stack).includes('[REDACTED]'));
+        assert.ok(String(failLog.meta.stack).includes('<USER_DIR>'));
+        const serialized = JSON.stringify(failLog.meta);
+        assert.ok(!serialized.includes(secret));
+        assert.ok(!serialized.includes(encodedSecret));
+        assert.ok(!serialized.includes('alice'));
+
+        await t2Running.promise;
+        await flushMicrotasks();
+        nextChild.exitCode = 0;
+        nextChild.emit('close', 0, null);
+        const r2 = await t2Done.promise;
+        assert.equal(r2.status, 'completed');
+      } finally {
+        await runner.dispose();
+      }
+    }
+
+    // (b) Failing killTreeFn: both async rejection AND synchronous throw with zero unhandledRejection
+    for (const mode of ['async-reject', 'sync-throw'] as const) {
+      const fs = await makeSeededFs();
+      const warnings: Array<{ msg: string; meta?: Readonly<Record<string, unknown>> }> = [];
+      const unhandledRejections: unknown[] = [];
+      const onUnhandled = (reason: unknown) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+
+      let spawnedCount = 0;
+      let nextChild!: MockChild;
+      const runner = new TaskRunnerService({
+        fs,
+        nowFn: () => FIXED_NOW,
+        redactOutput: redactUser,
+        logger: { warn: (msg, meta) => warnings.push({ msg, meta }) },
+        spawnFn: () => {
+          spawnedCount += 1;
+          if (spawnedCount === 1) {
+            return createThrowingStdoutChild(7200) as unknown as ChildProcess;
+          }
+          nextChild = createMockChild(7202);
+          return nextChild as unknown as ChildProcess;
+        },
+        killTreeFn:
+          mode === 'async-reject'
+            ? async () => {
+                throw new Error(
+                  `async killTree failed ${secret} ${encodedSecret} C:\\Users\\alice\\kill`
+                );
+              }
+            : () => {
+                throw new Error(
+                  `sync killTree failed ${secret} ${encodedSecret} C:\\Users\\alice\\kill`
+                );
+              },
+      });
+
+      const t1Done = createDeferred<AddonTaskRecord>();
+      const t2Done = createDeferred<AddonTaskRecord>();
+      const t2Running = createDeferred<void>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.actionId === 'broken' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+          t1Done.resolve(ev.task);
+        }
+        if (ev.task.actionId === 'next' && ev.task.status === 'running') {
+          t2Running.resolve();
+        }
+        if (ev.task.actionId === 'next' && (ev.task.status === 'failed' || ev.task.status === 'completed' || ev.task.status === 'cancelled')) {
+          t2Done.resolve(ev.task);
+        }
+      });
+
+      try {
+        runner.enqueue(
+          makeRequest({
+            actionId: 'broken',
+            env: {},
+            resolveEnv: async () => ({ env: { SECRET: secret }, secretValues: [secret] }),
+          })
+        );
+        runner.enqueue(makeRequest({ actionId: 'next', env: {} }));
+
+        const r1 = await t1Done.promise;
+        assert.equal(r1.status, 'failed');
+
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.deepEqual(unhandledRejections, []);
+
+        const killLog = warnings.find(
+          (w) => w.msg === 'Task killTreeFn threw during post-spawn error cleanup'
+        );
+        assert.ok(killLog && killLog.meta, `Expected killTreeFn warning for mode=${mode}`);
+        assert.equal(killLog.meta.timestamp, FIXED_NOW);
+        const killSerialized = JSON.stringify(killLog.meta);
+        assert.ok(killSerialized.includes('[REDACTED]'));
+        assert.ok(killSerialized.includes('<USER_DIR>'));
+        assert.ok(!killSerialized.includes(secret));
+        assert.ok(!killSerialized.includes(encodedSecret));
+        assert.ok(!killSerialized.includes('alice'));
+
+        const failLog = warnings.find((w) => w.msg === 'Task execution failed');
+        assert.ok(failLog && failLog.meta, `Expected Task execution failed warning for mode=${mode}`);
+        const failSerialized = JSON.stringify(failLog.meta);
+        assert.ok(failSerialized.includes('[REDACTED]'));
+        assert.ok(failSerialized.includes('<USER_DIR>'));
+        assert.ok(!failSerialized.includes(secret));
+        assert.ok(!failSerialized.includes(encodedSecret));
+        assert.ok(!failSerialized.includes('alice'));
+
+        await t2Running.promise;
+        await flushMicrotasks();
+        nextChild.exitCode = 0;
+        nextChild.emit('close', 0, null);
+        const r2 = await t2Done.promise;
+        assert.equal(r2.status, 'completed');
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        await runner.dispose();
+      }
+    }
+
+    // (c) Cancel racing post-spawn wiring exception still kills live child(7200) once and settles 'cancelled'
+    {
+      const fs = await makeSeededFs();
+      const killedPids: number[] = [];
+      let taskId = '';
+
+      const runner = new TaskRunnerService({
+        fs,
+        spawnFn: () => {
+          void runner.cancel(taskId);
+          return createThrowingStdoutChild(7200) as unknown as ChildProcess;
+        },
+        killTreeFn: async (pid) => {
+          killedPids.push(pid);
+        },
+      });
+
+      const terminalDeferred = createDeferred<AddonTaskRecord>();
+      runner.onTaskEvent((ev) => {
+        if (ev.task.status === 'cancelled' || ev.task.status === 'failed' || ev.task.status === 'completed') {
+          terminalDeferred.resolve(ev.task);
+        }
+      });
+
+      try {
+        const task = runner.enqueue(
+          makeRequest({
+            env: {},
+            resolveEnv: async () => ({ env: { SECRET: secret }, secretValues: [secret] }),
+          })
+        );
+        taskId = task.taskId;
+        const terminal = await terminalDeferred.promise;
+        assert.deepEqual(killedPids, [7200]);
+        assert.equal(terminal.status, 'cancelled');
+      } finally {
+        await runner.dispose();
+      }
+    }
+  });
 });

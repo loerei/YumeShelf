@@ -1780,8 +1780,7 @@ body.standalone-save-editor {
 .standalone-save-editor #game-grid-wrapper,
 .standalone-save-editor .loading-overlay,
 .standalone-save-editor .update-notification-host,
-.standalone-save-editor .settings-overlay,
-.standalone-save-editor .stack-overlay {
+.standalone-save-editor .settings-overlay {
     display: none !important;
 }
 

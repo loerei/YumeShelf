@@ -82,6 +82,7 @@ export function DuplicateStackModalContent({
   const internalContainerRef = useRef<HTMLDivElement | null>(null);
   const resolvedContainerRef = externalContainerRef ?? internalContainerRef;
   const knownInstanceKeysRef = useRef<Set<string>>(new Set());
+  const pointerDownOutsideItemRef = useRef(false);
 
   // Reset known instance keys when groupKey changes across in-place modal payload updates
   useEffect(() => {
@@ -129,51 +130,66 @@ export function DuplicateStackModalContent({
     return null;
   }
 
+  const instanceCount = stack.games?.length ?? 0;
+
+  const handleEmptyAreaPointerDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    pointerDownOutsideItemRef.current = !target?.closest('.stack-overlay-item');
+  };
+
+  const handleEmptyAreaClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const startedOutsideItem = pointerDownOutsideItemRef.current;
+    pointerDownOutsideItemRef.current = false;
+    const target = e.target as HTMLElement | null;
+    if (startedOutsideItem && !target?.closest('.stack-overlay-item')) {
+      onClose();
+    }
+  };
+
   return (
     <Modal
       isOpen
       onClose={onClose}
       modalType="duplicate-stack"
-      title={stack.primaryGame.name}
+      title={`${stack.primaryGame.name} (${instanceCount} versions installed)`}
+      className="stack-overlay-backdrop"
       panelClassName="stack-overlay-panel"
       fallbackFocusRef={fallbackFocusRef}
     >
-      <Modal.Header>
-        <span>{stack.primaryGame.name}</span>
-        <span className="duplicate-stack-count">{stack.games?.length ?? 0} versions installed</span>
-      </Modal.Header>
-      <Modal.Body>
-        <div ref={resolvedContainerRef} className="duplicate-stack-dialog" tabIndex={-1}>
-          <div className="duplicate-stack-instances stack-overlay-grid">
-            {stack.games?.map((game: GameEntry, index: number) => {
-              const instanceKey = getGameKey(game);
-              return (
-                <div
-                  key={instanceKey}
-                  className="stack-overlay-item"
-                  style={{ '--stack-delay': `${index * 40}ms` } as React.CSSProperties}
-                >
-                  <GameCard
-                    ref={(el) => {
-                      if (el) instanceRefs.current.set(instanceKey, el);
-                      else instanceRefs.current.delete(instanceKey);
-                    }}
-                    className="stack-overlay-card"
-                    game={game}
-                    showPath={false}
-                    showDuplicateChip={false}
-                    launchMode="double"
-                    isTaskBlocking={Boolean(instanceKey && blockingGameKeys?.has(instanceKey))}
-                    onTaskLaunchBlocked={(msg) => onShowToast?.(msg)}
-                    {...cardProps}
-                  />
-                  <div className="stack-overlay-location">{game.locationLabel || ''}</div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </Modal.Body>
+      <div
+        ref={resolvedContainerRef}
+        className="stack-overlay-grid"
+        tabIndex={-1}
+        onMouseDown={handleEmptyAreaPointerDown}
+        onClick={handleEmptyAreaClick}
+      >
+        {stack.games?.map((game: GameEntry, index: number) => {
+          const instanceKey = getGameKey(game);
+          return (
+            <div
+              key={instanceKey}
+              className="stack-overlay-item"
+              style={{ '--stack-delay': `${index * 40}ms` } as React.CSSProperties}
+            >
+              <GameCard
+                ref={(el) => {
+                  if (el) instanceRefs.current.set(instanceKey, el);
+                  else instanceRefs.current.delete(instanceKey);
+                }}
+                className="stack-overlay-card"
+                game={game}
+                showPath={false}
+                showDuplicateChip={false}
+                launchMode="double"
+                isTaskBlocking={Boolean(instanceKey && blockingGameKeys?.has(instanceKey))}
+                onTaskLaunchBlocked={(msg) => onShowToast?.(msg)}
+                {...cardProps}
+              />
+              <div className="stack-overlay-location">{game.locationLabel || ''}</div>
+            </div>
+          );
+        })}
+      </div>
     </Modal>
   );
 }

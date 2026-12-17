@@ -201,6 +201,69 @@ export interface EngineLogger {
   error?(message: string, context?: Record<string, unknown>): void;
 }
 
+export type AddSaveFieldFn = (
+  tabId: string,
+  key: string,
+  rawVal: unknown,
+  defaultScalar: number | string | boolean,
+  defaultType: 'number' | 'string' | 'boolean',
+  customLabel?: string,
+  readOnly?: boolean
+) => void;
+
+/**
+ * Registers a human-readable display label for a tab ID.
+ * Tab IDs emitted for host Electron Save Editor IPC MUST conform to `/^[a-zA-Z0-9_-]+$/`
+ * (matching engine `VALID_TAB_ID_REGEX` and IPC `QUALIFIED_KEY_REGEX`).
+ */
+export type SetSaveTabLabelFn = (tabId: string, label: string) => void;
+
+export interface JsonDialectExtractContext {
+  readonly addField: AddSaveFieldFn;
+  /** Tab IDs emitted for host Electron Save Editor IPC MUST conform to `/^[a-zA-Z0-9_-]+$/`. */
+  readonly setTabLabel: SetSaveTabLabelFn;
+  /** When returning true, dialects MUST throw SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED') rather than returning partial fields. */
+  readonly shouldCancel?: () => boolean;
+  readonly logger?: EngineLogger;
+}
+
+export interface JsonSchemaDeltaEntry {
+  readonly tabId: string;
+  readonly key: string;
+  readonly rawVal: unknown;
+}
+
+export interface JsonSchemaDialect {
+  readonly id: string;
+  match(root: Record<string, unknown>): boolean;
+  extract(root: Record<string, unknown>, ctx: JsonDialectExtractContext): void;
+  applyDelta(
+    root: Record<string, unknown>,
+    tabId: string,
+    key: string,
+    rawVal: unknown,
+    logger?: EngineLogger
+  ): void;
+  applyDeltas?(
+    root: Record<string, unknown>,
+    entries: readonly JsonSchemaDeltaEntry[],
+    logger?: EngineLogger
+  ): void;
+}
+
+export interface GenericJsonExtractOptions {
+  readonly excludedRootKeys?: ReadonlySet<string>;
+  /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
+  readonly reservedTabIds?: ReadonlySet<string>;
+  readonly initialVisits?: number;
+}
+
+export interface GenericJsonDeltaOptions {
+  readonly excludedRootKeys?: ReadonlySet<string>;
+  /** Reserves dialect-owned non-fallback tab IDs (e.g. 'save-info', 'flow_*'); do not include built-in tabs 'variables' or 'switches' without also excluding their source root keys via excludedRootKeys. */
+  readonly reservedTabIds?: ReadonlySet<string>;
+}
+
 export interface SaveSchemaOptions {
   stalenessTimeoutMs?: number;
   stalenessTracker?: import('./utils/staleness-tracker.js').StalenessTracker;
@@ -214,6 +277,7 @@ export interface SaveSchemaOptions {
   logger?: EngineLogger;
   maxBufferSizeBytes?: number;
   allowLargeSaves?: boolean;
+  readonly dialects?: readonly JsonSchemaDialect[];
 }
 
 export interface SaveCodecOptions {
@@ -229,6 +293,7 @@ export interface SaveCodecOptions {
   logger?: EngineLogger; // BYO-Logger seam defaulting to zero-allocation no-op
   maxBufferSizeBytes?: number;
   allowLargeSaves?: boolean;
+  readonly dialects?: readonly JsonSchemaDialect[];
   savePath?: string;
   originalBuffer?: Buffer;
   wrapInZip?: boolean;

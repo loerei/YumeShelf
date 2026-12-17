@@ -23,15 +23,7 @@ import type {
 
 export { safeLog };
 
-export type AddSaveFieldFn = (
-  tabId: string,
-  key: string,
-  rawVal: unknown,
-  defaultScalar: number | string | boolean,
-  defaultType: 'number' | 'string' | 'boolean',
-  customLabel?: string,
-  readOnly?: boolean
-) => void;
+export type { AddSaveFieldFn, SetSaveTabLabelFn } from '../../types.js';
 
 export type SynthesizeMetadataCatalogFn = (
   tabId: string,

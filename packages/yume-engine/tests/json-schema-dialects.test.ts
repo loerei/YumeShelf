@@ -10,6 +10,9 @@ import {
   resolveJsonSchemaDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
   extractSaveSchema,
   applySaveUpdates,
   encodeSaveFile,
@@ -22,6 +25,8 @@ import {
   type JsonSchemaDialect,
   type GenericJsonExtractOptions,
   type GenericJsonDeltaOptions,
+  type FungusVariableSlot,
+  type FungusDecodedVariableKey,
   type SaveSchemaOptions,
   type SaveCodecOptions,
   type EngineLogger,
@@ -198,6 +203,48 @@ const _assertDialectContracts = (
   ];
 };
 void _assertDialectContracts;
+
+// Non-executed compile-time Fungus codec contract checks enforced by `tsc --noEmit -p tsconfig.test.json`
+const _assertFungusKeyContracts = (parts: FungusDecodedVariableKey): void => {
+  const _slot = 'vector2Value~x' satisfies FungusVariableSlot;
+  const _validParts = {
+    containerProp: 'savedVariables',
+    flowchart: 'Main',
+    varKey: 'Love',
+    occurrence: 0,
+    slot: _slot,
+  } satisfies FungusDecodedVariableKey;
+
+  // @ts-expect-error: FungusDecodedVariableKey.containerProp is readonly
+  parts.containerProp = 'mutated';
+  // @ts-expect-error: FungusDecodedVariableKey.flowchart is readonly
+  parts.flowchart = 'mutated';
+  // @ts-expect-error: FungusDecodedVariableKey.varKey is readonly
+  parts.varKey = 'mutated';
+  // @ts-expect-error: FungusDecodedVariableKey.occurrence is readonly
+  parts.occurrence = 1;
+  // @ts-expect-error: FungusDecodedVariableKey.slot is readonly
+  parts.slot = 'intValue';
+
+  // @ts-expect-error: encodeFungusVariableKey expects a single FungusDecodedVariableKey object, not positional args
+  encodeFungusVariableKey('savedVariables', 'Main', 'Love', 0, 'floatValue');
+
+  const _badParts: FungusDecodedVariableKey = {
+    containerProp: 'savedVariables',
+    flowchart: 'Main',
+    varKey: 'Love',
+    occurrence: 0,
+    slot: 'intValue',
+    // @ts-expect-error: excess property on FungusDecodedVariableKey
+    extraProp: true,
+  };
+
+  // @ts-expect-error: invalid FungusVariableSlot literal
+  const _badSlot: FungusVariableSlot = 'invalidSlot';
+
+  void [_validParts, _badParts, _badSlot];
+};
+void _assertFungusKeyContracts;
 
 interface LogCall {
   level: 'debug' | 'info' | 'warn' | 'error';
@@ -2089,5 +2136,250 @@ describe('Non-Finite Numeric Read-Only Projection & Tri-State Write-Back Guard (
     assert.equal(decoded.bool_map.flag, true);
     assert.deepEqual(decoded.stats.scores, [99, 20]);
     assert.equal(spy.warnCalls.length, 0);
+  });
+});
+
+describe('Pure Bijective Fungus Key & Flowchart Tab-ID Codecs (Ticket 02.1)', () => {
+  it('encodes IPC-safe, collision-disjoint single-table and multi-table flowchart tab IDs with normalized labels', () => {
+    const IPC_SAFE_TAB_ID_RE = /^[a-zA-Z0-9_-]+$/;
+
+    // Canonical single-table and multi-table expectations
+    assert.deepEqual(toFungusFlowchartTabId('Main'), {
+      tabId: 'flow_Main',
+      label: 'Main',
+    });
+    assert.deepEqual(toFungusFlowchartTabId('Opening & Dialogue'), {
+      tabId: 'flow_Opening_20_26_20Dialogue',
+      label: 'Opening & Dialogue',
+    });
+    assert.deepEqual(toFungusFlowchartTabId('Chapter 1: Prologue'), {
+      tabId: 'flow_Chapter_201_3A_20Prologue',
+      label: 'Chapter 1: Prologue',
+    });
+
+    // Missing / blank / non-string flowchartName falls back to 'Variables'
+    for (const blank of [undefined, null, '', '  \r\n\t  ', 123]) {
+      assert.deepEqual(toFungusFlowchartTabId(blank), {
+        tabId: 'flow_Variables',
+        label: 'Variables',
+      });
+    }
+
+    // Empty or non-string tablePrefix uses single-table format (no '-')
+    assert.deepEqual(toFungusFlowchartTabId('Main', ''), {
+      tabId: 'flow_Main',
+      label: 'Main',
+    });
+    assert.deepEqual(toFungusFlowchartTabId('Main', 123 as unknown as string), {
+      tabId: 'flow_Main',
+      label: 'Main',
+    });
+
+    // Exact collision-disjoint encodings
+    assert.equal(toFungusFlowchartTabId('my flow').tabId, 'flow_my_20flow');
+    assert.equal(toFungusFlowchartTabId('my_flow').tabId, 'flow_my_5Fflow');
+    assert.equal(toFungusFlowchartTabId('my_20flow').tabId, 'flow_my_5F20flow');
+    assert.equal(toFungusFlowchartTabId('my-flow').tabId, 'flow_my_2Dflow');
+    assert.equal(
+      toFungusFlowchartTabId('extraVariables-Main').tabId,
+      'flow_extraVariables_2DMain'
+    );
+    assert.deepEqual(toFungusFlowchartTabId('Main', 'extraVariables'), {
+      tabId: 'flow_extraVariables-Main',
+      label: 'extraVariables / Main',
+    });
+
+    // Concrete multi-table hyphen-in-prefix boundary splits
+    assert.equal(
+      toFungusFlowchartTabId('Main', 'extra-vars').tabId,
+      'flow_extra_2Dvars-Main'
+    );
+    assert.equal(
+      toFungusFlowchartTabId('vars-Main', 'extra').tabId,
+      'flow_extra-vars_2DMain'
+    );
+    assert.equal(
+      toFungusFlowchartTabId('extra-vars-Main').tabId,
+      'flow_extra_2Dvars_2DMain'
+    );
+
+    // tablePrefix with whitespace, CRLF, NFD Unicode, '~', and '-'
+    const normalizedPrefixRes = toFungusFlowchartTabId('Main', '  Cafe\u0301\r\n~a-b  ');
+    assert.equal(normalizedPrefixRes.label, 'Caf\u00e9 ~a-b / Main');
+    assert.match(normalizedPrefixRes.tabId, IPC_SAFE_TAB_ID_RE);
+    assert.equal(normalizedPrefixRes.tabId.split('-').length, 2);
+    assert.equal(
+      normalizedPrefixRes.tabId,
+      toFungusFlowchartTabId('Main', 'Caf\u00e9 ~a-b').tabId
+    );
+
+    // Whitespace-only secondary tablePrefix remains disjoint from single-table IDs and IPC-safe
+    const whitespacePrefixRes = toFungusFlowchartTabId('Main', '   ');
+    assert.equal(whitespacePrefixRes.tabId, 'flow__20_20_20-Main');
+    assert.equal(whitespacePrefixRes.label, '    / Main');
+    assert.match(whitespacePrefixRes.tabId, IPC_SAFE_TAB_ID_RE);
+    assert.notEqual(whitespacePrefixRes.tabId, toFungusFlowchartTabId('Main').tabId);
+
+    // Exhaustive IPC-safe & disjointness check across punctuation, CJK, surrogates, and prefixes
+    const cases: Array<[unknown, string?]> = [
+      ['my flow'],
+      ['my_flow'],
+      ['my_20flow'],
+      ['my-flow'],
+      ['extraVariables-Main'],
+      ['Main', 'extraVariables'],
+      ['Main', 'extra-vars'],
+      ['vars-Main', 'extra'],
+      ['extra-vars-Main'],
+      ["a&b:c~d-e_f!g'h(i)j*k"],
+      ['\u7b2c1\u7ae0\uff1a\u30d7\u30ed\u30ed\u30fc\u30b0'],
+      ['Cafe\u0301'],
+      ['lone\uD800high'],
+      ['lone\uDC00low'],
+      ['lone\uFFFDreplacement'],
+      ['emoji\uD83D\uDE00flow'],
+      ['Main', 'Cafe\u0301~a-b'],
+      ['Main', '   '],
+    ];
+    const emittedIds = cases.map(([flow, prefix]) => {
+      const res = toFungusFlowchartTabId(flow, prefix);
+      assert.match(res.tabId, IPC_SAFE_TAB_ID_RE, `Non-IPC-safe tabId: ${res.tabId}`);
+      assert.equal(res.tabId.includes(':'), false);
+      return res.tabId;
+    });
+    assert.equal(new Set(emittedIds).size, emittedIds.length);
+  });
+
+  it('bijectively round-trips Fungus variable keys across dangerous names, delimiters, surrogates, and all 13 slots', () => {
+    const allSlots: readonly FungusVariableSlot[] = [
+      'boolValue',
+      'intValue',
+      'floatValue',
+      'stringValue',
+      'vector2Value~x',
+      'vector2Value~y',
+      'vector3Value~x',
+      'vector3Value~y',
+      'vector3Value~z',
+      'colorValue~r',
+      'colorValue~g',
+      'colorValue~b',
+      'colorValue~a',
+    ];
+
+    const specialNames = [
+      '.constructor',
+      '.__proto__',
+      '.prototype',
+      'a~b~c',
+      '\uD800',
+      '\uDC00',
+      '\uFFFD',
+      'pre\uD800mid\uDC00post',
+      '%uD800',
+      '\uD83D\uDE00',
+      'nested/path\\slot[0]:x',
+    ];
+
+    // All 13 slots round-trip cleanly with 0 and MAX_SAFE_INTEGER occurrences
+    for (let i = 0; i < allSlots.length; i += 1) {
+      const input: FungusDecodedVariableKey = {
+        containerProp: 'savedVariables',
+        flowchart: 'Main',
+        varKey: `var_${i}`,
+        occurrence: i === allSlots.length - 1 ? Number.MAX_SAFE_INTEGER : i,
+        slot: allSlots[i],
+      };
+      const encoded = encodeFungusVariableKey(input);
+      assert.equal(/[.:/\\[\]]/.test(encoded), false, `Forbidden char in encoded key: ${encoded}`);
+      assert.deepEqual(decodeFungusVariableKey(encoded), input);
+    }
+
+    // Special characters across containerProp, flowchart, and varKey
+    const encodedSpecials = new Map<string, string>();
+    for (const name of specialNames) {
+      const input: FungusDecodedVariableKey = {
+        containerProp: name,
+        flowchart: name,
+        varKey: name,
+        occurrence: 0,
+        slot: 'stringValue',
+      };
+      const encoded = encodeFungusVariableKey(input);
+      assert.equal(/[.:/\\[\]]/.test(encoded), false, `Forbidden char in encoded key: ${encoded}`);
+      assert.deepEqual(decodeFungusVariableKey(encoded), input);
+      encodedSpecials.set(name, encoded);
+    }
+
+    // Strict bijective distinction between lone surrogates, replacement char, and literal '%uD800'
+    assert.notEqual(encodedSpecials.get('\uD800'), encodedSpecials.get('\uFFFD'));
+    assert.notEqual(encodedSpecials.get('\uDC00'), encodedSpecials.get('\uFFFD'));
+    assert.notEqual(encodedSpecials.get('\uD800'), encodedSpecials.get('\uDC00'));
+    assert.notEqual(encodedSpecials.get('%uD800'), encodedSpecials.get('\uD800'));
+    assert.equal(encodedSpecials.get('%uD800')?.includes('%25uD800'), true);
+    assert.equal(encodedSpecials.get('\uD800')?.includes('%uD800'), true);
+  });
+
+  it('returns null without throwing on all 14 invalid decodeFungusVariableKey inputs', () => {
+    const invalidInputs: readonly unknown[] = [
+      null,
+      undefined,
+      123,
+      'fv~savedVariables~Main~HP~-1~intValue',
+      'fv~savedVariables~Main~HP~01~intValue',
+      'fv~savedVariables~Main~HP~1e2~intValue',
+      'fv~savedVariables~Main~HP~9007199254740992~intValue',
+      'fv~a~b~c~0~vector2Value~x~extra',
+      'fv~~Main~HP~0~intValue',
+      'fv~__proto__~Main~HP~0~intValue',
+      'fv~%24type~Main~HP~0~intValue',
+      'fv~_userMappings~Main~HP~0~intValue',
+      'fv~savedVariables~Main~%E0%A4%A~0~intValue',
+      'fv~savedVariables~Main~%u0041~0~intValue',
+    ];
+
+    assert.equal(invalidInputs.length, 14);
+    for (const bad of invalidInputs) {
+      assert.equal(decodeFungusVariableKey(bad as unknown as string), null);
+    }
+
+    // Additional boundary rejections: prototype property slot, empty flowchart/varKey, wrong prefix
+    assert.equal(decodeFungusVariableKey('fv~savedVariables~Main~HP~0~toString'), null);
+    assert.equal(decodeFungusVariableKey('fv~savedVariables~~HP~0~intValue'), null);
+    assert.equal(decodeFungusVariableKey('fv~savedVariables~Main~~0~intValue'), null);
+    assert.equal(decodeFungusVariableKey('xx~savedVariables~Main~HP~0~intValue'), null);
+  });
+
+  it('exports Fungus codecs identically across ESM and CJS while leaving JSON_SCHEMA_DIALECTS untouched', () => {
+    assert.equal(typeof toFungusFlowchartTabId, 'function');
+    assert.equal(typeof encodeFungusVariableKey, 'function');
+    assert.equal(typeof decodeFungusVariableKey, 'function');
+    assert.equal(typeof cjsEngine.toFungusFlowchartTabId, 'function');
+    assert.equal(typeof cjsEngine.encodeFungusVariableKey, 'function');
+    assert.equal(typeof cjsEngine.decodeFungusVariableKey, 'function');
+
+    assert.deepEqual(
+      cjsEngine.toFungusFlowchartTabId('Main', 'extra-vars'),
+      toFungusFlowchartTabId('Main', 'extra-vars')
+    );
+
+    const sample: FungusDecodedVariableKey = {
+      containerProp: 'savedVariables',
+      flowchart: 'Opening & Dialogue',
+      varKey: '.constructor~%uD800',
+      occurrence: 2,
+      slot: 'colorValue~a',
+    };
+    const encodedEsm = encodeFungusVariableKey(sample);
+    const encodedCjs = cjsEngine.encodeFungusVariableKey(sample);
+    assert.equal(encodedCjs, encodedEsm);
+    assert.deepEqual(cjsEngine.decodeFungusVariableKey(encodedCjs), sample);
+    assert.equal(cjsEngine.decodeFungusVariableKey('fv~%24type~Main~HP~0~intValue'), null);
+
+    // JSON_SCHEMA_DIALECTS remains untouched until Ticket 02.2
+    assert.equal(JSON_SCHEMA_DIALECTS.length, 1);
+    assert.equal(JSON_SCHEMA_DIALECTS[0], GenericJsonDialect);
+    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS.length, 1);
+    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[0], cjsEngine.GenericJsonDialect);
   });
 });

@@ -823,4 +823,221 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
       }
     });
   });
+
+  describe('extractGenericJsonSchema & applyGenericJsonDelta Scoping Seam', () => {
+    it('skips excludedRootKeys across all extraction branches and guards delta writes while preserving non-excluded siblings', () => {
+      const payload: Record<string, unknown> = {
+        int_map: { coins: 10 },
+        float_map: { ratio: 1.5 },
+        string_map: { title: 'Ch1' },
+        bool_map: { done: false },
+        variables: { varA: 1 },
+        switches: { swA: false },
+        ownedTable: [{ key: 'Love', val: 5 }],
+        ownedMeta: '2026-01-01',
+        siblingBox: { hp: 50 },
+        siblingScalar: 7,
+      };
+
+      const excludedAll = new Set([
+        'int_map',
+        'float_map',
+        'string_map',
+        'bool_map',
+        'variables',
+        'switches',
+        'ownedTable',
+        'ownedMeta',
+      ]);
+
+      const emitted: Array<{ tabId: string; key: string; rawVal: unknown }> = [];
+      extractGenericJsonSchema(
+        payload,
+        (tabId, key, rawVal) => {
+          emitted.push({ tabId, key, rawVal });
+        },
+        undefined,
+        { excludedRootKeys: excludedAll }
+      );
+
+      assert.deepEqual(emitted, [
+        { tabId: 'siblingBox', key: 'hp', rawVal: 50 },
+        { tabId: 'variables', key: 'siblingScalar', rawVal: 7 },
+      ]);
+
+      // Delta writes targeting excluded keys are rejected with warnings while non-excluded siblings still mutate
+      const spy = createSpyLogger();
+      const deltaOpts: GenericJsonDeltaOptions = { excludedRootKeys: excludedAll };
+
+      // Direct root-tab rejection for excluded container
+      spy.reset();
+      applyGenericJsonDelta(payload, 'ownedTable', '[0].val', 999, spy.logger, deltaOpts);
+      assert.equal((payload.ownedTable as Array<{ val: number }>)[0].val, 5);
+      assert.equal(spy.warnCalls.length, 1);
+
+      // variables:<excluded>... intermediate and leaf rejection
+      spy.reset();
+      applyGenericJsonDelta(payload, 'variables', 'ownedTable[0].val', 999, spy.logger, deltaOpts);
+      assert.equal((payload.ownedTable as Array<{ val: number }>)[0].val, 5);
+      assert.ok(spy.warnCalls.length >= 1);
+
+      spy.reset();
+      applyGenericJsonDelta(payload, 'variables', 'ownedMeta', 'MUTATED', spy.logger, deltaOpts);
+      assert.equal(payload.ownedMeta, '2026-01-01');
+      assert.ok(spy.warnCalls.length >= 1);
+
+      // Excluded flat maps and scoped containers cannot be written via variables/switches
+      spy.reset();
+      applyGenericJsonDelta(payload, 'variables', 'coins', 99, spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'variables', 'ratio', 9.9, spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'variables', 'title', 'Bad', spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'variables', 'varA', 99, spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'switches', 'done', true, spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'switches', 'swA', true, spy.logger, deltaOpts);
+      assert.equal((payload.int_map as { coins: number }).coins, 10);
+      assert.equal((payload.float_map as { ratio: number }).ratio, 1.5);
+      assert.equal((payload.string_map as { title: string }).title, 'Ch1');
+      assert.equal((payload.variables as { varA: number }).varA, 1);
+      assert.equal((payload.bool_map as { done: boolean }).done, false);
+      assert.equal((payload.switches as { swA: boolean }).swA, false);
+      assert.ok(spy.warnCalls.length >= 6);
+
+      // Non-excluded siblings still route normally through variables and root tab
+      applyGenericJsonDelta(payload, 'variables', 'siblingScalar', 42, spy.logger, deltaOpts);
+      applyGenericJsonDelta(payload, 'siblingBox', 'hp', 88, spy.logger, deltaOpts);
+      assert.equal(payload.siblingScalar, 42);
+      assert.equal((payload.siblingBox as { hp: number }).hp, 88);
+
+      // bool_map fallback when excludedRootKeys.has('switches') and switches is a container
+      const switchFallbackPayload: Record<string, unknown> = {
+        bool_map: { existingFlag: false },
+        switches: { swA: false },
+        $type: 'keep-type',
+        _userMappings: 'keep-mappings',
+        rootFlag: false,
+      };
+      applyGenericJsonDelta(
+        switchFallbackPayload,
+        'switches',
+        'newFlag',
+        true,
+        spy.logger,
+        { excludedRootKeys: new Set(['switches']) }
+      );
+      assert.equal((switchFallbackPayload.bool_map as Record<string, boolean>).newFlag, true);
+      assert.equal((switchFallbackPayload.switches as { swA: boolean }).swA, false);
+
+      // Block $type and _userMappings on switches direct root fallback
+      const rootSwitchPayload: Record<string, unknown> = {
+        $type: 'keep-type',
+        _userMappings: 'keep-mappings',
+        rootFlag: false,
+      };
+      spy.reset();
+      applyGenericJsonDelta(rootSwitchPayload, 'switches', '$type', true, spy.logger);
+      applyGenericJsonDelta(rootSwitchPayload, 'switches', '_userMappings', true, spy.logger);
+      assert.equal(rootSwitchPayload.$type, 'keep-type');
+      assert.equal(rootSwitchPayload._userMappings, 'keep-mappings');
+      assert.equal(spy.warnCalls.length, 2);
+
+      // Non-excluded root scalar still works on switches direct root fallback
+      applyGenericJsonDelta(rootSwitchPayload, 'switches', 'rootFlag', true, spy.logger);
+      assert.equal(rootSwitchPayload.rootFlag, true);
+    });
+
+    it('remaps reservedTabIds colliding root containers to variables:<tab>.<leaf> and blocks direct writes', () => {
+      const payload: Record<string, unknown> = {
+        'save-info': { chapter: 2 },
+        flow_Main: { love: 1.5 },
+        inventory: { potions: 3 },
+      };
+      const reservedTabIds = new Set(['save-info', 'flow_Main']);
+
+      const emitted: Array<{ tabId: string; key: string; rawVal: unknown }> = [];
+      extractGenericJsonSchema(
+        payload,
+        (tabId, key, rawVal) => {
+          emitted.push({ tabId, key, rawVal });
+        },
+        undefined,
+        { reservedTabIds }
+      );
+
+      assert.deepEqual(emitted, [
+        { tabId: 'variables', key: 'save-info.chapter', rawVal: 2 },
+        { tabId: 'variables', key: 'flow_Main.love', rawVal: 1.5 },
+        { tabId: 'inventory', key: 'potions', rawVal: 3 },
+      ]);
+
+      // Round-trip write-back via remapped variables:<tab>.<leaf> keys succeeds
+      const spy = createSpyLogger();
+      applyGenericJsonDelta(payload, 'variables', 'save-info.chapter', 5, spy.logger, { reservedTabIds });
+      applyGenericJsonDelta(payload, 'variables', 'flow_Main.love', 9.5, spy.logger, { reservedTabIds });
+      assert.equal((payload['save-info'] as { chapter: number }).chapter, 5);
+      assert.equal((payload.flow_Main as { love: number }).love, 9.5);
+      assert.equal(spy.warnCalls.length, 0);
+
+      // Direct writes to reserved tab IDs are rejected with warning and untouched state
+      spy.reset();
+      applyGenericJsonDelta(payload, 'save-info', 'chapter', 99, spy.logger, { reservedTabIds });
+      applyGenericJsonDelta(payload, 'flow_Main', 'love', 99, spy.logger, { reservedTabIds });
+      assert.equal((payload['save-info'] as { chapter: number }).chapter, 5);
+      assert.equal((payload.flow_Main as { love: number }).love, 9.5);
+      assert.equal(spy.warnCalls.length, 2);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[applyGenericJsonDelta] Rejected dangerous or reserved tab'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { tabId: 'save-info', key: 'chapter' });
+      assert.deepEqual(spy.warnCalls[1].context, { tabId: 'flow_Main', key: 'love' });
+    });
+
+    it('enforces exact initialVisits clamping and overflow boundaries', () => {
+      const singleScalar = { hp: 10 };
+
+      // Number.NaN and -1 clamp to 0 and extract cleanly
+      for (const initVal of [Number.NaN, -1]) {
+        const fields: string[] = [];
+        extractGenericJsonSchema(
+          singleScalar,
+          (tabId, key) => {
+            fields.push(`${tabId}:${key}`);
+          },
+          undefined,
+          { initialVisits: initVal }
+        );
+        assert.deepEqual(fields, ['variables:hp']);
+      }
+
+      // 99_999 succeeds on a 1-scalar root (total visits = 100_000)
+      const okFields: string[] = [];
+      extractGenericJsonSchema(
+        singleScalar,
+        (tabId, key) => {
+          okFields.push(`${tabId}:${key}`);
+        },
+        undefined,
+        { initialVisits: 99_999 }
+      );
+      assert.deepEqual(okFields, ['variables:hp']);
+
+      // 100_000 with 1 scalar overflows (visit 100_001)
+      assert.throws(
+        () => {
+          extractGenericJsonSchema(singleScalar, () => {}, undefined, { initialVisits: 100_000 });
+        },
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      // 100_001 and Number.POSITIVE_INFINITY fail fast immediately even on {}
+      for (const overflowVal of [100_001, Number.POSITIVE_INFINITY]) {
+        assert.throws(
+          () => {
+            extractGenericJsonSchema({}, () => {}, undefined, { initialVisits: overflowVal });
+          },
+          (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+        );
+      }
+    });
+  });
 });

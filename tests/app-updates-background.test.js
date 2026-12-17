@@ -257,7 +257,6 @@ test('Test 1: bootstrapAppState returns local state instantly (< 500ms) with non
         fetchLanguageManifest: async () => ({ ok: true, manifest: {} }),
         getLanguagePackUpdateCandidates: () => [],
         getCategoryTree: async () => [],
-        isNetworkLikeError: () => false,
         loadGamesForConfig: async () => [{ id: 'game-1', name: 'Test Game' }],
         resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
         startupNetworkTimeoutMs: 3500
@@ -564,7 +563,6 @@ test('Test 9: triggerBackgroundChecks skips check when deferred install is pendi
         fetchLanguageManifest: async () => ({}),
         getLanguagePackUpdateCandidates: () => [],
         getCategoryTree: async () => [],
-        isNetworkLikeError: () => false,
         loadGamesForConfig: async () => [],
         resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
         startupNetworkTimeoutMs: 3500
@@ -596,7 +594,6 @@ test('Test 10: triggerBackgroundChecks suppresses check when appUpdatesMode is o
         fetchLanguageManifest: async () => ({}),
         getLanguagePackUpdateCandidates: () => [],
         getCategoryTree: async () => [],
-        isNetworkLikeError: () => false,
         loadGamesForConfig: async () => [],
         resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
         startupNetworkTimeoutMs: 3500
@@ -631,7 +628,6 @@ test('Test 11: triggerBackgroundChecks handles background network errors gracefu
         },
         getLanguagePackUpdateCandidates: () => [],
         getCategoryTree: async () => [],
-        isNetworkLikeError: () => false,
         loadGamesForConfig: async () => [],
         resolveLibraryConfig: async () => ({ libraryPath: 'D:\\Games' }),
         startupNetworkTimeoutMs: 3500

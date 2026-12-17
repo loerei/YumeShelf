@@ -42,7 +42,7 @@ const {
 const {
     PeResourceDecoder,
     extractPeIcon
-} = require('../dist/main/icon-pipeline/pe-resource-decoder');
+} = require('@yumeshelf/engine');
 
 // Helper to build a minimal PE binary with .rsrc section
 function buildMockPeBufferWithPadding(prefixPaddingBytes = 0, suffixPaddingBytes = 0, useDIB = false) {

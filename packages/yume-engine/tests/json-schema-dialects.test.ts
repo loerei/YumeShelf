@@ -253,10 +253,6 @@ function assertNoSecretLeak(calls: readonly LogCall[], secrets: readonly string[
   }
 }
 
-void [encodeSaveFile];
-type _UnusedUnityAesKeyDescriptor = UnityAesKeyDescriptor;
-void (undefined as unknown as _UnusedUnityAesKeyDescriptor);
-
 describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () => {
   describe('ESM / CJS / Subpath & Type Contracts', () => {
     it('exports frozen JSON_SCHEMA_DIALECTS, frozen GenericJsonDialect, resolver, and generic helpers identically across ESM and CJS', () => {
@@ -1038,6 +1034,726 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
           (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
         );
       }
+    });
+  });
+
+  describe('dialects DI, setTabLabel/addField Guards, Lazy Observability, Batch applyDeltas, Async Snapshot & Cancellation', () => {
+    it('normalizes setTabLabel, guards non-string/invalid setTabLabel & addField inputs, preserves TAB_LABELS own-property lookup, and warns once on non-array options.dialects', () => {
+      const spy = createSpyLogger();
+
+      const customDialect: JsonSchemaDialect = {
+        id: 'label-guard-dialect',
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.setTabLabel('ch1', '  Chapter 1:\r\nPrologue\n  ');
+          ctx.setTabLabel('cafe', 'Cafe\u0301');
+          ctx.setTabLabel('variables', '  \r\n\t  '); // blank ignored, preserves TAB_LABELS['variables']
+
+          // Invalid setTabLabel calls
+          ctx.setTabLabel(123 as unknown as string, 'NumTab');
+          ctx.setTabLabel('variables', null as unknown as string);
+          ctx.setTabLabel('variables', 456 as unknown as string);
+          ctx.setTabLabel('', 'EmptyTab');
+          ctx.setTabLabel('bad:tab', 'ColonTab');
+          ctx.setTabLabel('__proto__', 'ProtoTab');
+
+          // Invalid addField calls through dialectAddField wrapper
+          ctx.addField(null as unknown as string, 'k1', 1, 0, 'number');
+          ctx.addField('ch1', null as unknown as string, 1, 0, 'number');
+          ctx.addField('', 'k2', 1, 0, 'number');
+          ctx.addField('bad:tab', 'k3', 1, 0, 'number');
+
+          // Valid addField calls including non-string customLabel and non-boolean readOnly normalization
+          ctx.addField('ch1', 'score', 42, 0, 'number', 123 as unknown as string, 'yes' as unknown as boolean);
+          ctx.addField('cafe', 'cups', 3, 0, 'number', 'Espresso Cups', true);
+          ctx.addField('variables', 'gold', 500, 0, 'number', 'Gold');
+        },
+        applyDelta() {},
+      };
+
+      const dto = extractSaveSchema(
+        'pure-json',
+        { dummy: 1 },
+        { dialects: [customDialect], logger: spy.logger }
+      );
+
+      assert.deepEqual(dto.tabs, [
+        { id: 'ch1', label: 'Chapter 1: Prologue', count: 1 },
+        { id: 'cafe', label: 'Caf\u00e9', count: 1 },
+        { id: 'variables', label: 'Variables', count: 1 },
+      ]);
+
+      const scoreField = dto.fields.find((f) => f.id === 'ch1:score');
+      assert.ok(scoreField);
+      assert.equal(scoreField.value, 42);
+      assert.equal(scoreField.label, 'Variable score');
+      assert.equal(scoreField.readOnly, undefined);
+
+      const cupsField = dto.fields.find((f) => f.id === 'cafe:cups');
+      assert.ok(cupsField);
+      assert.equal(cupsField.readOnly, true);
+
+      const labelWarns = spy.warnCalls.filter(
+        (c) => c.message === '[extractSaveSchema] Ignored invalid custom tab label registration'
+      );
+      assert.deepEqual(
+        labelWarns.map((c) => c.context),
+        [
+          { tabIdType: 'number', labelType: 'string' },
+          { tabIdType: 'string', labelType: 'null' },
+          { tabIdType: 'string', labelType: 'number' },
+          { tabIdType: 'string', labelType: 'string', reason: 'empty-tab-id' },
+          { tabIdType: 'string', labelType: 'string', reason: 'colon-in-tab-id' },
+          { tabIdType: 'string', labelType: 'string', reason: 'dangerous-tab-id' },
+        ]
+      );
+
+      const fieldWarns = spy.warnCalls.filter(
+        (c) => c.message === '[extractSaveSchema] Ignored invalid custom dialect field registration'
+      );
+      assert.deepEqual(
+        fieldWarns.map((c) => c.context),
+        [
+          { tabIdType: 'null', keyType: 'string' },
+          { tabIdType: 'string', keyType: 'null' },
+          { tabIdType: 'string', keyType: 'string', reason: 'empty-tab-id' },
+          { tabIdType: 'string', keyType: 'string', reason: 'colon-in-tab-id' },
+        ]
+      );
+
+      // Non-array options.dialects fallback warning parity in extractSaveSchema (single warning, no duplicate)
+      spy.reset();
+      const fallbackDto = extractSaveSchema(
+        'pure-json',
+        { hp: 77 },
+        { dialects: {} as unknown as readonly JsonSchemaDialect[], logger: spy.logger }
+      );
+      assert.equal(fallbackDto.fields.find((f) => f.id === 'variables:hp')?.value, 77);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[extractSaveSchema] Ignoring non-array options.dialects; falling back to default dialects'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: 'object' });
+
+      // Object.hasOwn(TAB_LABELS, tabId) protection on a generic root object named 'toString'
+      const protoTabDto = extractSaveSchema('pure-json', { toString: { hp: 10 } });
+      const toStringTab = protoTabDto.tabs.find((t) => t.id === 'toString');
+      assert.ok(toStringTab);
+      assert.equal(toStringTab.label, 'toString');
+    });
+
+    it('enforces lazy logger-gated try/catch-isolated dialectId observability and single-read applyDeltas semantics across extractSaveSchema and applySaveUpdates', async () => {
+      const spy = createSpyLogger();
+
+      // 1. extractSaveSchema: valid dialectId
+      const validExtractDialect: JsonSchemaDialect = {
+        id: 'valid-extract-dialect',
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.addField('custom', 'x', 1, 0, 'number');
+        },
+        applyDelta() {},
+      };
+      spy.reset();
+      extractSaveSchema('pure-json', { a: 1 }, { dialects: [validExtractDialect], logger: spy.logger });
+      const validInfo = spy.infoCalls.find((c) => c.message === 'Completed save schema extraction');
+      assert.ok(validInfo);
+      assert.equal(validInfo.context?.dialectId, 'valid-extract-dialect');
+
+      // 2. extractSaveSchema: Symbol dialectId omitted with zero leakage
+      const symExtractDialect: JsonSchemaDialect = {
+        id: Symbol('secret_dialect_id') as unknown as string,
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.addField('custom', 'x', 2, 0, 'number');
+        },
+        applyDelta() {},
+      };
+      spy.reset();
+      extractSaveSchema('pure-json', { a: 1 }, { dialects: [symExtractDialect], logger: spy.logger });
+      const symInfo = spy.infoCalls.find((c) => c.message === 'Completed save schema extraction');
+      assert.ok(symInfo);
+      assert.equal(Object.hasOwn(symInfo.context ?? {}, 'dialectId'), false);
+      assertNoSecretLeak(spy.infoCalls, ['secret_dialect_id']);
+
+      // 3. extractSaveSchema: id-getter spy (0 reads without logger, 1 read with logger)
+      let extractIdReads = 0;
+      const spyExtractDialect: JsonSchemaDialect = {
+        get id(): string {
+          extractIdReads += 1;
+          return 'spy-extract-id';
+        },
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.addField('custom', 'val', 55, 0, 'number');
+        },
+        applyDelta() {},
+      };
+      extractIdReads = 0;
+      const noLogDto = extractSaveSchema('pure-json', { a: 1 }, { dialects: [spyExtractDialect] });
+      assert.equal(extractIdReads, 0);
+      assert.equal(noLogDto.fields.find((f) => f.id === 'custom:val')?.value, 55);
+
+      extractIdReads = 0;
+      spy.reset();
+      const logDto = extractSaveSchema(
+        'pure-json',
+        { a: 1 },
+        { dialects: [spyExtractDialect], logger: spy.logger }
+      );
+      assert.equal(extractIdReads, 1);
+      assert.equal(logDto.fields.find((f) => f.id === 'custom:val')?.value, 55);
+      const spyInfo = spy.infoCalls.find((c) => c.message === 'Completed save schema extraction');
+      assert.equal(spyInfo?.context?.dialectId, 'spy-extract-id');
+
+      // 4. extractSaveSchema: throwing id getter isolated
+      const throwingIdExtractDialect: JsonSchemaDialect = {
+        get id(): string {
+          throw new Error('id boom');
+        },
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.addField('custom', 'val', 66, 0, 'number');
+        },
+        applyDelta() {},
+      };
+      spy.reset();
+      const throwIdDto = extractSaveSchema(
+        'pure-json',
+        { a: 1 },
+        { dialects: [throwingIdExtractDialect], logger: spy.logger }
+      );
+      assert.equal(throwIdDto.fields.find((f) => f.id === 'custom:val')?.value, 66);
+      const throwInfo = spy.infoCalls.find((c) => c.message === 'Completed save schema extraction');
+      assert.ok(throwInfo);
+      assert.equal(Object.hasOwn(throwInfo.context ?? {}, 'dialectId'), false);
+
+      // 5. applySaveUpdates: batch debug log with valid id, Symbol id, and 0-entry skip
+      const baseBuf = Buffer.from(JSON.stringify({ a: 1, b: 2 }), 'utf8');
+
+      const batchDialect: JsonSchemaDialect = {
+        id: 'batch-dialect-id',
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+        applyDeltas(root, entries) {
+          for (const e of entries) {
+            root[e.key] = e.rawVal;
+          }
+        },
+      };
+      spy.reset();
+      const batchOut = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 10, 'custom:b': 20 },
+        { dialects: [batchDialect], logger: spy.logger }
+      );
+      const batchDecoded = await decodeSaveFile('pure-json', batchOut);
+      assert.equal(batchDecoded.a, 10);
+      assert.equal(batchDecoded.b, 20);
+      const batchDebug = spy.debugCalls.find(
+        (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+      );
+      assert.deepEqual(batchDebug?.context, {
+        strategy: 'pure-json',
+        dialectId: 'batch-dialect-id',
+        entryCount: 2,
+      });
+
+      const symBatchDialect: JsonSchemaDialect = {
+        id: Symbol('secret_dialect_id') as unknown as string,
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+        applyDeltas(root, entries) {
+          for (const e of entries) {
+            root[e.key] = e.rawVal;
+          }
+        },
+      };
+      spy.reset();
+      await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 11, 'custom:b': 22 },
+        { dialects: [symBatchDialect], logger: spy.logger }
+      );
+      const symDebug = spy.debugCalls.find(
+        (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+      );
+      assert.deepEqual(symDebug?.context, {
+        strategy: 'pure-json',
+        dialectId: undefined,
+        entryCount: 2,
+      });
+      assertNoSecretLeak(spy.debugCalls, ['secret_dialect_id']);
+
+      // Zero validated entries skips batch dispatch and debug log
+      spy.reset();
+      await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { malformedNoColon: 1, '__proto__:hp': 2 },
+        { dialects: [batchDialect], logger: spy.logger }
+      );
+      assert.equal(
+        spy.debugCalls.filter(
+          (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+        ).length,
+        0
+      );
+
+      // 6. applySaveUpdates: spyBatchDialect (idReads, applyDeltasReads === 1, capturedThis === spyBatchDialect)
+      let batchIdReads = 0;
+      let applyDeltasReads = 0;
+      let capturedThis: unknown;
+      const spyBatchDialect: JsonSchemaDialect = {
+        get id(): string {
+          batchIdReads += 1;
+          return 'spy-batch-id';
+        },
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+        get applyDeltas(): NonNullable<JsonSchemaDialect['applyDeltas']> {
+          applyDeltasReads += 1;
+          return function (this: unknown, root, entries) {
+            capturedThis = this;
+            for (const e of entries) {
+              root[e.key] = e.rawVal;
+            }
+          };
+        },
+      };
+
+      batchIdReads = 0;
+      applyDeltasReads = 0;
+      capturedThis = undefined;
+      const spyBatchNoLog = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 31, 'custom:b': 32 },
+        { dialects: [spyBatchDialect] }
+      );
+      assert.equal(batchIdReads, 0);
+      assert.equal(applyDeltasReads, 1);
+      assert.equal(capturedThis, spyBatchDialect);
+      const spyBatchNoLogDecoded = await decodeSaveFile('pure-json', spyBatchNoLog);
+      assert.equal(spyBatchNoLogDecoded.a, 31);
+      assert.equal(spyBatchNoLogDecoded.b, 32);
+
+      batchIdReads = 0;
+      applyDeltasReads = 0;
+      capturedThis = undefined;
+      spy.reset();
+      const spyBatchWithLog = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 41, 'custom:b': 42 },
+        { dialects: [spyBatchDialect], logger: spy.logger }
+      );
+      assert.equal(batchIdReads, 1);
+      assert.equal(applyDeltasReads, 1);
+      assert.equal(capturedThis, spyBatchDialect);
+      const spyBatchWithLogDecoded = await decodeSaveFile('pure-json', spyBatchWithLog);
+      assert.equal(spyBatchWithLogDecoded.a, 41);
+      assert.equal(spyBatchWithLogDecoded.b, 42);
+      const spyBatchDebug = spy.debugCalls.find(
+        (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+      );
+      assert.equal(spyBatchDebug?.context?.dialectId, 'spy-batch-id');
+
+      // 7. applySaveUpdates: spyNonFnApplyDeltasDialect (0 reads without logger, 1 read with logger)
+      let nonFnIdReads = 0;
+      const spyNonFnApplyDeltasDialect: JsonSchemaDialect = {
+        get id(): string {
+          nonFnIdReads += 1;
+          return 'spy-nonfn-id';
+        },
+        match: () => true,
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal) {
+          root[key] = rawVal;
+        },
+        applyDeltas: true as unknown as JsonSchemaDialect['applyDeltas'],
+      };
+
+      nonFnIdReads = 0;
+      const nonFnNoLog = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 51, 'custom:b': 52 },
+        { dialects: [spyNonFnApplyDeltasDialect] }
+      );
+      assert.equal(nonFnIdReads, 0);
+      const nonFnNoLogDecoded = await decodeSaveFile('pure-json', nonFnNoLog);
+      assert.equal(nonFnNoLogDecoded.a, 51);
+      assert.equal(nonFnNoLogDecoded.b, 52);
+
+      nonFnIdReads = 0;
+      spy.reset();
+      const nonFnWithLog = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 61, 'custom:b': 62 },
+        { dialects: [spyNonFnApplyDeltasDialect], logger: spy.logger }
+      );
+      assert.equal(nonFnIdReads, 1);
+      const nonFnWithLogDecoded = await decodeSaveFile('pure-json', nonFnWithLog);
+      assert.equal(nonFnWithLogDecoded.a, 61);
+      assert.equal(nonFnWithLogDecoded.b, 62);
+
+      // 8. applySaveUpdates: throwingIdBatchDialect
+      const throwingIdBatchDialect: JsonSchemaDialect = {
+        get id(): string {
+          throw new Error('id boom');
+        },
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+        applyDeltas(root, entries) {
+          for (const e of entries) {
+            root[e.key] = e.rawVal;
+          }
+        },
+      };
+      spy.reset();
+      const throwBatchOut = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 71, 'custom:b': 72 },
+        { dialects: [throwingIdBatchDialect], logger: spy.logger }
+      );
+      const throwBatchDecoded = await decodeSaveFile('pure-json', throwBatchOut);
+      assert.equal(throwBatchDecoded.a, 71);
+      assert.equal(throwBatchDecoded.b, 72);
+      assert.equal(spy.warnCalls.length, 0);
+      const throwBatchDebug = spy.debugCalls.find(
+        (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+      );
+      assert.deepEqual(throwBatchDebug?.context, {
+        strategy: 'pure-json',
+        dialectId: undefined,
+        entryCount: 2,
+      });
+
+      // 9. applySaveUpdates: throwingIdNonFnApplyDeltasDialect
+      const throwingIdNonFnApplyDeltasDialect: JsonSchemaDialect = {
+        get id(): string {
+          throw new Error('id boom');
+        },
+        match: () => true,
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal) {
+          root[key] = rawVal;
+        },
+        applyDeltas: true as unknown as JsonSchemaDialect['applyDeltas'],
+      };
+      spy.reset();
+      const throwNonFnOut = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 81, 'custom:b': 82 },
+        { dialects: [throwingIdNonFnApplyDeltasDialect], logger: spy.logger }
+      );
+      const throwNonFnDecoded = await decodeSaveFile('pure-json', throwNonFnOut);
+      assert.equal(throwNonFnDecoded.a, 81);
+      assert.equal(throwNonFnDecoded.b, 82);
+      assert.equal(
+        spy.debugCalls.filter(
+          (c) => c.message === '[applySaveUpdates] Dispatching JSON dialect delta batch'
+        ).length,
+        0
+      );
+      const throwNonFnWarn = spy.warnCalls.find(
+        (c) =>
+          c.message ===
+          '[applySaveUpdates] Ignoring non-function dialect.applyDeltas; falling back to per-entry applyDelta'
+      );
+      assert.deepEqual(throwNonFnWarn?.context, {
+        dialectId: undefined,
+        applyDeltasType: 'boolean',
+      });
+    });
+
+    it('routes applySaveUpdates through applyDeltas, applyDelta fallback, non-function applyDeltas fallback, and all three wire JSON strategies', async () => {
+      const baseBuf = Buffer.from(JSON.stringify({ a: 1, b: 2 }), 'utf8');
+
+      // Batch dialect
+      let batchMatchCalls = 0;
+      let batchCalls = 0;
+      let batchReceivedLen = 0;
+      const batchDialect: JsonSchemaDialect = {
+        id: 'batch',
+        match() {
+          batchMatchCalls += 1;
+          return true;
+        },
+        extract() {},
+        applyDelta() {
+          throw new Error('applyDelta must not be called when applyDeltas is present');
+        },
+        applyDeltas(root, entries) {
+          batchCalls += 1;
+          batchReceivedLen = entries.length;
+          for (const e of entries) {
+            root[e.key] = e.rawVal;
+          }
+        },
+      };
+      const batchUpdated = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 10, 'custom:b': 20 },
+        { dialects: [batchDialect] }
+      );
+      assert.equal(batchMatchCalls, 1);
+      assert.equal(batchCalls, 1);
+      assert.equal(batchReceivedLen, 2);
+      const batchUpdatedDecoded = await decodeSaveFile('pure-json', batchUpdated);
+      assert.equal(batchUpdatedDecoded.a, 10);
+      assert.equal(batchUpdatedDecoded.b, 20);
+
+      // All-prefilter-rejected payload skips applyDeltas
+      batchCalls = 0;
+      await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { malformedNoColon: 1, '__proto__:hp': 2 },
+        { dialects: [batchDialect] }
+      );
+      assert.equal(batchCalls, 0);
+
+      // applyDelta-only fallback dialect
+      let perEntryMatchCalls = 0;
+      let perEntryCalls = 0;
+      const perEntryDialect: JsonSchemaDialect = {
+        id: 'per-entry',
+        match() {
+          perEntryMatchCalls += 1;
+          return true;
+        },
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal) {
+          perEntryCalls += 1;
+          root[key] = rawVal;
+        },
+      };
+      const perEntryUpdated = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 100, 'custom:b': 200 },
+        { dialects: [perEntryDialect] }
+      );
+      assert.equal(perEntryMatchCalls, 1);
+      assert.equal(perEntryCalls, 2);
+      const perEntryDecoded = await decodeSaveFile('pure-json', perEntryUpdated);
+      assert.equal(perEntryDecoded.a, 100);
+      assert.equal(perEntryDecoded.b, 200);
+
+      // Non-function applyDeltas fallback
+      const spy = createSpyLogger();
+      let nonFnDeltaCalls = 0;
+      const nonFnDialect: JsonSchemaDialect = {
+        id: 'non-fn-batch',
+        match: () => true,
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal) {
+          nonFnDeltaCalls += 1;
+          root[key] = rawVal;
+        },
+        applyDeltas: true as unknown as JsonSchemaDialect['applyDeltas'],
+      };
+      const nonFnUpdated = await applySaveUpdates(
+        'pure-json',
+        baseBuf,
+        { 'custom:a': 300, 'custom:b': 400 },
+        { dialects: [nonFnDialect], logger: spy.logger }
+      );
+      assert.equal(nonFnDeltaCalls, 2);
+      const nonFnDecoded = await decodeSaveFile('pure-json', nonFnUpdated);
+      assert.equal(nonFnDecoded.a, 300);
+      assert.equal(nonFnDecoded.b, 400);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[applySaveUpdates] Ignoring non-function dialect.applyDeltas; falling back to per-entry applyDelta'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, {
+        dialectId: 'non-fn-batch',
+        applyDeltasType: 'boolean',
+      });
+
+      // Wire round-trips across pure-json, keyed-json, and unity-aes-json
+      const wireDialect: JsonSchemaDialect = {
+        id: 'wire-custom',
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+        applyDeltas(root, entries) {
+          for (const e of entries) {
+            if (e.tabId === 'custom') {
+              root[e.key] = `patched:${String(e.rawVal)}`;
+            }
+          }
+        },
+      };
+
+      // 1. pure-json
+      const pureBuf = await encodeSaveFile('pure-json', { slot: 'orig' });
+      const pureUpdated = await applySaveUpdates(
+        'pure-json',
+        pureBuf,
+        { 'custom:slot': 'pure' },
+        { dialects: [wireDialect] }
+      );
+      assert.equal((await decodeSaveFile('pure-json', pureUpdated)).slot, 'patched:pure');
+
+      // 2. keyed-json
+      const keyedBuf = await encodeSaveFile('keyed-json', { slot: 'orig' });
+      const keyedUpdated = await applySaveUpdates(
+        'keyed-json',
+        keyedBuf,
+        { 'custom:slot': 'keyed' },
+        { dialects: [wireDialect] }
+      );
+      assert.equal((await decodeSaveFile('keyed-json', keyedUpdated)).slot, 'patched:keyed');
+
+      // 3. unity-aes-json with deterministic 16-byte UnityAesKeyDescriptor
+      const unityAesKey: UnityAesKeyDescriptor = {
+        keyHex: '00112233445566778899aabbccddeeff',
+        algorithm: 'aes-128-cbc',
+        ivMode: 'prepended-iv',
+        encoding: 'base64',
+      };
+      const aesBuf = await encodeSaveFile(
+        'unity-aes-json',
+        { slot: 'orig' },
+        { options: { unityAesKey } }
+      );
+      const aesUpdated = await applySaveUpdates(
+        'unity-aes-json',
+        aesBuf,
+        { 'custom:slot': 'aes' },
+        { dialects: [wireDialect], unityAesKey }
+      );
+      const aesDecoded = await decodeSaveFile('unity-aes-json', aesUpdated, {
+        options: { unityAesKey },
+      });
+      assert.equal(aesDecoded.slot, 'patched:aes');
+    });
+
+    it('synchronously snapshots options.dialects before await and emits a single warning on non-array options.dialects in applySaveUpdates', async () => {
+      const customDialect: JsonSchemaDialect = {
+        id: 'snapshot-dialect',
+        match: () => true,
+        extract() {},
+        applyDelta(root, _tabId, key, rawVal) {
+          root[key] = `snap:${String(rawVal)}`;
+        },
+      };
+
+      const buf = Buffer.from(JSON.stringify({ hp: 'orig' }), 'utf8');
+      const dialects = [customDialect];
+      const pending = applySaveUpdates('pure-json', buf, { 'custom:hp': 'kept' }, { dialects });
+      dialects.length = 0; // mutate caller array synchronously before decode resolves
+      const updatedBuf = await pending;
+      assert.equal((await decodeSaveFile('pure-json', updatedBuf)).hp, 'snap:kept');
+
+      // Non-array options.dialects fallback in applySaveUpdates emits exactly one warning
+      const spy = createSpyLogger();
+      const genericBuf = Buffer.from(JSON.stringify({ hp: 10 }), 'utf8');
+      const fallbackBuf = await applySaveUpdates(
+        'pure-json',
+        genericBuf,
+        { 'variables:hp': 55 },
+        { dialects: {} as unknown as readonly JsonSchemaDialect[], logger: spy.logger }
+      );
+      assert.equal((await decodeSaveFile('pure-json', fallbackBuf)).hp, 55);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[applySaveUpdates] Ignoring non-array options.dialects; falling back to default dialects'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: 'object' });
+    });
+
+    it('does not intercept non-JSON strategies (e.g. rpg-maker-mv) with options.dialects', async () => {
+      let matchCalls = 0;
+      const customDialect: JsonSchemaDialect = {
+        id: 'never-non-json',
+        match() {
+          matchCalls += 1;
+          return true;
+        },
+        extract() {},
+        applyDelta() {},
+      };
+
+      const mvPayload = { variables: { _data: [null, 42] } };
+      const dto = extractSaveSchema('rpg-maker-mv', mvPayload, { dialects: [customDialect] });
+      assert.equal(matchCalls, 0);
+      assert.equal(dto.fields.find((f) => f.id === 'variables:1')?.value, 42);
+
+      const mvBuf = await encodeSaveFile('rpg-maker-mv', mvPayload);
+      const updatedMv = await applySaveUpdates(
+        'rpg-maker-mv',
+        mvBuf,
+        { 'variables:1': 99 },
+        { dialects: [customDialect] }
+      );
+      assert.equal(matchCalls, 0);
+      const decodedMv = await decodeSaveFile('rpg-maker-mv', updatedMv);
+      assert.equal(decodedMv.variables._data[1], 99);
+    });
+
+    it('enforces post-extract shouldCancel guard when a custom dialect returns early after cancellation', () => {
+      let cancelled = false;
+      let extractReturned = false;
+      let progress100Calls = 0;
+      const spy = createSpyLogger();
+
+      const earlyReturningDialect: JsonSchemaDialect = {
+        id: 'early-cancel-dialect',
+        match: () => true,
+        extract(_root, ctx) {
+          // Emit one field BEFORE cancellation flips true, then return early without throwing
+          ctx.addField('custom', 'beforeCancel', 1, 0, 'number');
+          cancelled = true;
+          extractReturned = true;
+          return;
+        },
+        applyDelta() {},
+      };
+
+      assert.throws(
+        () => {
+          extractSaveSchema(
+            'pure-json',
+            { a: 1 },
+            {
+              dialects: [earlyReturningDialect],
+              shouldCancel: () => cancelled,
+              onProgress(p) {
+                if (p.percent === 100) {
+                  progress100Calls += 1;
+                }
+              },
+              logger: spy.logger,
+            }
+          );
+        },
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      assert.equal(extractReturned, true);
+      assert.equal(progress100Calls, 0);
+      assert.equal(
+        spy.infoCalls.filter((c) => c.message === 'Completed save schema extraction').length,
+        0
+      );
     });
   });
 });

@@ -15,7 +15,7 @@
     "ensure:installer-shell:fast": "node scripts/ensure-installer-shell.js --fast",
     "ensure:installer-shell:no-sign": "node scripts/ensure-installer-shell.js --no-sign",
     "organize:build-output": "node scripts/organize-build-output.js",
-    "copy:assets": "copyfiles -u 1 \"src/main/save-editor/bin/**/*\" \"src/locales/builtins/**/*\" \"src/icon-extractor.js\" dist",
+    "copy:assets": "copyfiles -u 1 \"src/main/save-editor/bin/**/*\" \"src/locales/builtins/**/*\" dist",
     "build:engine": "pnpm --filter @yumeshelf/engine build",
     "build:translator": "pnpm --filter @yumeshelf/translator build",
     "build:addons": "pnpm --filter @yumeshelf/addons build",
@@ -69,7 +69,9 @@
       "**/node_modules/extract-file-icon/**/*",
       "**/node_modules/@browsermt/bergamot-translator/**/*",
       "dist/main/save-editor/bin/**/*",
-      "dist/main/save-editor/bergamot/bergamot-worker.js"
+      "dist/main/save-editor/bergamot/bergamot-worker.js",
+      "dist/main/icon-pipeline/icon-extractor-worker.js",
+      "dist/shared/path-sanitizer.js"
     ],
     "publish": [
       {

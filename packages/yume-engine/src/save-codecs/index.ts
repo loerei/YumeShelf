@@ -130,6 +130,7 @@ export {
   extractGenericJsonSchema,
   applyGenericJsonDelta,
 };
+export { normalizeSaveEngineFamily } from './engine-family.js';
 export type {
   AddSaveFieldFn,
   SetSaveTabLabelFn,
@@ -138,6 +139,7 @@ export type {
   JsonSchemaDialect,
   GenericJsonExtractOptions,
   GenericJsonDeltaOptions,
+  SaveEngineFamily,
 } from '../types.js';
 export {
   toFungusFlowchartTabId,

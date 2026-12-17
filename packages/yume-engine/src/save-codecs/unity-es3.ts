@@ -9,6 +9,8 @@ import {
 import { isDangerousKey, isPlainObject, safeJsonParse, sanitizeDeep } from './sanitize.js';
 import { safeLog } from './safe-log.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
+import { normalizeSaveEngineFamily } from './engine-family.js';
+import { sliceUtf8Safe } from './utf8-utils.js';
 import type { SaveCodecContext, SaveCodecOptions } from '../types.js';
 
 export const ES3_WIRE_META = Symbol.for('yumeshelf.es3WireMeta');
@@ -31,33 +33,8 @@ const SNIFF_PREFIX_BYTES = 16_384;
 const MAX_ES3_SERIALIZE_DEPTH = 64;
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
-  if (buf.length === 0) return buf;
-  const maxLookback = Math.min(3, buf.length);
-  for (let back = 1; back <= maxLookback; back += 1) {
-    const idx = buf.length - back;
-    const b = buf[idx];
-    // ASCII byte: previous sequence ended cleanly
-    if (b < 0x80) {
-      return buf;
-    }
-    // UTF-8 lead byte (>= 0xC0)
-    if (b >= 0xc0) {
-      let expectedLen = 0;
-      if ((b & 0xe0) === 0xc0) expectedLen = 2;
-      else if ((b & 0xf0) === 0xe0) expectedLen = 3;
-      else if ((b & 0xf8) === 0xf0) expectedLen = 4;
-      if (expectedLen > 0 && back < expectedLen) {
-        return buf.subarray(0, idx);
-      }
-      return buf;
-    }
-  }
-  return buf;
-}
-
 function decodeBoundedSniffPrefix(raw: Buffer): string | null {
-  const sliced = raw.length > SNIFF_PREFIX_BYTES ? trimIncompleteUtf8Tail(raw.subarray(0, SNIFF_PREFIX_BYTES)) : raw;
+  const sliced = sliceUtf8Safe(raw, SNIFF_PREFIX_BYTES);
   let text: string;
   try {
     text = FATAL_UTF8_DECODER.decode(sliced);
@@ -787,9 +764,8 @@ function isAesCbcBlockAligned(buf: Buffer): boolean {
 
 export class UnityEs3SaveCodec {
   static sniff(rawBuffer: Buffer | undefined, options?: SaveCodecOptions): boolean {
-    if (!rawBuffer || rawBuffer.length === 0) return false;
-    const normalizedEngine =
-      typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
+    if (!Buffer.isBuffer(rawBuffer) || rawBuffer.length === 0) return false;
+    const engineFamily = normalizeSaveEngineFamily(options?.engine);
 
     const prefixText = decodeBoundedSniffPrefix(rawBuffer);
     if (prefixText !== null) {
@@ -801,10 +777,10 @@ export class UnityEs3SaveCodec {
     }
 
     if (isGzipMagic(rawBuffer)) {
-      return !normalizedEngine || normalizedEngine === 'unity';
+      return engineFamily === null || engineFamily === 'unity';
     }
 
-    if (normalizedEngine === 'unity' && isAesCbcBlockAligned(rawBuffer)) {
+    if (engineFamily === 'unity' && isAesCbcBlockAligned(rawBuffer)) {
       return true;
     }
 
@@ -812,7 +788,7 @@ export class UnityEs3SaveCodec {
   }
 
   static decode(rawData: Buffer, context?: SaveCodecContext): Record<string, unknown> {
-    if (!rawData || rawData.length === 0) {
+    if (!Buffer.isBuffer(rawData) || rawData.length === 0) {
       throw new SaveCodecError('ES3 save buffer is empty', 'PARSE_FAILED');
     }
 

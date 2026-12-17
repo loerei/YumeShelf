@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import { SaveCodecError } from './errors.js';
 import { isNonEs3BinaryMagic } from './binary-magic.js';
+import { normalizeSaveEngineFamily } from './engine-family.js';
 import { safeLog } from './safe-log.js';
 import { sanitizeDeep } from './sanitize.js';
 import { discoverUnityAesPayload, throwIfCancelled } from './unity-aes-discovery.js';
@@ -9,6 +10,7 @@ import {
   stringifyUnityJsonWithNonFinite,
 } from './unity-json-nonfinite.js';
 import { extractUnityStringLiterals } from './unity-string-extractor.js';
+import { sliceUtf8Safe } from './utf8-utils.js';
 import type { IFileSystem, SaveCodecContext, SaveCodecOptions } from '../types.js';
 
 export const UNITY_AES_JSON_WIRE_META = Symbol.for('yumeshelf.unityAesJson.wireMeta');
@@ -140,28 +142,9 @@ function validateUnityAesDescriptor(
   };
 }
 
-function sliceUtf8Safe(buf: Buffer, maxLen: number): Buffer {
-  if (buf.length <= maxLen) return buf;
-  let end = maxLen;
-  // Walk back past any trailing UTF-8 continuation bytes (10xxxxxx)
-  while (end > 0 && (buf[end - 1] & 0xc0) === 0x80) {
-    end -= 1;
-  }
-  if (end > 0) {
-    const lead = buf[end - 1];
-    let seqLen = 1;
-    if ((lead & 0xe0) === 0xc0) seqLen = 2;
-    else if ((lead & 0xf0) === 0xe0) seqLen = 3;
-    else if ((lead & 0xf8) === 0xf0) seqLen = 4;
-    if (end - 1 + seqLen > maxLen) {
-      end -= 1;
-    }
-  }
-  return buf.subarray(0, end);
-}
-
 function isPlainTextBuffer(buf: Buffer): boolean {
   const sample = sliceUtf8Safe(buf, 4096);
+  if (sample.length === 0) return false;
   let text: string;
   try {
     text = FATAL_UTF8_DECODER.decode(sample);
@@ -233,8 +216,8 @@ function unwrapWirePayload(
     return null;
   }
 
-  const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
-  const hasExplicitUnityScope = engine === 'unity' || Boolean(options?.unityAesKey);
+  const hasExplicitUnityScope =
+    normalizeSaveEngineFamily(options?.engine) === 'unity' || Boolean(options?.unityAesKey);
   if (!hasExplicitUnityScope) {
     return null;
   }

@@ -30,6 +30,7 @@ import type {
   ResolvedSaveLocation,
   SaveCodecContext,
   SaveCodecOptions,
+  SaveEngineFamily,
   SaveFieldDto,
   SaveFieldScalar,
   SaveMetadataDto,
@@ -75,6 +76,7 @@ import {
   type CandidateSaveFileOptions,
   extractSaveSchema,
   applySaveUpdates,
+  normalizeSaveEngineFamily,
   normalizeSaveStrategy,
   extractUnityEs3PasswordCandidates,
   type ExtractEs3PasswordOptions,
@@ -132,6 +134,7 @@ export type {
   SaveMetadataDto,
   SaveSchemaOptions,
   SaveCodecOptions,
+  SaveEngineFamily,
   SaveUpdatesPayload,
   EngineLogger,
   AddSaveFieldFn,
@@ -148,6 +151,7 @@ export type {
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
   STRATEGY_CANONICAL_MAP,
+  normalizeSaveEngineFamily,
   normalizeSaveStrategy,
   extractSaveSchema,
   applySaveUpdates,
@@ -422,6 +426,10 @@ export class YumeEngine {
     context?: SaveCodecContext
   ): Promise<Buffer> {
     return encodeSaveFile(strategy, jsonData, context);
+  }
+
+  static normalizeSaveEngineFamily(engine?: string | null): SaveEngineFamily | null {
+    return normalizeSaveEngineFamily(engine);
   }
 
   static normalizeSaveStrategy(

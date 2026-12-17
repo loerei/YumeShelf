@@ -476,18 +476,27 @@ export class UnityAesJsonSaveCodec {
     }
 
     // Gather string literals from pre-supplied list or Unity binary/metadata
-    let rawLiterals: string[] = [];
+    let rawLiterals: readonly unknown[] = [];
     if (Array.isArray(options?.unityStringLiterals) && options.unityStringLiterals.length > 0) {
       rawLiterals = options.unityStringLiterals;
     } else if (typeof options?.exePath === 'string' && options.exePath.trim()) {
-      rawLiterals = await extractUnityStringLiterals(
-        options.exePath,
-        options.fileSystem as IFileSystem | undefined,
-        {
-          signal: options.signal,
-          logger: options.logger,
+      try {
+        rawLiterals = await extractUnityStringLiterals(
+          options.exePath,
+          options.fileSystem as IFileSystem | undefined,
+          {
+            signal: options.signal,
+            logger: options.logger,
+          }
+        );
+      } catch (extractErr: unknown) {
+        if (extractErr instanceof Error && extractErr.name === 'AbortError') {
+          throw extractErr;
         }
-      );
+        throwIfCancelled(options?.signal, options?.shouldCancel);
+        throw extractErr;
+      }
+      throwIfCancelled(options?.signal, options?.shouldCancel);
     }
 
     if (rawLiterals.length === 0) {

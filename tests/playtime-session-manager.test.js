@@ -778,3 +778,41 @@ test('launchTrackedGame merges background-chromium onBeforeLaunch launchArgs int
         await fs.rm(userDataDir, { recursive: true, force: true });
     }
 });
+
+test('createPlaytimeSessionManager honors explicit sessionsDir and helperLogPath overrides distinct from app.getPath(userData)', async () => {
+    const userDataDir = await makeTempUserData();
+    const overrideRoot = await makeTempUserData();
+    const customSessionsDir = path.join(overrideRoot, 'custom-sessions');
+    const customHelperLogPath = path.join(overrideRoot, 'custom-helper.log');
+
+    const app = { getPath: () => userDataDir };
+    const BrowserWindow = { getAllWindows: () => [] };
+    const libraryState = { getDbFilePath: () => path.join(userDataDir, 'library_db.json') };
+
+    const observedSpawn = [];
+    const manager = createPlaytimeSessionManager({
+        app,
+        BrowserWindow,
+        libraryState,
+        sessionsDir: customSessionsDir,
+        helperLogPath: customHelperLogPath,
+        spawnHelper: (opts, _mode, journalPath) => {
+            observedSpawn.push({ helperLogPath: opts.helperLogPath, journalPath });
+            return process.pid;
+        }
+    });
+
+    try {
+        await manager.initialize();
+        await manager.launchTrackedGame('override-game', 'C:\\Games\\Override\\Game.exe');
+
+        assert.equal(observedSpawn.length, 1);
+        assert.equal(observedSpawn[0].helperLogPath, customHelperLogPath);
+        assert.equal(path.dirname(observedSpawn[0].journalPath), customSessionsDir);
+        assert.equal(observedSpawn[0].journalPath.startsWith(userDataDir), false);
+    } finally {
+        manager.dispose();
+        await fs.rm(userDataDir, { recursive: true, force: true });
+        await fs.rm(overrideRoot, { recursive: true, force: true });
+    }
+});

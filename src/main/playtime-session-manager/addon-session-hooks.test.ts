@@ -457,4 +457,31 @@ describe('PlaytimeSessionManager Lifecycle Hooks & Launch-Params Merge Seam (Tic
         await manager.launchTrackedGame('post-unsub-game', 'D:/Games/Post/Game.exe');
         expect(hookUnsubscribed.onBeforeLaunch).not.toHaveBeenCalled();
     });
+
+    it('honors explicit sessionsDir and helperLogPath overrides distinct from app.getPath(userData)', async () => {
+        const customRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yumeshelf-playtime-override-'));
+        tempUserDataDirs.push(customRoot);
+        const customSessionsDir = path.join(customRoot, 'custom-sessions');
+        const customHelperLogPath = path.join(customRoot, 'custom-helper.log');
+
+        const observedHelperLogPaths: string[] = [];
+        const observedJournalPaths: string[] = [];
+
+        const { manager, userDataDir } = await createHarness({
+            sessionsDir: customSessionsDir,
+            helperLogPath: customHelperLogPath,
+            spawnHelper: (opts, _mode, journalPath) => {
+                observedHelperLogPaths.push(opts.helperLogPath);
+                observedJournalPaths.push(journalPath);
+                return process.pid;
+            }
+        });
+
+        await manager.launchTrackedGame('override-game', 'D:/Games/Override/Game.exe');
+
+        expect(observedHelperLogPaths).toEqual([customHelperLogPath]);
+        expect(observedJournalPaths).toHaveLength(1);
+        expect(path.dirname(observedJournalPaths[0])).toBe(customSessionsDir);
+        expect(observedJournalPaths[0].startsWith(userDataDir)).toBe(false);
+    });
 });

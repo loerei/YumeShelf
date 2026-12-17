@@ -83,12 +83,6 @@ export function summarizeNativeImageForDebug(image: any): NativeImageSummary {
     return summary;
 }
 
-export interface CropResult {
-    dataUrl: string;
-    cropped: boolean;
-    summary: NativeImageSummary | null;
-}
-
 export interface CropBufferResult {
     buffer: Buffer;
     cropped: boolean;
@@ -189,63 +183,6 @@ export function cropTransparentPaddingFromBuffer(buffer: Buffer, options: any = 
     } catch (error: any) {
         return {
             buffer,
-            cropped: false,
-            summary: {
-                ...summary,
-                cropError: String(error?.message || error)
-            }
-        };
-    }
-}
-
-export function cropTransparentPaddingFromDataUrl(dataUrl: string, options: any = {}): CropResult {
-    if (!dataUrl || typeof dataUrl !== 'string') {
-        return { dataUrl, cropped: false, summary: null };
-    }
-
-    const nativeImageFactory = options?.nativeImage ?? nativeImage ?? null;
-    if (!nativeImageFactory || typeof nativeImageFactory.createFromDataURL !== 'function') {
-        return { dataUrl, cropped: false, summary: null };
-    }
-
-    let image: any;
-    try {
-        image = nativeImageFactory.createFromDataURL(dataUrl);
-    } catch (error: any) {
-        return {
-            dataUrl,
-            cropped: false,
-            summary: {
-                empty: true,
-                error: String(error?.message || error)
-            }
-        };
-    }
-
-    const { shouldCrop, summary, cropRect } = calculateCropParameters(image);
-    if (!shouldCrop || !cropRect) {
-        return { dataUrl, cropped: false, summary };
-    }
-
-    try {
-        const croppedImage = image.crop({
-            x: cropRect.left,
-            y: cropRect.top,
-            width: cropRect.width,
-            height: cropRect.height
-        });
-        const croppedDataUrl = croppedImage.toDataURL();
-        return {
-            dataUrl: croppedDataUrl,
-            cropped: true,
-            summary: {
-                ...summary,
-                cropRect
-            }
-        };
-    } catch (error: any) {
-        return {
-            dataUrl,
             cropped: false,
             summary: {
                 ...summary,

@@ -9,7 +9,7 @@ import { createAppPaths } from './main/core/app-paths';
 import { createCategoryState } from './main/category-state';
 import { applyVersionOverride, registerPrivilegedSchemes, logBootDiagnostics } from './main/core/runtime-bootstrap';
 import { installSafeConsole } from './main/core/safe-console';
-import { compareNumericVersions } from './main/core/version-utils';
+import { compareNumericVersions } from './shared/version-utils';
 import { createIconPipeline } from './main/icon-pipeline/service';
 import { registerMainIpc } from './main/ipc/register';
 import { createInstallHandoffService } from './main/install-handoff';
@@ -121,7 +121,6 @@ const startupServices = createStartupServices({
     buildLanguageState: languagePackServices.buildLanguageState,
     fetchLanguageManifest: languagePackServices.fetchLanguageManifest,
     getLanguagePackUpdateCandidates: languagePackServices.getLanguagePackUpdateCandidates,
-    isNetworkLikeError: languagePackServices.isNetworkLikeError,
     loadGamesForConfig: (config: any) => libraryState.loadGamesForConfig(config),
     resolveLibraryConfig: () => libraryState.resolveLibraryConfig(),
     getCategoryTree: () => categoryState.getCategoryTree(),

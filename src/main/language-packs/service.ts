@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
-import { compareNumericVersions } from '../core/version-utils';
+import { compareNumericVersions } from '../../shared/version-utils';
 import {
     ensureDir,
     readJsonFile,

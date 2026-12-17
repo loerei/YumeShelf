@@ -58,8 +58,7 @@
     "test:unit": "npm run test:vitest && npm run test:node",
     "test": "npm run build:main && npm run test:unit",
     "verify:deps": "node scripts/verify-packaged-dependencies.js",
-    "build:preload": "tsup src/preload.ts --out-dir dist --format cjs --external electron",
-    "build:ts": "tsup src/main.js --out-dir dist --format cjs"
+    "build:preload": "tsup src/preload.ts --out-dir dist --format cjs --external electron"
   },
   "build": {
     "appId": "com.loerei.yumeshelf",

@@ -2,21 +2,37 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as crypto from 'node:crypto';
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import {
   RubyHash,
   RubyInteger,
   RubyObject,
+  SaveCodecError,
+  UNITY_AES_JSON_WIRE_META,
   YumeEngine,
   dumpAllRubyMarshal,
   loadRubyMarshal,
   type EngineLogger,
   type JsonSchemaDialect,
+  type SaveCodecOptions,
+  type UnityAesKeyDescriptor,
 } from '@yumeshelf/engine';
 import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
+import { adaptFileSystem } from '../library-state/scanner';
+import bakinSgsFormat from './formats/bakin-sgs';
 import flashSolFormat from './formats/flash-sol';
 import pureJsonFormat from './formats/pure-json';
+import renpyFormat from './formats/renpy';
 import rpgMakerRgssFormat from './formats/rpg-maker-rgss';
-import { createSaveEditorService, resolveCandidateDataDir } from './index';
+import tincDoubleAesJsonFormat from './formats/tinc-double-aes-json';
+import unityAesJsonFormat from './formats/unity-aes-json';
+import unityMonoBinFormat from './formats/unity-mono-bin';
+import {
+  createSaveEditorService,
+  resolveCandidateDataDir,
+  resolveEffectiveSaveEngine,
+  sanitizeLoggerContext,
+} from './index';
 
 vi.mock('electron', () => ({
   app: {
@@ -1158,6 +1174,84 @@ describe('SaveDataEngine', () => {
         engine.renameSave('g1', 'BinaryFormatter.dat', 'RenamedBinary.dat')
       ).rejects.toThrow('Unsupported save file format');
     });
+
+    it('isolates onEs3CandidateMatched throws outside the ES3 candidate retry try/catch symmetrically across loadSave and surgical writeSave', async () => {
+      const exePath = path.resolve('/game/Il2CppGame.exe');
+      const saveDir = path.resolve('/game/save');
+      const metadataPath = path.resolve('/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat');
+      const saveFile = path.join(saveDir, 'Save01.dat');
+      const validPassword = 'es3-match-pass';
+      const initialBuf = encryptEs3Payload(
+        '{"hp":{"__type":"System.Int32","value":100}}',
+        validPassword
+      );
+      const callbackErr = new SaveCodecError('Simulated ES3 match callback failure', 'ES3_KEY_INVALID');
+
+      const vfs = createVirtualFs({
+        [exePath]: Buffer.from('MZ', 'ascii'),
+        [metadataPath]: buildSyntheticIl2CppMetadata([validPassword, 'unused-second-candidate']),
+        [saveFile]: Buffer.from(initialBuf),
+      });
+      const countMetaOpens = () =>
+        vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat')).length;
+
+      const engine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.dirname(exePath),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'unity',
+          })),
+        })
+      );
+
+      const resolveEs3Candidates = vi.fn(async () => [validPassword, 'unused-second-candidate']);
+
+      // loadSave: strictly rethrows callbackErr without continuing or falling through to Unity AES
+      let loadCaught: unknown;
+      try {
+        await engine.loadSave('g1', 'Save01.dat', {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          resolveEs3Candidates,
+          onEs3CandidateMatched: () => {
+            throw callbackErr;
+          },
+        });
+      } catch (err) {
+        loadCaught = err;
+      }
+      expect(loadCaught).toBe(callbackErr);
+      expect(countMetaOpens()).toBe(0);
+
+      // surgical writeSave: strictly rethrows callbackErr, never falls through, and leaves vfs.entries unchanged
+      let writeCaught: unknown;
+      try {
+        await engine.writeSave(
+          'g1',
+          'Save01.dat',
+          { 'variables:hp': 999 },
+          {
+            isUpdates: true,
+            createBackup: false,
+            exePath,
+            fileSystem: adaptFileSystem(vfs.customFs.promises),
+            resolveEs3Candidates,
+            onEs3CandidateMatched: () => {
+              throw callbackErr;
+            },
+          }
+        );
+      } catch (err) {
+        writeCaught = err;
+      }
+      expect(writeCaught).toBe(callbackErr);
+      expect(countMetaOpens()).toBe(0);
+      expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(initialBuf)).toBe(true);
+      expect([...vfs.entries.keys()].some((k) => k.includes('.tmp.'))).toBe(false);
+    });
   });
 
   describe('RPG Maker RGSS (.rxdata / .rvdata2) integration & metadata caching', () => {
@@ -1688,6 +1782,46 @@ describe('SaveDataEngine', () => {
       ]);
     }
 
+    function buildSyntheticWolfSav(variables: Record<number, number>): Buffer {
+      const seeds = [0x11, 0x22, 0x33];
+      const header = Buffer.alloc(20);
+      header[0] = seeds[0];
+      header[3] = seeds[1];
+      header[9] = seeds[2];
+
+      const varCount = 50;
+      const payload = Buffer.alloc(8 + varCount * 4);
+      payload.writeInt32LE(10, 0);
+      payload.writeInt32LE(varCount, 4);
+      for (const [idxStr, val] of Object.entries(variables)) {
+        const idx = Number.parseInt(idxStr, 10);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < varCount) {
+          payload.writeInt32LE(val, 8 + idx * 4);
+        }
+      }
+
+      let sum = 0;
+      for (const byte of payload) {
+        sum = (sum + byte) & 0xff;
+      }
+      header[2] = sum;
+
+      const intervals = [1, 2, 5];
+      const encrypted = Buffer.from(payload);
+      for (let s = 0; s < seeds.length; s++) {
+        const interval = intervals[s];
+        let currentSeed = seeds[s];
+        for (let i = 0; i < encrypted.length; i += interval) {
+          currentSeed = Math.imul(currentSeed, 0x343fd) + 0x269ec3;
+          currentSeed >>>= 0;
+          const keystream = (currentSeed >>> 28) & 7;
+          encrypted[i] ^= keystream;
+        }
+      }
+
+      return Buffer.concat([header, encrypted]);
+    }
+
     it('lists, loads, and surgically updates a UE5 GVAS .sav while preserving header and backup, and keeps Wolf .sav routing intact', async () => {
       const gvasSaveDir = path.resolve('/unreal/Saved/SaveGames');
       const gvasFile = path.join(gvasSaveDir, 'Slot1.sav');
@@ -1695,8 +1829,7 @@ describe('SaveDataEngine', () => {
 
       const wolfSaveDir = path.resolve('/wolf/Save');
       const wolfFile = path.join(wolfSaveDir, 'SaveData1.sav');
-      // Minimal 20-byte header + 16-byte payload (non-GVAS)
-      const wolfOriginal = Buffer.alloc(64, 0x00);
+      const wolfOriginal = buildSyntheticWolfSav({ 7: 99900 });
 
       const vfs = createVirtualFs({
         [gvasFile]: gvasOriginal,
@@ -1755,6 +1888,40 @@ describe('SaveDataEngine', () => {
       expect(await wolfEngine.listSaveFiles('wolf')).toEqual(['SaveData1.sav']);
       const loadedWolf = await wolfEngine.loadSave('wolf', 'SaveData1.sav');
       expect(loadedWolf.strategy).toBe('wolf-sav');
+      expect(loadedWolf.data.variables['7']).toBe(99900);
+    });
+
+    it('rejects invalid/corrupted Wolf RPG .sav buffers with SaveCodecError instead of returning an empty DTO', async () => {
+      const wolfSaveDir = path.resolve('/wolf/Save');
+      const corruptedFile = path.join(wolfSaveDir, 'Corrupted.sav');
+      const allZeroFile = path.join(wolfSaveDir, 'AllZero.sav');
+
+      const corruptedWolf = buildSyntheticWolfSav({ 7: 99900 });
+      corruptedWolf[2] = (corruptedWolf[2] + 1) & 0xff;
+
+      const vfs = createVirtualFs({
+        [corruptedFile]: corruptedWolf,
+        [allZeroFile]: Buffer.alloc(64, 0x00),
+      });
+
+      const wolfEngine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/wolf'),
+            saveDir: wolfSaveDir,
+            dataDir: path.resolve('/wolf/Data'),
+            langDataDir: null,
+            engine: 'Wolf RPG',
+          }),
+        })
+      );
+
+      await expect(wolfEngine.loadSave('wolf', 'Corrupted.sav')).rejects.toSatisfy(
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
+      await expect(wolfEngine.loadSave('wolf', 'AllZero.sav')).rejects.toSatisfy(
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
     });
   });
 
@@ -2130,6 +2297,1520 @@ describe('SaveDataEngine', () => {
       const persisted = JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'));
       expect(persisted).toEqual({ customScore: 77 });
       expect(warnCalls).toEqual(expectedWarnings);
+    });
+  });
+
+  describe('Host Wrapper Alignment, O(1) findFormat, Engine Context & Log Redaction (03.2.1)', () => {
+    const FIXED_UNITY_KEY_LITERAL = '0123456789abcdef0123456789abcdef';
+    const FIXED_UNITY_IV_LITERAL = 'fedcba9876543210';
+    const SENTINEL_ENGINES: ReadonlyArray<string | undefined> = [
+      undefined,
+      'user-override',
+      '  USER-OVERRIDE  ',
+      'unknown',
+      '  Unknown  ',
+      '',
+      '   ',
+    ];
+
+    function buildBomBase64FixedIvUnityAesSave(payload: Record<string, unknown>): Buffer {
+      const keyBuf = Buffer.from(FIXED_UNITY_KEY_LITERAL, 'utf8');
+      const ivBuf = Buffer.from(FIXED_UNITY_IV_LITERAL, 'utf8');
+      const cipher = crypto.createCipheriv('aes-256-cbc', keyBuf, ivBuf);
+      const encrypted = Buffer.concat([
+        cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')),
+        cipher.final(),
+      ]);
+      const b64 = encrypted.toString('base64');
+      return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(b64, 'ascii')]);
+    }
+
+    it('routes .bin, .sav, .save, .sgs accurately across findFormat, loadSave, and wire-meta writes', async () => {
+      const saveDir = path.resolve('/game/save');
+      const unityAesBuf = buildBomBase64FixedIvUnityAesSave({ gold: 250 });
+      const bfHeaderBuf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00]);
+      const plainJsonBuf = Buffer.from(JSON.stringify({ hp: 42 }), 'utf8');
+      const garbageBuf = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04, 0x05]);
+
+      const { customFs } = createVirtualFs({
+        [path.join(saveDir, 'slot.bin')]: unityAesBuf,
+        [path.join(saveDir, 'plain.save')]: plainJsonBuf,
+        [path.join(saveDir, 'garbage.save')]: garbageBuf,
+        [path.join(saveDir, 'garbage.sav')]: garbageBuf,
+      });
+
+      const engine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'Unity',
+          })),
+        })
+      );
+
+      // Unity AES-JSON .bin routes to unity-aes-json (not hijacked by unityMonoBin)
+      expect(engine.findFormat('slot.bin', unityAesBuf, undefined, { engine: 'unity' })).toBe(
+        unityAesJsonFormat
+      );
+      const loadedBin = await engine.loadSave('g1', 'slot.bin', {
+        unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+      });
+      expect(loadedBin.strategy).toBe('unity-aes-json');
+      expect(loadedBin.data.gold).toBe(250);
+
+      // .NET BinaryFormatter .sav routes to unityMonoBin
+      expect(engine.findFormat('slot.sav', bfHeaderBuf)).toBe(unityMonoBinFormat);
+
+      // Unity plain-JSON .save routes to pure-json
+      expect(engine.findFormat('plain.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
+        pureJsonFormat
+      );
+      const loadedPlain = await engine.loadSave('g1', 'plain.save');
+      expect(loadedPlain.strategy).toBe('pure-json');
+      expect(loadedPlain.data.hp).toBe(42);
+
+      // Undecodable garbage .save and .sav in Unity games fail fast with Unsupported save file format
+      await expect(engine.loadSave('g1', 'garbage.save')).rejects.toThrow(
+        /Unsupported save file format/i
+      );
+      await expect(engine.loadSave('g1', 'garbage.sav')).rejects.toThrow(
+        /Unsupported save file format/i
+      );
+
+      // 3rd-argument jsonData wire-meta / $type forwarding on non-surgical writes (rawData = undefined)
+      expect(
+        engine.findFormat(
+          'slot.bin',
+          undefined,
+          { [UNITY_AES_JSON_WIRE_META]: {} },
+          { engine: 'unity' }
+        )
+      ).toBe(unityAesJsonFormat);
+      expect(
+        engine.findFormat(
+          'slot.save',
+          undefined,
+          { $type: 'TincDoubleAesJsonSave' },
+          { engine: 'unity' }
+        )
+      ).toBe(tincDoubleAesJsonFormat);
+    });
+
+    it('forwards all 4 match arguments on unityMonoBin, renpy, and bakinSgs wrappers', () => {
+      const unityAesB64Buf = buildBomBase64FixedIvUnityAesSave({ gold: 10 });
+      const bfHeaderBuf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01]);
+      const plainJsonBuf = Buffer.from('{"hp":100}', 'utf8');
+      const gvasBuf = Buffer.concat([Buffer.from('GVAS', 'ascii'), Buffer.alloc(32, 0)]);
+
+      expect(
+        unityMonoBinFormat.match('slot.bin', unityAesB64Buf, undefined, { engine: 'unity' })
+      ).toBe(false);
+      expect(unityMonoBinFormat.match('slot.sav', bfHeaderBuf)).toBe(true);
+
+      expect(renpyFormat.match('slot.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
+        false
+      );
+      expect(
+        renpyFormat.match(
+          'slot.save',
+          undefined,
+          { $type: 'TincDoubleAesJsonSave' },
+          { engine: 'unity' }
+        )
+      ).toBe(false);
+
+      expect(bakinSgsFormat.match('slot.sgs', gvasBuf)).toBe(false);
+      expect(bakinSgsFormat.match('slot.sgs')).toBe(true);
+    });
+
+    it('resolves default formats in O(1) via a single detectSaveStrategy call while preserving customFormats delegation', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'slot.json');
+      const { customFs } = createVirtualFs({
+        [saveFile]: JSON.stringify({ gold: 50 }),
+      });
+
+      const engine = new SaveDataEngine(makeConfig(customFs));
+      const detectSpy = vi.spyOn(YumeEngine, 'detectSaveStrategy');
+      try {
+        // findFormat: exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const fmt = engine.findFormat('slot.json', Buffer.from('{"gold":50}', 'utf8'));
+        expect(fmt).toBe(pureJsonFormat);
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+
+        // loadSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const loaded = await engine.loadSave('g1', 'slot.json');
+        expect(loaded.strategy).toBe('pure-json');
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+
+        // surgical writeSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const writeRes = await engine.writeSave(
+          'g1',
+          'slot.json',
+          { 'variables:gold': 99 },
+          { isUpdates: true, createBackup: false }
+        );
+        expect(writeRes).toEqual({ ok: true });
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        detectSpy.mockRestore();
+      }
+
+      // customFormats linear delegation regression guard
+      const customMatch = vi.fn(() => true);
+      const customStrategy: SaveFormatStrategy = {
+        match: customMatch,
+        decode: vi.fn(async () => ({ custom: true })),
+        encode: vi.fn(async () => Buffer.from('{}', 'utf8')),
+      };
+      const customEngine = new SaveDataEngine(makeConfig(customFs), [customStrategy]);
+      const sampleBuf = Buffer.from('abc', 'utf8');
+      const sampleJson = { a: 1 };
+      const sampleOpts = { engine: 'custom' };
+      expect(customEngine.findFormat('custom.xyz', sampleBuf, sampleJson, sampleOpts)).toBe(
+        customStrategy
+      );
+      expect(customMatch).toHaveBeenCalledWith('custom.xyz', sampleBuf, sampleJson, sampleOpts);
+    });
+
+    it.each(SENTINEL_ENGINES)(
+      'preserves caller options.engine and strips sentinel/undefined paths.engine (%j) across all four SaveDataEngine context-merge sites',
+      async (sentinel) => {
+        const saveDir = path.resolve('/game/save');
+        const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+        const { customFs, entries } = createVirtualFs({
+          [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        });
+
+        const sentinelConfig = makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: sentinel,
+          })),
+        });
+
+        // 1. loadSave decodeContext
+        const engine = new SaveDataEngine(sentinelConfig);
+        const loaded = await engine.loadSave('g1', 'Save_Slot_1.sav', {
+          engine: 'unity',
+          unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        });
+        expect(loaded.strategy).toBe('unity-aes-json');
+        expect(loaded.data.gold).toBe(100);
+
+        // 2. surgical writeSave encodeContext + codecOptions + codecOptions.paths
+        let capturedOptions: SaveCodecOptions | undefined;
+        const origApply = YumeEngine.applySaveUpdates.bind(YumeEngine);
+        const applySpy = vi
+          .spyOn(YumeEngine, 'applySaveUpdates')
+          .mockImplementation(async (strategy, rawBuffer, updates, opts) => {
+            capturedOptions = opts;
+            return origApply(strategy, rawBuffer, updates, opts);
+          });
+        try {
+          const writeRes = await engine.writeSave(
+            'g1',
+            'Save_Slot_1.sav',
+            { 'variables:gold': 777 },
+            {
+              isUpdates: true,
+              createBackup: false,
+              engine: 'unity',
+              unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+            }
+          );
+          expect(writeRes).toEqual({ ok: true });
+          expect(capturedOptions?.engine).toBe('unity');
+          expect(Object.hasOwn(capturedOptions?.paths ?? {}, 'engine')).toBe(false);
+
+          const reloadedAfterSurgical = await engine.loadSave('g1', 'Save_Slot_1.sav', {
+            engine: 'unity',
+            unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+          });
+          expect(reloadedAfterSurgical.data.gold).toBe(777);
+        } finally {
+          applySpy.mockRestore();
+        }
+
+        // 3. non-surgical writeSave encodeContext via customFormats seam
+        let receivedMatchOptions: any;
+        let receivedEncodeCtx: any;
+        const customFormat: SaveFormatStrategy = {
+          match(_fileName, _raw, _json, opts) {
+            receivedMatchOptions = opts;
+            return true;
+          },
+          async decode() {
+            return {};
+          },
+          async encode(jsonData, ctx) {
+            receivedEncodeCtx = ctx;
+            return Buffer.from(JSON.stringify(jsonData), 'utf8');
+          },
+        };
+        const customEngine = new SaveDataEngine(sentinelConfig, [customFormat]);
+        const nonSurgicalRes = await customEngine.writeSave(
+          'g1',
+          'Save_Slot_1.sav',
+          { gold: 888 },
+          { isUpdates: false, createBackup: false, engine: 'unity' }
+        );
+        expect(nonSurgicalRes).toEqual({ ok: true });
+        expect(receivedMatchOptions?.engine).toBe('unity');
+        expect(receivedEncodeCtx?.engine).toBe('unity');
+        expect(JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'))).toEqual({
+          gold: 888,
+        });
+      }
+    );
+
+    it('retains non-sentinel custom engine labels (Godot), round-trips non-surgical Unity AES writes, and loads GZip ES3 Save01.dat under user-override', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+      const es3DatFile = path.join(saveDir, 'Save01.dat');
+      const gzippedEs3 = zlib.gzipSync(
+        Buffer.from('{"hp":{"__type":"System.Int32","value":100}}', 'utf8')
+      );
+
+      const { customFs } = createVirtualFs({
+        [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        [es3DatFile]: gzippedEs3,
+      });
+
+      // Positive non-sentinel retention control ('Godot') on customFormats non-surgical writeSave
+      let receivedMatchOptions: any;
+      let receivedEncodeCtx: any;
+      const customFormat: SaveFormatStrategy = {
+        match(_fileName, _raw, _json, opts) {
+          receivedMatchOptions = opts;
+          return true;
+        },
+        async decode() {
+          return {};
+        },
+        async encode(jsonData, ctx) {
+          receivedEncodeCtx = ctx;
+          return Buffer.from(JSON.stringify(jsonData), 'utf8');
+        },
+      };
+      const godotEngine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'Godot',
+          })),
+        }),
+        [customFormat]
+      );
+      await godotEngine.writeSave(
+        'g1',
+        'Save_Slot_1.sav',
+        { hp: 50 },
+        { isUpdates: false, createBackup: false }
+      );
+      expect(receivedMatchOptions?.engine).toBe('Godot');
+      expect(receivedEncodeCtx?.engine).toBe('Godot');
+
+      // Real default SaveDataEngine non-surgical writeSave round-trip with Unity AES fixture
+      const { customFs: aesFs } = createVirtualFs({
+        [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        [es3DatFile]: gzippedEs3,
+      });
+      const defaultEngine = new SaveDataEngine(
+        makeConfig(aesFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'user-override',
+          })),
+        })
+      );
+
+      let matchedKey: UnityAesKeyDescriptor | undefined;
+      const initialLoaded = await defaultEngine.loadSave('g1', 'Save_Slot_1.sav', {
+        engine: 'unity',
+        unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        onUnityAesKeyMatched: (desc) => {
+          matchedKey = desc;
+        },
+      });
+      expect(matchedKey).toBeDefined();
+      const decodedPayload = initialLoaded.data;
+      decodedPayload.gold = 888;
+      const writeRes = await defaultEngine.writeSave('g1', 'Save_Slot_1.sav', decodedPayload, {
+        isUpdates: false,
+        createBackup: false,
+        engine: 'unity',
+        unityAesKey: matchedKey,
+      });
+      expect(writeRes).toEqual({ ok: true });
+      const reloaded = await defaultEngine.loadSave('g1', 'Save_Slot_1.sav', {
+        engine: 'unity',
+        unityAesKey: matchedKey,
+      });
+      expect(reloaded.data.gold).toBe(888);
+
+      // GZip ES3 Save01.dat loadSave under 'user-override' without caller options.engine
+      const loadedEs3 = await defaultEngine.loadSave('g1', 'Save01.dat');
+      expect(loadedEs3.strategy).toBe('unity-es3');
+      expect(loadedEs3.data.hp.value).toBe(100);
+    });
+
+    it('resolves effective save engine across all families and wires getGamePaths in createSaveEditorService', async () => {
+      for (const fallbackSentinel of ['user-override', 'unknown', '', undefined] as const) {
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Unity')).toBe('unity');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Wolf RPG')).toBe('wolf-rpg');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, "Ren'Py")).toBe('renpy');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Unreal Engine')).toBe('unreal');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, '  Godot  ')).toBe('Godot');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'unknown')).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, '')).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, undefined)).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 123)).toBe(fallbackSentinel);
+      }
+      expect(resolveEffectiveSaveEngine('unity', 'Wolf RPG')).toBe('unity');
+
+      // End-to-end createSaveEditorService integration with saveFolderOverride ('user-override') and 'unknown'
+      const saveDir = path.resolve('/game/save');
+      const exePath = path.resolve('/game/MyUnityGame.exe');
+      const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+      const datFile = path.join(saveDir, 'Save01.dat');
+      const gzippedEs3 = zlib.gzipSync(
+        Buffer.from('{"hp":{"__type":"System.Int32","value":120}}', 'utf8')
+      );
+
+      for (const saveInfoEngine of ['user-override', 'unknown'] as const) {
+        const { customFs } = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 321 }),
+          [datFile]: gzippedEs3,
+        });
+
+        const service = createSaveEditorService({
+          libraryState: {
+            getGameRecord: vi.fn(async () => ({
+              exePath,
+              saveFolderOverride: saveInfoEngine === 'user-override' ? saveDir : undefined,
+              engine: 'Unity',
+            })),
+            setGameEs3Password: vi.fn(async () => {}),
+          },
+          saveFolderResolver: {
+            resolveSaveFolder: vi.fn(async () => ({
+              path: saveDir,
+              engine: saveInfoEngine,
+            })),
+          },
+          fs: customFs,
+          fsPromises: customFs.promises,
+        });
+
+        const loadedSav = await service.loadSaveData('g1', 'Save_Slot_1.sav', {
+          unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        });
+        expect(loadedSav.strategy).toBe('unity-aes-json');
+        expect(loadedSav.data.gold).toBe(321);
+
+        const loadedDat = await service.loadSaveData('g1', 'Save01.dat');
+        expect(loadedDat.strategy).toBe('unity-es3');
+        expect(loadedDat.data.hp.value).toBe(120);
+      }
+    });
+
+    it('redacts sensitive log keys case-insensitively, strips DANGEROUS_KEYS, preserves sanitized Error causeChain, and handles circular structures', () => {
+      const sanitized = sanitizeLoggerContext({
+        keyHex: 'aa'.repeat(32),
+        KEYHEX: 'bb'.repeat(32),
+        ivHex: 'cc'.repeat(16),
+        IvHex: 'dd'.repeat(16),
+        outerKey: 'secret-outer-key',
+        OUTERIV: 'secret-outer-iv',
+        innerKey: 'secret-inner-key',
+        InnerIv: 'secret-inner-iv',
+        utageCryptKey: 'secret-utage',
+        es3Password: 'secret-es3',
+        usedPassword: 'secret-used',
+        USEDPASSWORD: 'secret-used-upper',
+        PASSWORD: 'secret-pass',
+        nested: {
+          KeyHex: 'ee'.repeat(32),
+          items: [{ IvHex: 'ff'.repeat(16), safeVal: 'ok' }],
+        },
+      }) as Record<string, any>;
+
+      for (const k of [
+        'keyHex',
+        'KEYHEX',
+        'ivHex',
+        'IvHex',
+        'outerKey',
+        'OUTERIV',
+        'innerKey',
+        'InnerIv',
+        'utageCryptKey',
+        'es3Password',
+        'usedPassword',
+        'USEDPASSWORD',
+        'PASSWORD',
+      ]) {
+        expect(sanitized[k]).toBe('[REDACTED]');
+      }
+      expect(sanitized.nested.KeyHex).toBe('[REDACTED]');
+      expect(sanitized.nested.items[0].IvHex).toBe('[REDACTED]');
+      expect(sanitized.nested.items[0].safeVal).toBe('ok');
+
+      // Prototype-pollution own-property filtering
+      const dangerousInput = JSON.parse(
+        '{"__proto__":{"polluted":true},"constructor":{"x":1},"prototype":{"y":2},"safe":"ok"}'
+      );
+      const cleaned = sanitizeLoggerContext(dangerousInput) as Record<string, unknown>;
+      expect(Object.hasOwn(cleaned, '__proto__')).toBe(false);
+      expect(Object.hasOwn(cleaned, 'constructor')).toBe(false);
+      expect(Object.hasOwn(cleaned, 'prototype')).toBe(false);
+      expect(Object.getPrototypeOf(cleaned)).toBe(Object.prototype);
+      expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+      expect(cleaned.safe).toBe('ok');
+
+      // Error with chained { cause } and zero host username leakage
+      const rootCause = new Error('ENOENT: C:\\Users\\alice\\Games\\MyGame\\save.sav');
+      const outerErr = new Error('Failed reading C:\\Users\\alice\\Games\\MyGame\\save.sav', {
+        cause: rootCause,
+      });
+      const sanitizedErr = sanitizeLoggerContext(outerErr) as Record<string, unknown>;
+      expect(sanitizedErr.name).toBe('Error');
+      expect(sanitizedErr.causeChain).toBeDefined();
+      const serializedErr = JSON.stringify(sanitizedErr);
+      expect(serializedErr).not.toContain('alice');
+      expect(serializedErr).toContain('<USER_DIR>');
+
+      // Circular object & array handling
+      const circularObj: Record<string, unknown> = { label: 'root' };
+      circularObj.self = circularObj;
+      const circularArr: unknown[] = ['elem'];
+      circularArr.push(circularArr);
+      const sanitizedCircular = sanitizeLoggerContext({
+        obj: circularObj,
+        arr: circularArr,
+      }) as Record<string, any>;
+      expect(sanitizedCircular.obj.self).toBe('[Circular]');
+      expect(sanitizedCircular.arr[1]).toBe('[Circular]');
+    });
+  });
+
+  describe('Unified Raw-Binary ES3-to-AES Fallback, IL2CPP E2E & Custom-Reason Abort Parity (03.2.2)', () => {
+    const FIXED_KEY_LITERAL = '0123456789abcdef0123456789abcdef';
+    const FIXED_IV_LITERAL = 'fedcba9876543210';
+    const USER_PATH_GAME_KEY = 'C:\\Users\\alice\\Games\\MyUnityGame';
+    const EXPECTED_SANITIZED_GAME_KEY = '<USER_DIR>\\Games\\MyUnityGame';
+
+    function buildIl2CppMetadata(entries: string[]): Buffer {
+      const headerSize = 24;
+      const dataChunks: Buffer[] = [];
+      const tableBuf = Buffer.alloc(entries.length * 8);
+      let cursor = 0;
+
+      for (let i = 0; i < entries.length; i += 1) {
+        const raw = Buffer.from(entries[i]!, 'utf8');
+        tableBuf.writeUInt32LE(raw.length, i * 8);
+        tableBuf.writeUInt32LE(cursor, i * 8 + 4);
+        dataChunks.push(raw);
+        cursor += raw.length;
+      }
+
+      const dataBuf = Buffer.concat(dataChunks);
+      const header = Buffer.alloc(headerSize);
+      header.writeUInt32LE(0xfab11baf >>> 0, 0x00);
+      header.writeUInt32LE(29, 0x04);
+      header.writeUInt32LE(headerSize, 0x08);
+      header.writeUInt32LE(tableBuf.length, 0x0c);
+      header.writeUInt32LE(headerSize + tableBuf.length, 0x10);
+      header.writeUInt32LE(dataBuf.length, 0x14);
+
+      return Buffer.concat([header, tableBuf, dataBuf]);
+    }
+
+    function encryptRawFixedIvUnityAes(jsonText: string): Buffer {
+      const cipher = crypto.createCipheriv(
+        'aes-256-cbc',
+        Buffer.from(FIXED_KEY_LITERAL, 'utf8'),
+        Buffer.from(FIXED_IV_LITERAL, 'utf8')
+      );
+      return Buffer.concat([cipher.update(Buffer.from(jsonText, 'utf8')), cipher.final()]);
+    }
+
+    function encryptBomBase64FixedIvUnityAesText(jsonText: string): Buffer {
+      const rawCipher = encryptRawFixedIvUnityAes(jsonText);
+      return Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from(rawCipher.toString('base64'), 'ascii'),
+      ]);
+    }
+
+    function assertNoTmpEntries(entries: Map<string, VirtualEntry>) {
+      expect([...entries.keys()].some((k) => k.includes('.tmp.'))).toBe(false);
+    }
+
+    function assertSanitizedExtractWarn(
+      warn: { message: string; context?: Record<string, unknown> },
+      expectedOperation: 'loadSave' | 'writeSave'
+    ) {
+      expect(warn.context?.operation).toBe(expectedOperation);
+      expect(warn.context?.gameKey).toBe(EXPECTED_SANITIZED_GAME_KEY);
+      expect(warn.context?.code).toBe('EACCES');
+      expect(typeof warn.context?.fileName).toBe('string');
+      expect(String(warn.context?.error)).toContain('<USER_DIR>');
+      expect(String(warn.context?.error)).not.toContain('alice');
+      expect(typeof warn.context?.stack).toBe('string');
+      expect(String(warn.context?.stack).length).toBeGreaterThan(0);
+      expect(String(warn.context?.stack)).toContain('<USER_DIR>');
+      expect(String(warn.context?.stack)).not.toContain('alice');
+      expect(Array.isArray(warn.context?.causeChain)).toBe(true);
+      const chain = warn.context?.causeChain as unknown[];
+      expect(chain.length).toBeGreaterThan(0);
+      expect(JSON.stringify(chain)).toContain('<USER_DIR>');
+      expect(JSON.stringify(chain)).not.toContain('alice');
+      expect(JSON.stringify(warn)).not.toContain('alice');
+    }
+
+    it('runs virtual IL2CPP Unity E2E (BOM + Base64 + fixed-IV + Fungus Infinity) with single-open global-metadata.dat cache hit', async () => {
+      const gameDir = path.resolve('/games/Tonari_no_moratorium');
+      const exePath = path.join(gameDir, 'Tonari_no_moratorium.exe');
+      const metadataPath = path.join(
+        gameDir,
+        'Tonari_no_moratorium_Data',
+        'il2cpp_data',
+        'Metadata',
+        'global-metadata.dat'
+      );
+      const saveDir = path.join(gameDir, 'SaveData');
+      const autoPath = path.join(saveDir, 'Save_Auto.sav');
+      const slot1Path = path.join(saveDir, 'Save_Slot_1.sav');
+
+      const fungusSaveText =
+        '{"saveVersion":1,"savedVariables":[' +
+        '{"flowchartName":"MainFlow","key":"Love","variableType":"Integer","intValue":12},' +
+        '{"flowchartName":"MainFlow","key":"EndlessTimer","variableType":"Float","floatValue":Infinity}' +
+        ']}';
+
+      const vfs = createVirtualFs({
+        [exePath]: Buffer.from('MZ', 'ascii'),
+        [metadataPath]: buildIl2CppMetadata([
+          'unrelated_noise_1',
+          FIXED_KEY_LITERAL,
+          FIXED_IV_LITERAL,
+          'unrelated_noise_2',
+        ]),
+        [autoPath]: encryptBomBase64FixedIvUnityAesText(fungusSaveText),
+        [slot1Path]: encryptBomBase64FixedIvUnityAesText(fungusSaveText),
+      });
+
+      const countMetaOpens = () =>
+        vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat')).length;
+
+      const service = createSaveEditorService({
+        libraryState: {
+          getGameRecord: vi.fn(async () => ({
+            exePath,
+            engine: 'Unity',
+          })),
+          setGameEs3Password: vi.fn(async () => {}),
+        },
+        saveFolderResolver: {
+          resolveSaveFolder: vi.fn(async () => ({
+            path: saveDir,
+            engine: 'unity',
+          })),
+        },
+        fs: vfs.customFs,
+        fsPromises: vfs.customFs.promises,
+      });
+
+      const files = await service.listSaveFiles('tonari');
+      expect(files).toEqual(['Save_Auto.sav', 'Save_Slot_1.sav']);
+
+      const autoLoaded = await service.loadSaveData('tonari', 'Save_Auto.sav');
+      expect(autoLoaded.strategy).toBe('unity-aes-json');
+      expect(countMetaOpens()).toBe(1);
+      expect(autoLoaded.tabs.some((t: any) => t.label === 'MainFlow')).toBe(true);
+
+      const loveField = autoLoaded.fields.find((f: any) => f.label === 'Love');
+      const timerField = autoLoaded.fields.find((f: any) => f.label === 'EndlessTimer');
+      expect(loveField).toBeDefined();
+      expect(loveField.value).toBe(12);
+      expect(timerField).toBeDefined();
+      expect(timerField.value).toBe('Infinity');
+      expect(timerField.readOnly).toBe(true);
+
+      // Slot 2 hits unityAesKeyCache without re-opening global-metadata.dat
+      const slot1Loaded = await service.loadSaveData('tonari', 'Save_Slot_1.sav');
+      expect(slot1Loaded.strategy).toBe('unity-aes-json');
+      expect(countMetaOpens()).toBe(1);
+
+      // Surgical writeSaveData updates Love while preserving Infinity and outer UTF-8 BOM
+      const writeRes = await service.writeSaveData({
+        gameKey: 'tonari',
+        fileName: 'Save_Slot_1.sav',
+        updates: { [loveField.id]: 99 },
+        options: { isUpdates: true, createBackup: false },
+      });
+      expect(writeRes).toEqual({ ok: true });
+      expect(countMetaOpens()).toBe(1);
+
+      const persistedRaw = vfs.entries.get(path.resolve(slot1Path))!.content!;
+      expect(persistedRaw[0]).toBe(0xef);
+      expect(persistedRaw[1]).toBe(0xbb);
+      expect(persistedRaw[2]).toBe(0xbf);
+
+      const reloadedSlot1 = await service.loadSaveData('tonari', 'Save_Slot_1.sav');
+      expect(reloadedSlot1.fields.find((f: any) => f.label === 'Love')?.value).toBe(99);
+      const reloadedTimer = reloadedSlot1.fields.find((f: any) => f.label === 'EndlessTimer');
+      expect(reloadedTimer?.value).toBe('Infinity');
+      expect(reloadedTimer?.readOnly).toBe(true);
+    });
+
+    it.each(['SaveFile.es3', 'SaveFile.ES3'])(
+      'excludes %s from Unity AES fallback, logs sanitized EACCES extraction errors, and enforces cancellation-before-logging symmetrically across loadSave and surgical writeSave',
+      async (es3FileName) => {
+        const exePath = path.resolve('/game/Il2CppGame.exe');
+        const metadataPath = path.resolve(
+          '/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat'
+        );
+        const saveDir = path.resolve('/game/save');
+        const saveFile = path.join(saveDir, es3FileName);
+        const rawAesBuf = encryptRawFixedIvUnityAes(
+          JSON.stringify({ gold: 100, paddingField: 'multi-block-payload-for-es3-guard' })
+        );
+        expect(rawAesBuf.length).toBeGreaterThanOrEqual(32);
+
+        const buildFixture = () => {
+          const vfs = createVirtualFs({
+            [exePath]: Buffer.from('MZ', 'ascii'),
+            [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+            [saveFile]: Buffer.from(rawAesBuf),
+          });
+          const countMetaOpens = () =>
+            vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+              .length;
+          const engine = new SaveDataEngine(
+            makeConfig(vfs.customFs, {
+              getGamePaths: vi.fn(async () => ({
+                exeDir: path.dirname(exePath),
+                saveDir,
+                dataDir: path.resolve('/game/data'),
+                langDataDir: null,
+                engine: 'unity',
+              })),
+            })
+          );
+          return { vfs, countMetaOpens, engine };
+        };
+
+        // 1. Without extraction errors: rejects with ES3_KEY_REQUIRED/INVALID, never invokes Unity AES
+        {
+          const { vfs, countMetaOpens, engine } = buildFixture();
+          const onUnityAesKeyMatched = vi.fn();
+          await expect(
+            engine.loadSave(USER_PATH_GAME_KEY, es3FileName, {
+              exePath,
+              fileSystem: adaptFileSystem(vfs.customFs.promises),
+              resolveEs3Candidates: async () => [],
+              onUnityAesKeyMatched,
+            })
+          ).rejects.toSatisfy(
+            (e: unknown) =>
+              e instanceof SaveCodecError &&
+              (e.code === 'ES3_KEY_REQUIRED' || e.code === 'ES3_KEY_INVALID')
+          );
+          expect(onUnityAesKeyMatched).not.toHaveBeenCalled();
+          expect(countMetaOpens()).toBe(0);
+
+          await expect(
+            engine.writeSave(
+              USER_PATH_GAME_KEY,
+              es3FileName,
+              { 'variables:gold': 555 },
+              {
+                isUpdates: true,
+                createBackup: false,
+                exePath,
+                fileSystem: adaptFileSystem(vfs.customFs.promises),
+                resolveEs3Candidates: async () => [],
+                onUnityAesKeyMatched,
+              }
+            )
+          ).rejects.toSatisfy(
+            (e: unknown) =>
+              e instanceof SaveCodecError &&
+              (e.code === 'ES3_KEY_REQUIRED' || e.code === 'ES3_KEY_INVALID')
+          );
+          expect(onUnityAesKeyMatched).not.toHaveBeenCalled();
+          expect(countMetaOpens()).toBe(0);
+          expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+          assertNoTmpEntries(vfs.entries);
+        }
+
+        // 2. With EACCES + chained cause extraction error: logs sanitized warning and rethrows ES3 error without Unity AES fallback
+        {
+          const { vfs, countMetaOpens, engine } = buildFixture();
+          const onUnityAesKeyMatched = vi.fn();
+          const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+          const logger: EngineLogger = {
+            warn(message, context) {
+              warnCalls.push({ message, context });
+            },
+          };
+          const makeExtractErr = () =>
+            Object.assign(
+              makeErrno('EACCES', 'EACCES reading C:\\Users\\alice\\Game\\meta.dat'),
+              { cause: new Error('inner C:\\Users\\alice\\Game\\sub.dat') }
+            );
+
+          await expect(
+            engine.loadSave(USER_PATH_GAME_KEY, es3FileName, {
+              exePath,
+              fileSystem: adaptFileSystem(vfs.customFs.promises),
+              logger,
+              onUnityAesKeyMatched,
+              resolveEs3Candidates: async () => {
+                throw makeExtractErr();
+              },
+            })
+          ).rejects.toSatisfy(
+            (e: unknown) =>
+              e instanceof SaveCodecError &&
+              (e.code === 'ES3_KEY_REQUIRED' || e.code === 'ES3_KEY_INVALID')
+          );
+          expect(onUnityAesKeyMatched).not.toHaveBeenCalled();
+          expect(countMetaOpens()).toBe(0);
+          expect(warnCalls).toHaveLength(1);
+          assertSanitizedExtractWarn(warnCalls[0]!, 'loadSave');
+
+          warnCalls.length = 0;
+          await expect(
+            engine.writeSave(
+              USER_PATH_GAME_KEY,
+              es3FileName,
+              { 'variables:gold': 555 },
+              {
+                isUpdates: true,
+                createBackup: false,
+                exePath,
+                fileSystem: adaptFileSystem(vfs.customFs.promises),
+                logger,
+                onUnityAesKeyMatched,
+                resolveEs3Candidates: async () => {
+                  throw makeExtractErr();
+                },
+              }
+            )
+          ).rejects.toSatisfy(
+            (e: unknown) =>
+              e instanceof SaveCodecError &&
+              (e.code === 'ES3_KEY_REQUIRED' || e.code === 'ES3_KEY_INVALID')
+          );
+          expect(onUnityAesKeyMatched).not.toHaveBeenCalled();
+          expect(countMetaOpens()).toBe(0);
+          expect(warnCalls).toHaveLength(1);
+          assertSanitizedExtractWarn(warnCalls[0]!, 'writeSave');
+          expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+          assertNoTmpEntries(vfs.entries);
+        }
+
+        // 3. Cancellation-before-logging guard inside catch (extractErr) for both shouldCancel and signal.abort()
+        for (const mode of ['shouldCancel', 'abortSignal'] as const) {
+          const { vfs, countMetaOpens, engine } = buildFixture();
+          const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+          const logger: EngineLogger = {
+            warn(message, context) {
+              warnCalls.push({ message, context });
+            },
+          };
+
+          for (const op of ['loadSave', 'writeSave'] as const) {
+            warnCalls.length = 0;
+            let cancelled = false;
+            const controller = new AbortController();
+            const resolveEs3Candidates = async () => {
+              if (mode === 'shouldCancel') {
+                cancelled = true;
+              } else {
+                controller.abort();
+              }
+              throw makeErrno('EACCES', 'EACCES reading C:\\Users\\alice\\Game\\meta.dat');
+            };
+            const commonOpts = {
+              exePath,
+              fileSystem: adaptFileSystem(vfs.customFs.promises),
+              logger,
+              resolveEs3Candidates,
+              ...(mode === 'shouldCancel'
+                ? { shouldCancel: () => cancelled }
+                : { signal: controller.signal }),
+            };
+
+            const promise =
+              op === 'loadSave'
+                ? engine.loadSave(USER_PATH_GAME_KEY, es3FileName, commonOpts)
+                : engine.writeSave(
+                    USER_PATH_GAME_KEY,
+                    es3FileName,
+                    { 'variables:gold': 555 },
+                    { ...commonOpts, isUpdates: true, createBackup: false }
+                  );
+
+            await expect(promise).rejects.toSatisfy(
+              (e: unknown) => e instanceof Error && e.name === 'AbortError'
+            );
+            expect(warnCalls).toHaveLength(0);
+            expect(countMetaOpens()).toBe(0);
+            expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+            assertNoTmpEntries(vfs.entries);
+          }
+        }
+      }
+    );
+
+    it('recovers raw-binary Save01.dat from unity-es3 to unity-aes-json symmetrically across loadSave and surgical writeSave (with metadata, dialect snapshotting, ES3 password persistence guard, and sanitized extraction warnings)', async () => {
+      const exePath = path.resolve('/game/Il2CppGame.exe');
+      const metadataPath = path.resolve(
+        '/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat'
+      );
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'Save01.dat');
+      const rawAesBuf = encryptRawFixedIvUnityAes(
+        JSON.stringify({ gold: 100, customScore: 42, paddingField: 'raw-binary-unity-aes-save' })
+      );
+
+      // A. createSaveEditorService: explicit ES3 password is NOT persisted when loadSaveData recovers into unity-aes-json
+      {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const setGameEs3Password = vi.fn(async () => {});
+        const service = createSaveEditorService({
+          libraryState: {
+            getGameRecord: vi.fn(async () => ({ exePath, engine: 'Unity' })),
+            setGameEs3Password,
+          },
+          saveFolderResolver: {
+            resolveSaveFolder: vi.fn(async () => ({ path: saveDir, engine: 'unity' })),
+          },
+          fs: vfs.customFs,
+          fsPromises: vfs.customFs.promises,
+        });
+
+        const loaded = await service.loadSaveData('g1', 'Save01.dat', {
+          password: 'wrong-manual-es3-password',
+        });
+        expect(loaded.strategy).toBe('unity-aes-json');
+        expect(loaded.metadata?.gameTitle).toBe('Unity Encrypted JSON');
+        expect(loaded.data.gold).toBe(100);
+        expect(setGameEs3Password).not.toHaveBeenCalled();
+      }
+
+      // B. Absent resolveEs3Candidates + custom options.dialects snapshot (with mid-flight mutation) across loadSave & surgical writeSave
+      {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const customDialect: JsonSchemaDialect = {
+          id: 'custom-score-fallback',
+          match: (root) => typeof root.customScore === 'number',
+          extract: (root, ctx) => {
+            ctx.setTabLabel('custom_tab', 'Custom Tab');
+            ctx.addField('custom_tab', 'score_slot', root.customScore as number, 0, 'number', 'Score Slot');
+          },
+          applyDelta: (root, tabId, key, rawVal) => {
+            if (tabId === 'custom_tab' && key === 'score_slot') {
+              root.customScore = Number(rawVal);
+            }
+          },
+        };
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+
+        const loadDialects = [customDialect];
+        const loadPromise = engine.loadSave('g1', 'Save01.dat', {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          dialects: loadDialects,
+        });
+        loadDialects.length = 0;
+        const loaded = await loadPromise;
+        expect(loaded.strategy).toBe('unity-aes-json');
+        expect(loaded.metadata?.gameTitle).toBe('Unity Encrypted JSON');
+        expect(loaded.tabs).toEqual([{ id: 'custom_tab', label: 'Custom Tab', count: 1 }]);
+        expect(loaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(42);
+
+        const writeDialects = [customDialect];
+        const writePromise = engine.writeSave(
+          'g1',
+          'Save01.dat',
+          { 'custom_tab:score_slot': 314 },
+          {
+            isUpdates: true,
+            createBackup: false,
+            exePath,
+            fileSystem: adaptFileSystem(vfs.customFs.promises),
+            dialects: writeDialects,
+          }
+        );
+        writeDialects.length = 0;
+        expect(await writePromise).toEqual({ ok: true });
+
+        const reloaded = await engine.loadSave('g1', 'Save01.dat', {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          dialects: [customDialect],
+        });
+        expect(reloaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(314);
+      }
+
+      // C. resolveEs3Candidates throws EACCES + chained cause on Save01.dat: logs sanitized warning & recovers into unity-aes-json on BOTH loadSave and surgical writeSave
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const resolveEs3Candidates = async () => {
+          throw Object.assign(
+            makeErrno('EACCES', 'EACCES reading C:\\Users\\alice\\Game\\meta.dat'),
+            { cause: new Error('inner C:\\Users\\alice\\Game\\sub.dat') }
+          );
+        };
+
+        if (op === 'loadSave') {
+          const loaded = await engine.loadSave(USER_PATH_GAME_KEY, 'Save01.dat', {
+            exePath,
+            fileSystem: adaptFileSystem(vfs.customFs.promises),
+            logger,
+            resolveEs3Candidates,
+          });
+          expect(loaded.strategy).toBe('unity-aes-json');
+          expect(loaded.data.gold).toBe(100);
+          expect(countMetaOpens()).toBe(1);
+          expect(warnCalls).toHaveLength(1);
+          assertSanitizedExtractWarn(warnCalls[0]!, 'loadSave');
+        } else {
+          const res = await engine.writeSave(
+            USER_PATH_GAME_KEY,
+            'Save01.dat',
+            { 'variables:gold': 777 },
+            {
+              isUpdates: true,
+              createBackup: false,
+              exePath,
+              fileSystem: adaptFileSystem(vfs.customFs.promises),
+              logger,
+              resolveEs3Candidates,
+            }
+          );
+          expect(res).toEqual({ ok: true });
+          expect(countMetaOpens()).toBe(1);
+          expect(warnCalls).toHaveLength(1);
+          assertSanitizedExtractWarn(warnCalls[0]!, 'writeSave');
+
+          const reloaded = await engine.loadSave(USER_PATH_GAME_KEY, 'Save01.dat', {
+            exePath,
+            fileSystem: adaptFileSystem(vfs.customFs.promises),
+          });
+          expect(reloaded.data.gold).toBe(777);
+        }
+      }
+    });
+
+    it('handles UNITY_AES_KEY_NOT_FOUND warning/rethrow, resolveEs3Candidates AbortError, post-ES3 fallback AbortError, and non-key-not-found PARSE_FAILED errors symmetrically across loadSave and surgical writeSave', async () => {
+      const exePath = path.resolve('/game/Il2CppGame.exe');
+      const metadataPath = path.resolve(
+        '/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat'
+      );
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'Save01.dat');
+      const rawAesBuf = encryptRawFixedIvUnityAes(
+        JSON.stringify({ gold: 100, paddingField: 'raw-binary-unity-aes-save' })
+      );
+
+      // 1. UNITY_AES_KEY_NOT_FOUND logs sanitized warning and rethrows initialErr without mutating vfs.entries
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata(['non_matching_literal_1', 'non_matching_literal_2']),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const promise =
+          op === 'loadSave'
+            ? engine.loadSave(USER_PATH_GAME_KEY, 'Save01.dat', {
+                exePath,
+                fileSystem: adaptFileSystem(vfs.customFs.promises),
+                logger,
+                resolveEs3Candidates: async () => [],
+              })
+            : engine.writeSave(
+                USER_PATH_GAME_KEY,
+                'Save01.dat',
+                { 'variables:gold': 777 },
+                {
+                  isUpdates: true,
+                  createBackup: false,
+                  exePath,
+                  fileSystem: adaptFileSystem(vfs.customFs.promises),
+                  logger,
+                  resolveEs3Candidates: async () => [],
+                }
+              );
+
+        await expect(promise).rejects.toSatisfy(
+          (e: unknown) =>
+            e instanceof SaveCodecError &&
+            (e.code === 'ES3_KEY_REQUIRED' || e.code === 'ES3_KEY_INVALID')
+        );
+        expect(warnCalls).toHaveLength(1);
+        expect(warnCalls[0]!.context?.operation).toBe(op);
+        expect(warnCalls[0]!.context?.gameKey).toBe(EXPECTED_SANITIZED_GAME_KEY);
+        expect(warnCalls[0]!.context?.code).toBe('UNITY_AES_KEY_NOT_FOUND');
+        expect(JSON.stringify(warnCalls[0])).not.toContain('alice');
+        expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+        assertNoTmpEntries(vfs.entries);
+      }
+
+      // 2. resolveEs3Candidates throws AbortError -> propagates with countMetaOpens() === 0
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const onUnityAesKeyMatched = vi.fn();
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const abortErr = Object.assign(new Error('cancelled'), { name: 'AbortError' });
+        const opts = {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          onUnityAesKeyMatched,
+          resolveEs3Candidates: async () => {
+            throw abortErr;
+          },
+        };
+        const promise =
+          op === 'loadSave'
+            ? engine.loadSave('g1', 'Save01.dat', opts)
+            : engine.writeSave(
+                'g1',
+                'Save01.dat',
+                { 'variables:gold': 777 },
+                { ...opts, isUpdates: true, createBackup: false }
+              );
+        await expect(promise).rejects.toBe(abortErr);
+        expect(onUnityAesKeyMatched).not.toHaveBeenCalled();
+        expect(countMetaOpens()).toBe(0);
+      }
+
+      // 3. Post-ES3 fallback AbortError (controller.abort() inside vfs.promises.open)
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const controller = new AbortController();
+        const origOpen = vfs.promises.open.getMockImplementation()!;
+        vfs.promises.open.mockImplementation(async (p: string, flags?: string) => {
+          if (String(p).endsWith('global-metadata.dat')) {
+            controller.abort();
+          }
+          return origOpen(p, flags);
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const opts = {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          signal: controller.signal,
+          logger,
+          resolveEs3Candidates: async () => [],
+        };
+        const promise =
+          op === 'loadSave'
+            ? engine.loadSave('g1', 'Save01.dat', opts)
+            : engine.writeSave(
+                'g1',
+                'Save01.dat',
+                { 'variables:gold': 777 },
+                { ...opts, isUpdates: true, createBackup: false }
+              );
+        await expect(promise).rejects.toSatisfy(
+          (e: unknown) => e instanceof Error && e.name === 'AbortError'
+        );
+        expect(countMetaOpens()).toBe(1);
+        expect(warnCalls).toHaveLength(0);
+        expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+        assertNoTmpEntries(vfs.entries);
+      }
+
+      // 4. Non-UNITY_AES_KEY_NOT_FOUND error (PARSE_FAILED thrown in onUnityAesKeyMatched) propagates strictly unchanged
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const sentinelErr = new SaveCodecError('Simulated fallback parse failure', 'PARSE_FAILED');
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const opts = {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          logger,
+          resolveEs3Candidates: async () => [],
+          onUnityAesKeyMatched: () => {
+            throw sentinelErr;
+          },
+        };
+        let caught: unknown;
+        try {
+          if (op === 'loadSave') {
+            await engine.loadSave('g1', 'Save01.dat', opts);
+          } else {
+            await engine.writeSave(
+              'g1',
+              'Save01.dat',
+              { 'variables:gold': 777 },
+              { ...opts, isUpdates: true, createBackup: false }
+            );
+          }
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBe(sentinelErr);
+        expect(countMetaOpens()).toBe(1);
+        expect(warnCalls).toHaveLength(0);
+        expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+        assertNoTmpEntries(vfs.entries);
+      }
+    });
+
+    it('normalizes custom-reason AbortSignal ("user-cancelled") across all three decomposed recovery branches symmetrically for loadSave and surgical writeSave', async () => {
+      const exePath = path.resolve('/game/Il2CppGame.exe');
+      const metadataPath = path.resolve(
+        '/game/Il2CppGame_Data/il2cpp_data/Metadata/global-metadata.dat'
+      );
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'Save01.dat');
+      const rawAesBuf = encryptRawFixedIvUnityAes(
+        JSON.stringify({ gold: 100, paddingField: 'raw-binary-unity-aes-save' })
+      );
+
+      const assertCustomAbort = (err: unknown) => {
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).name).toBe('AbortError');
+        expect((err as Error & { cause?: unknown }).cause).toBe('user-cancelled');
+      };
+
+      // Branch 1: Extraction branch (resolveEs3Candidates throws EACCES AND returns [] after controller.abort('user-cancelled'))
+      for (const extractOutcome of ['throw', 'returnEmpty'] as const) {
+        for (const op of ['loadSave', 'writeSave'] as const) {
+          const vfs = createVirtualFs({
+            [exePath]: Buffer.from('MZ', 'ascii'),
+            [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+            [saveFile]: Buffer.from(rawAesBuf),
+          });
+          const countMetaOpens = () =>
+            vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+              .length;
+          const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+          const logger: EngineLogger = {
+            warn(message, context) {
+              warnCalls.push({ message, context });
+            },
+          };
+          const controller = new AbortController();
+          const engine = new SaveDataEngine(
+            makeConfig(vfs.customFs, {
+              getGamePaths: vi.fn(async () => ({
+                exeDir: path.dirname(exePath),
+                saveDir,
+                dataDir: path.resolve('/game/data'),
+                langDataDir: null,
+                engine: 'unity',
+              })),
+            })
+          );
+          const opts = {
+            exePath,
+            fileSystem: adaptFileSystem(vfs.customFs.promises),
+            signal: controller.signal,
+            logger,
+            resolveEs3Candidates: async () => {
+              controller.abort('user-cancelled');
+              if (extractOutcome === 'throw') {
+                throw makeErrno('EACCES', 'EACCES reading meta');
+              }
+              return [];
+            },
+          };
+
+          let caught: unknown;
+          try {
+            if (op === 'loadSave') {
+              await engine.loadSave('g1', 'Save01.dat', opts);
+            } else {
+              await engine.writeSave(
+                'g1',
+                'Save01.dat',
+                { 'variables:gold': 777 },
+                { ...opts, isUpdates: true, createBackup: false }
+              );
+            }
+          } catch (err) {
+            caught = err;
+          }
+          assertCustomAbort(caught);
+          expect(warnCalls).toHaveLength(0);
+          expect(countMetaOpens()).toBe(0);
+          expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+          assertNoTmpEntries(vfs.entries);
+        }
+      }
+
+      // Branch 2: Post-ES3 Unity AES fallback branch (controller.abort('user-cancelled') inside vfs.promises.open)
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const controller = new AbortController();
+        const origOpen = vfs.promises.open.getMockImplementation()!;
+        vfs.promises.open.mockImplementation(async (p: string, flags?: string) => {
+          if (String(p).endsWith('global-metadata.dat')) {
+            controller.abort('user-cancelled');
+          }
+          return origOpen(p, flags);
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const opts = {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          signal: controller.signal,
+          logger,
+          resolveEs3Candidates: async () => [],
+        };
+
+        let caught: unknown;
+        try {
+          if (op === 'loadSave') {
+            await engine.loadSave('g1', 'Save01.dat', opts);
+          } else {
+            await engine.writeSave(
+              'g1',
+              'Save01.dat',
+              { 'variables:gold': 777 },
+              { ...opts, isUpdates: true, createBackup: false }
+            );
+          }
+        } catch (err) {
+          caught = err;
+        }
+        assertCustomAbort(caught);
+        expect(countMetaOpens()).toBe(1);
+        expect(warnCalls).toHaveLength(0);
+        expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+        assertNoTmpEntries(vfs.entries);
+      }
+
+      // Branch 3: Post-tryUnityAesFallback resolution cancellation (controller.abort('user-cancelled') inside onUnityAesKeyMatched)
+      for (const op of ['loadSave', 'writeSave'] as const) {
+        const vfs = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [metadataPath]: buildIl2CppMetadata([FIXED_KEY_LITERAL, FIXED_IV_LITERAL]),
+          [saveFile]: Buffer.from(rawAesBuf),
+        });
+        const countMetaOpens = () =>
+          vfs.promises.open.mock.calls.filter(([p]) => String(p).endsWith('global-metadata.dat'))
+            .length;
+        const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+        const logger: EngineLogger = {
+          warn(message, context) {
+            warnCalls.push({ message, context });
+          },
+        };
+        const controller = new AbortController();
+        const engine = new SaveDataEngine(
+          makeConfig(vfs.customFs, {
+            getGamePaths: vi.fn(async () => ({
+              exeDir: path.dirname(exePath),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'unity',
+            })),
+          })
+        );
+        const opts = {
+          exePath,
+          fileSystem: adaptFileSystem(vfs.customFs.promises),
+          signal: controller.signal,
+          logger,
+          resolveEs3Candidates: async () => [],
+          onUnityAesKeyMatched: () => {
+            controller.abort('user-cancelled');
+          },
+        };
+
+        let caught: unknown;
+        try {
+          if (op === 'loadSave') {
+            await engine.loadSave('g1', 'Save01.dat', opts);
+          } else {
+            await engine.writeSave(
+              'g1',
+              'Save01.dat',
+              { 'variables:gold': 777 },
+              { ...opts, isUpdates: true, createBackup: false }
+            );
+          }
+        } catch (err) {
+          caught = err;
+        }
+        assertCustomAbort(caught);
+        expect(warnCalls).toHaveLength(0);
+        expect(countMetaOpens()).toBe(1);
+        expect(vfs.entries.get(path.resolve(saveFile))?.content?.equals(rawAesBuf)).toBe(true);
+        assertNoTmpEntries(vfs.entries);
+      }
     });
   });
 });

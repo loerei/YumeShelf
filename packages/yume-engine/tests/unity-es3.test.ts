@@ -814,6 +814,12 @@ describe('UnityEs3SaveCodec & Schema', () => {
             'unity-es3',
             `${label}: detectSaveStrategy should not return unity-es3`
           );
+        } else if (label === '.NET BinaryFormatter') {
+          assert.equal(
+            detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
+            'unity-binary-formatter',
+            `${label}: detectSaveStrategy should return unity-binary-formatter`
+          );
         } else {
           assert.equal(
             detectSaveStrategy('Probe.dat', buf, undefined, { engine: 'unity' }),
@@ -822,6 +828,43 @@ describe('UnityEs3SaveCodec & Schema', () => {
           );
         }
       }
+
+      // Exact 8-byte truncated .NET BinaryFormatter header must NOT trigger Tier-2 BinaryFormatter magic
+      const truncatedBf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff]);
+      assert.equal(detectSaveStrategy('Probe.dat', truncatedBf, undefined, { engine: 'unity' }), null);
+
+      // Non-engine sentinels resolve to null in normalizeSaveEngineFamily (GZip ES3 still sniffs, raw AES does not)
+      const gzipBuf = zlib.gzipSync(Buffer.from('{"hp":{"__type":"int","value":100}}', 'utf8'));
+      const nonEngineSentinels = ['user-override', '  USER-OVERRIDE  ', 'unknown', '  Unknown  ', '', '   '];
+      for (const sentinel of nonEngineSentinels) {
+        assert.equal(
+          UnityEs3SaveCodec.sniff(gzipBuf, { engine: sentinel }),
+          true,
+          `sentinel ${JSON.stringify(sentinel)}: GZip ES3 sniff`
+        );
+        assert.equal(
+          detectSaveStrategy('Save01.dat', gzipBuf, undefined, { engine: sentinel }),
+          'unity-es3',
+          `sentinel ${JSON.stringify(sentinel)}: GZip ES3 detectSaveStrategy`
+        );
+        assert.equal(
+          UnityEs3SaveCodec.sniff(encryptedBuf, { engine: sentinel }),
+          false,
+          `sentinel ${JSON.stringify(sentinel)}: encrypted ES3 sniff`
+        );
+        assert.equal(
+          detectSaveStrategy('Save01.dat', encryptedBuf, undefined, { engine: sentinel }),
+          null,
+          `sentinel ${JSON.stringify(sentinel)}: encrypted ES3 detectSaveStrategy`
+        );
+      }
+
+      // Symmetric non-Buffer ingress rejection on UnityEs3SaveCodec.sniff & decode
+      assert.equal(UnityEs3SaveCodec.sniff('not-a-buffer' as unknown as Buffer, { engine: 'unity' }), false);
+      assert.throws(
+        () => UnityEs3SaveCodec.decode('not-a-buffer' as unknown as Buffer),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
 
       // Encrypted ES3 saves whose random 16-byte IV starts with `00 bf` (without TCSO) or `04 08` + non-tag byte are NOT excluded
       const ivCollidingLsoPrefix = Buffer.from('00bf0102030405060708090a0b0c0d0e', 'hex');

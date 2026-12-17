@@ -1,6 +1,18 @@
+const DOTNET_BINARY_FORMATTER_MAGIC = Buffer.from([
+  0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+]);
+
+export function isDotNetBinaryFormatterMagic(headerBytes: Buffer): boolean {
+  return (
+    Buffer.isBuffer(headerBytes) &&
+    headerBytes.length >= DOTNET_BINARY_FORMATTER_MAGIC.length &&
+    headerBytes
+      .subarray(0, DOTNET_BINARY_FORMATTER_MAGIC.length)
+      .equals(DOTNET_BINARY_FORMATTER_MAGIC)
+  );
+}
+
 const NON_ES3_BINARY_MAGICS: readonly Buffer[] = [
-  // .NET BinaryFormatter serialization header
-  Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]),
   // SQLite 3 database header
   Buffer.from('SQLite format 3', 'ascii'),
   // Unity AssetBundle containers
@@ -29,6 +41,10 @@ const RUBY_MARSHAL_TYPE_TAGS = new Set([
 export function isNonEs3BinaryMagic(headerBytes: Buffer): boolean {
   if (!Buffer.isBuffer(headerBytes) || headerBytes.length < 3) {
     return false;
+  }
+
+  if (isDotNetBinaryFormatterMagic(headerBytes)) {
+    return true;
   }
 
   // Ruby Marshal 4.8 (`04 08` + valid root type tag)

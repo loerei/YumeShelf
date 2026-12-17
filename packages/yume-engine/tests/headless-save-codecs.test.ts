@@ -832,6 +832,34 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
   });
 
   describe('Wolf RPG Save Codec (wolf-sav)', () => {
+    function encryptWolfPayload(payload: Buffer, seeds: [number, number, number]): Buffer {
+      let sum = 0;
+      for (const byte of payload) {
+        sum = (sum + byte) & 0xff;
+      }
+
+      const header = Buffer.alloc(20);
+      header[0] = seeds[0];
+      header[2] = sum;
+      header[3] = seeds[1];
+      header[9] = seeds[2];
+
+      const intervals = [1, 2, 5];
+      const encrypted = Buffer.from(payload);
+      for (let s = 0; s < seeds.length; s++) {
+        const interval = intervals[s];
+        let currentSeed = seeds[s];
+        for (let i = 0; i < encrypted.length; i += interval) {
+          currentSeed = Math.imul(currentSeed, 0x343fd) + 0x269ec3;
+          currentSeed >>>= 0;
+          const keystream = (currentSeed >>> 28) & 7;
+          encrypted[i] ^= keystream;
+        }
+      }
+
+      return Buffer.concat([header, encrypted]);
+    }
+
     function createSyntheticWolfSave(variables: Record<string, number>): Buffer {
       // 1. Build decrypted payload with Tag 10 system variables block
       const sysVarCount = 50;
@@ -853,35 +881,34 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
         }
       }
 
-      // Calculate payload sum
-      let sum = 0;
-      for (const byte of payload) {
-        sum = (sum + byte) & 0xff;
-      }
+      return encryptWolfPayload(payload, [0x41, 0x5a, 0x1f]);
+    }
 
-      // Header (20 bytes)
-      const header = Buffer.alloc(20);
-      header[0] = 0x41; // seed 0
-      header[2] = sum; // checksum byte
-      header[3] = 0x5a; // seed 1
-      header[9] = 0x1f; // seed 2
-
-      // Encrypt payload with seeds
-      const seeds = [header[0], header[3], header[9]];
-      const intervals = [1, 2, 5];
-      const encrypted = Buffer.from(payload);
-      for (let s = 0; s < seeds.length; s++) {
-        const interval = intervals[s];
-        let currentSeed = seeds[s];
-        for (let i = 0; i < encrypted.length; i += interval) {
-          currentSeed = Math.imul(currentSeed, 0x343fd) + 0x269ec3;
-          currentSeed >>>= 0;
-          const keystream = (currentSeed >>> 28) & 7;
-          encrypted[i] ^= keystream;
+    function createSyntheticFlatWolfSave(variables: Record<string, number>): Buffer {
+      const sysVarCount = 50;
+      const payload = Buffer.alloc(4 + sysVarCount * 4);
+      payload.writeInt32LE(sysVarCount, 0);
+      for (const [k, v] of Object.entries(variables)) {
+        const idx = Number.parseInt(k, 10);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < sysVarCount) {
+          payload.writeInt32LE(v, 4 + idx * 4);
         }
       }
+      return encryptWolfPayload(payload, [0x21, 0x32, 0x43]);
+    }
 
-      return Buffer.concat([header, encrypted]);
+    function createSyntheticMatrixWolfSave(tableIndex: number, varIndex: number, value: number): Buffer {
+      const numTables = 10;
+      const delimiter = Buffer.from('save/system.sav\0', 'utf8');
+      const matrixHeader = Buffer.alloc(5);
+      matrixHeader.writeInt32LE(numTables, 0);
+      matrixHeader.writeUInt8(100, 4);
+      const matrixBody = Buffer.alloc(numTables * 401);
+      matrixBody.writeInt32LE(value, tableIndex * 401 + varIndex * 4);
+      for (let t = 0; t < numTables - 1; t++) {
+        matrixBody.writeUInt8(100, t * 401 + 400);
+      }
+      return encryptWolfPayload(Buffer.concat([delimiter, matrixHeader, matrixBody]), [0xaa, 0x55, 0x33]);
     }
 
     it('decodes and encodes Wolf RPG save files with 3-seed LCG stream cipher and checksum', async () => {
@@ -916,6 +943,7 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
 
     it('throws SaveCodecError("PARSE_FAILED") on truncated Wolf SAV buffer (< 20 bytes)', async () => {
       const truncated = Buffer.from([0x01, 0x02, 0x03]);
+      assert.equal(WolfSavSaveCodec.sniff(truncated), false);
       await assert.rejects(
         async () => {
           await YumeEngine.decodeSaveFile('wolf-sav', truncated);
@@ -926,6 +954,69 @@ describe('Headless Save Codecs & Sandboxing (@yumeshelf/engine)', () => {
           return true;
         }
       );
+    });
+
+    it('sniffs valid Tag-10, flat variable-array, and matrix Wolf SAV buffers (and re-encoded buffers) and rejects invalid/non-Wolf inputs fail-fast', async () => {
+      // 1. Valid Tag-10 fixture + re-encoded buffer
+      const tag10Buf = createSyntheticWolfSave({ '7': 1234 });
+      assert.equal(WolfSavSaveCodec.sniff(tag10Buf), true);
+      const tag10Decoded = await YumeEngine.decodeSaveFile('wolf-sav', tag10Buf);
+      const tag10ReEncoded = await YumeEngine.encodeSaveFile('wolf-sav', tag10Decoded);
+      assert.equal(WolfSavSaveCodec.sniff(tag10ReEncoded), true);
+
+      // 2. Valid flat variable-array (non-Tag-10) fixture + re-encoded buffer
+      const flatBuf = createSyntheticFlatWolfSave({ '3': 4567 });
+      assert.equal(WolfSavSaveCodec.sniff(flatBuf), true);
+      const flatDecoded = await YumeEngine.decodeSaveFile('wolf-sav', flatBuf);
+      assert.equal(flatDecoded.variables['3'], 4567);
+      const flatReEncoded = await YumeEngine.encodeSaveFile('wolf-sav', flatDecoded);
+      assert.equal(WolfSavSaveCodec.sniff(flatReEncoded), true);
+
+      // 3. Valid matrix fixture + re-encoded buffer
+      const matrixBuf = createSyntheticMatrixWolfSave(2, 4, 7890);
+      assert.equal(WolfSavSaveCodec.sniff(matrixBuf), true);
+      const matrixDecoded = await YumeEngine.decodeSaveFile('wolf-sav', matrixBuf);
+      assert.equal(matrixDecoded.variables['204'], 7890);
+      const matrixReEncoded = await YumeEngine.encodeSaveFile('wolf-sav', matrixDecoded);
+      assert.equal(WolfSavSaveCodec.sniff(matrixReEncoded), true);
+
+      // 4. Corrupted checksum on an otherwise valid Wolf save
+      const corruptedChecksumBuf = Buffer.from(tag10Buf);
+      corruptedChecksumBuf[2] = (corruptedChecksumBuf[2] + 1) & 0xff;
+      assert.equal(WolfSavSaveCodec.sniff(corruptedChecksumBuf), false);
+      await assert.rejects(
+        () => YumeEngine.decodeSaveFile('wolf-sav', corruptedChecksumBuf),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
+
+      // 5. Checksum mismatch: crypt(Buffer.alloc(44, 0), [0, 0, 0]) sums to 0x8c (140) !== header[2] (0)
+      const allZeroBuf = Buffer.alloc(64, 0);
+      assert.equal(WolfSavSaveCodec.sniff(allZeroBuf), false);
+      assert.equal(WolfSavSaveCodec.sniff(undefined), false);
+      await assert.rejects(
+        () => YumeEngine.decodeSaveFile('wolf-sav', undefined as unknown as Buffer),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+      await assert.rejects(
+        () => YumeEngine.decodeSaveFile('wolf-sav', allZeroBuf),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
+
+      // 6. Checksum matches (header[2] === 0x8c === 140), but decrypted 44B payload has neither Tag-10/flat sysVars nor matrix
+      const checksumValidNoTables = Buffer.alloc(64, 0);
+      checksumValidNoTables[2] = 0x8c;
+      assert.equal(WolfSavSaveCodec.sniff(checksumValidNoTables), false);
+      await assert.rejects(
+        () => YumeEngine.decodeSaveFile('wolf-sav', checksumValidNoTables),
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+      );
+
+      // 7. Base64 ASCII payload (e.g. Unity encrypted JSON .sav)
+      const base64Payload = Buffer.from(
+        Buffer.from('{"hp":100,"gold":500,"player":"Hero"}', 'utf8').toString('base64').repeat(4),
+        'utf8'
+      );
+      assert.equal(WolfSavSaveCodec.sniff(base64Payload), false);
     });
   });
 

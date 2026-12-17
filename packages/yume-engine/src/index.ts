@@ -30,6 +30,7 @@ import type {
   ResolvedSaveLocation,
   SaveCodecContext,
   SaveCodecOptions,
+  SaveEngineFamily,
   SaveFieldDto,
   SaveFieldScalar,
   SaveMetadataDto,
@@ -75,6 +76,7 @@ import {
   type CandidateSaveFileOptions,
   extractSaveSchema,
   applySaveUpdates,
+  normalizeSaveEngineFamily,
   normalizeSaveStrategy,
   extractUnityEs3PasswordCandidates,
   type ExtractEs3PasswordOptions,
@@ -97,6 +99,9 @@ import {
   decodeFungusVariableKey,
   type FungusVariableSlot,
   type FungusDecodedVariableKey,
+  parseUnityJsonWithNonFinite,
+  stringifyUnityJsonWithNonFinite,
+  type UnityNonFiniteJsonOptions,
 } from './save-codecs/index.js';
 import {
   StalenessTracker,
@@ -129,6 +134,7 @@ export type {
   SaveMetadataDto,
   SaveSchemaOptions,
   SaveCodecOptions,
+  SaveEngineFamily,
   SaveUpdatesPayload,
   EngineLogger,
   AddSaveFieldFn,
@@ -140,10 +146,12 @@ export type {
   GenericJsonDeltaOptions,
   FungusVariableSlot,
   FungusDecodedVariableKey,
+  UnityNonFiniteJsonOptions,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
   STRATEGY_CANONICAL_MAP,
+  normalizeSaveEngineFamily,
   normalizeSaveStrategy,
   extractSaveSchema,
   applySaveUpdates,
@@ -158,6 +166,8 @@ export {
   toFungusFlowchartTabId,
   encodeFungusVariableKey,
   decodeFungusVariableKey,
+  parseUnityJsonWithNonFinite,
+  stringifyUnityJsonWithNonFinite,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';
@@ -378,7 +388,7 @@ export class YumeEngine {
     rawBuffer?: Buffer,
     jsonData?: any,
     options?: any
-  ): string | null {
+  ): CanonicalSaveStrategy | null {
     return detectSaveStrategy(fileName, rawBuffer, jsonData, options);
   }
 
@@ -416,6 +426,10 @@ export class YumeEngine {
     context?: SaveCodecContext
   ): Promise<Buffer> {
     return encodeSaveFile(strategy, jsonData, context);
+  }
+
+  static normalizeSaveEngineFamily(engine?: string | null): SaveEngineFamily | null {
+    return normalizeSaveEngineFamily(engine);
   }
 
   static normalizeSaveStrategy(

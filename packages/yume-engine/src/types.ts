@@ -5,6 +5,16 @@
 
 export type PlatformType = 'windows' | 'linux' | 'macos';
 
+export type SaveEngineFamily =
+  | 'unity'
+  | 'unreal'
+  | 'wolf-rpg'
+  | 'renpy'
+  | 'rpg-maker'
+  | 'bakin'
+  | 'flash'
+  | 'other';
+
 export interface MachOInspectionResult {
   magic: number;
   arch: 'x64' | 'arm64' | 'x86' | 'fat' | 'unknown';

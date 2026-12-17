@@ -31,18 +31,20 @@ import {
 } from './sanitize.js';
 import type {
   CanonicalSaveStrategy,
+  JsonSchemaDeltaEntry,
+  JsonSchemaDialect,
   SaveCodecContext,
   SaveCodecOptions,
   SaveUpdatesPayload,
   SupportedSaveStrategy,
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
+import { readSafeDialectId, resolveJsonSchemaDialect } from './schema/dialects/index.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
 import { applyUnrealGvasDelta } from './schema/unreal-gvas.js';
 import { applyUnityUtageDelta } from './schema/unity-utage.js';
-import { applyGenericJsonDelta } from './schema/generic-json.js';
 
 export * from './errors.js';
 export * from './sanitize.js';
@@ -776,6 +778,32 @@ function applyRenpyDelta(
   decoded[key] = normalizeScalarValue(rawVal, 'number');
 }
 
+function isJsonDialectStrategy(strategy: CanonicalSaveStrategy | 'generic'): boolean {
+  switch (strategy) {
+    case 'unity-aes-json':
+    case 'pure-json':
+    case 'keyed-json':
+    case 'unity-binary-formatter':
+    case 'generic':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function snapshotDialectArray(
+  raw: readonly JsonSchemaDialect[]
+): readonly JsonSchemaDialect[] {
+  const len = raw.length;
+  const copy = new Array<JsonSchemaDialect>(len);
+  for (let i = 0; i < len; i += 1) {
+    if (Object.hasOwn(raw, i)) {
+      copy[i] = raw[i];
+    }
+  }
+  return copy;
+}
+
 export async function applySaveUpdates(
   strategy: SupportedSaveStrategy | (string & {}),
   rawBuffer: Buffer,
@@ -803,8 +831,24 @@ export async function applySaveUpdates(
           return detected ? normalizeSaveStrategy(detected) : 'generic';
         })();
 
+  const { dialects: rawDialects, ...restOptions } = options ?? {};
+  const snapshotDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
+    ? snapshotDialectArray(rawDialects)
+    : undefined;
+  if (rawDialects !== undefined && !Array.isArray(rawDialects) && options?.logger) {
+    safeLog(
+      options.logger,
+      'warn',
+      '[applySaveUpdates] Ignoring non-array options.dialects; falling back to default dialects',
+      {
+        rawType: rawDialects === null ? 'null' : typeof rawDialects,
+      }
+    );
+  }
+
   const mergedOptions: SaveCodecOptions = {
-    ...options,
+    ...restOptions,
+    ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
     originalBuffer: options?.originalBuffer ?? rawBuffer,
     maxBufferSizeBytes:
       options?.allowLargeSaves === true || options?.maxBufferSizeBytes === Number.POSITIVE_INFINITY
@@ -834,6 +878,24 @@ export async function applySaveUpdates(
   if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
     throw new SaveCodecError('Decoded save payload is not a plain object', 'PARSE_FAILED');
   }
+
+  const jsonDialect = isJsonDialectStrategy(effectiveStrategy)
+    ? resolveJsonSchemaDialect(decoded, snapshotDialects, options?.logger)
+    : undefined;
+  const rawApplyDeltas = jsonDialect?.applyDeltas;
+  const useBatchApplyDeltas = typeof rawApplyDeltas === 'function';
+  if (jsonDialect && rawApplyDeltas !== undefined && !useBatchApplyDeltas && options?.logger) {
+    safeLog(
+      options.logger,
+      'warn',
+      '[applySaveUpdates] Ignoring non-function dialect.applyDeltas; falling back to per-entry applyDelta',
+      {
+        dialectId: readSafeDialectId(jsonDialect),
+        applyDeltasType: rawApplyDeltas === null ? 'null' : typeof rawApplyDeltas,
+      }
+    );
+  }
+  const jsonDeltaEntries: JsonSchemaDeltaEntry[] = [];
 
   for (const [qualifiedKey, rawVal] of Object.entries(updates)) {
     const colonIdx = qualifiedKey.indexOf(':');
@@ -1010,17 +1072,47 @@ export async function applySaveUpdates(
       case 'pure-json':
       case 'keyed-json':
       case 'unity-binary-formatter':
-      default: {
-        applyGenericJsonDelta(
-          decoded as Record<string, unknown>,
-          tabId,
-          key,
-          rawVal,
-          options?.logger
-        );
+      case 'generic': {
+        if (jsonDialect) {
+          if (useBatchApplyDeltas) {
+            jsonDeltaEntries.push({ tabId, key, rawVal });
+          } else {
+            jsonDialect.applyDelta(
+              decoded as Record<string, unknown>,
+              tabId,
+              key,
+              rawVal,
+              options?.logger
+            );
+          }
+        }
         break;
       }
+
+      default:
+        break;
     }
+  }
+
+  if (jsonDialect && useBatchApplyDeltas && jsonDeltaEntries.length > 0) {
+    if (options?.logger) {
+      safeLog(
+        options.logger,
+        'debug',
+        '[applySaveUpdates] Dispatching JSON dialect delta batch',
+        {
+          strategy: effectiveStrategy,
+          dialectId: readSafeDialectId(jsonDialect),
+          entryCount: jsonDeltaEntries.length,
+        }
+      );
+    }
+    rawApplyDeltas.call(
+      jsonDialect,
+      decoded as Record<string, unknown>,
+      jsonDeltaEntries,
+      options?.logger
+    );
   }
 
   return await encodeSaveFile(effectiveStrategy, decoded, context);

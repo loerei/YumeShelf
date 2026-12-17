@@ -9,9 +9,12 @@ import {
   YumeEngine,
   dumpAllRubyMarshal,
   loadRubyMarshal,
+  type EngineLogger,
+  type JsonSchemaDialect,
 } from '@yumeshelf/engine';
 import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
 import flashSolFormat from './formats/flash-sol';
+import pureJsonFormat from './formats/pure-json';
 import rpgMakerRgssFormat from './formats/rpg-maker-rgss';
 import { createSaveEditorService, resolveCandidateDataDir } from './index';
 
@@ -1851,6 +1854,282 @@ describe('SaveDataEngine', () => {
       expect(reloaded.data.params.Param.Money).toBe(9999);
       expect(reloaded.data.params.Param.Cleared).toBe(true);
       expect(reloaded.data.title).toBe('Day 1');
+    });
+  });
+
+  describe('options.dialects forwarding symmetry, synchronous snapshotting, and non-array stripping (Ticket 01.1.2)', () => {
+    function createCustomScoreDialect(): JsonSchemaDialect {
+      return {
+        id: 'test-custom-score-dialect',
+        match: (root) => Object.hasOwn(root, 'customScore') && typeof root.customScore === 'number',
+        extract(root, ctx) {
+          ctx.setTabLabel('custom_tab', 'Custom Tab');
+          ctx.addField('custom_tab', 'score_slot', root.customScore, 0, 'number', 'Custom Score');
+        },
+        applyDelta(root, tabId, key, rawVal) {
+          if (tabId === 'custom_tab' && key === 'score_slot') {
+            root.customScore = Number(rawVal);
+          }
+        },
+        applyDeltas(root, entries) {
+          for (const entry of entries) {
+            if (entry.tabId === 'custom_tab' && entry.key === 'score_slot') {
+              root.customScore = Number(entry.rawVal);
+            }
+          }
+        },
+      };
+    }
+
+    it('forwards options.dialects symmetrically across loadSave and writeSave and preserves in-flight snapshots against mid-flight caller mutation', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'slot.json');
+      const { customFs, entries } = createVirtualFs({
+        [saveFile]: JSON.stringify({ customScore: 10 }),
+      });
+
+      const customDialect = createCustomScoreDialect();
+      let releaseGetGamePaths: (() => void) | null = null;
+      const engine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => {
+            if (releaseGetGamePaths) {
+              await new Promise<void>((resolve) => {
+                const prev = releaseGetGamePaths;
+                releaseGetGamePaths = () => {
+                  prev?.();
+                  resolve();
+                };
+              });
+            }
+            return {
+              exeDir: path.resolve('/game'),
+              saveDir,
+              dataDir: path.resolve('/game/data'),
+              langDataDir: null,
+              engine: 'generic',
+            };
+          }),
+        })
+      );
+
+      // 1. Observable loadSave output comes from customDialect (not GenericJsonDialect fallback)
+      const loaded = await engine.loadSave('g1', 'slot.json', { dialects: [customDialect] });
+      expect(loaded.tabs).toEqual([{ id: 'custom_tab', label: 'Custom Tab', count: 1 }]);
+      expect(loaded.fields).toEqual([
+        {
+          id: 'custom_tab:score_slot',
+          tabId: 'custom_tab',
+          key: 'score_slot',
+          label: 'Custom Score',
+          value: 10,
+          type: 'number',
+        },
+      ]);
+      expect(loaded.fields.find((f) => f.id === 'variables:customScore')).toBeUndefined();
+
+      // 2. Symmetrical writeSave persists mutated payload to virtual FS and reads back via customDialect
+      const writeRes = await engine.writeSave(
+        'g1',
+        'slot.json',
+        { 'custom_tab:score_slot': 42 },
+        { isUpdates: true, createBackup: false, dialects: [customDialect] }
+      );
+      expect(writeRes).toEqual({ ok: true });
+      const persisted = JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'));
+      expect(persisted).toEqual({ customScore: 42 });
+
+      const reloaded = await engine.loadSave('g1', 'slot.json', { dialects: [customDialect] });
+      expect(reloaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(42);
+
+      // 3. Mid-flight caller mutation after initiating loadSave (before getGamePaths resolves)
+      const loadDialects = [customDialect];
+      releaseGetGamePaths = () => {};
+      const loadPromise = engine.loadSave('g1', 'slot.json', { dialects: loadDialects });
+      loadDialects.length = 0;
+      releaseGetGamePaths();
+      releaseGetGamePaths = null;
+      const midFlightLoaded = await loadPromise;
+      expect(midFlightLoaded.tabs).toEqual([{ id: 'custom_tab', label: 'Custom Tab', count: 1 }]);
+      expect(midFlightLoaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(42);
+
+      // 4. Mid-flight caller mutation after initiating writeSave (before getGamePaths resolves)
+      const writeDialects = [customDialect];
+      releaseGetGamePaths = () => {};
+      const writePromise = engine.writeSave(
+        'g1',
+        'slot.json',
+        { 'custom_tab:score_slot': 88 },
+        { isUpdates: true, createBackup: false, dialects: writeDialects }
+      );
+      writeDialects.length = 0;
+      releaseGetGamePaths();
+      releaseGetGamePaths = null;
+      await writePromise;
+      const persistedAfterMutated = JSON.parse(
+        entries.get(path.resolve(saveFile))!.content!.toString('utf8')
+      );
+      expect(persistedAfterMutated).toEqual({ customScore: 88 });
+    });
+
+    it('strips non-array options.dialects from decodeContext/encodeContext and emits exactly one value-free warning on loadSave and writeSave', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'slot.json');
+      const { customFs, entries } = createVirtualFs({
+        [saveFile]: JSON.stringify({ customScore: 10 }),
+      });
+
+      let receivedDecodeCtx: Record<string, unknown> | undefined;
+      let receivedEncodeCtx: Record<string, unknown> | undefined;
+      const spyPureJsonFormat: SaveFormatStrategy = {
+        strategy: 'pure-json',
+        match(fileName, rawData, jsonData, options) {
+          if (options && typeof options === 'object') {
+            receivedEncodeCtx = options as Record<string, unknown>;
+          }
+          return pureJsonFormat.match(fileName, rawData, jsonData, options);
+        },
+        async decode(rawData, paths) {
+          receivedDecodeCtx = paths as Record<string, unknown> | undefined;
+          return pureJsonFormat.decode(rawData);
+        },
+        async encode(jsonData) {
+          return pureJsonFormat.encode(jsonData);
+        },
+      };
+
+      const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+      const logger: EngineLogger = {
+        warn(message, context) {
+          warnCalls.push({ message, context });
+        },
+      };
+
+      const engine = new SaveDataEngine(makeConfig(customFs), [spyPureJsonFormat]);
+      const nonArrayDialects = {
+        secret: 'SECRET_SENTINEL',
+      } as unknown as readonly JsonSchemaDialect[];
+
+      // loadSave fallback & single warning
+      const loaded = await engine.loadSave('g1', 'slot.json', {
+        dialects: nonArrayDialects,
+        logger,
+      });
+      expect(loaded.fields.find((f) => f.id === 'variables:customScore')?.value).toBe(10);
+      expect(receivedDecodeCtx).toBeDefined();
+      expect(Object.hasOwn(receivedDecodeCtx!, 'dialects')).toBe(false);
+      expect(warnCalls).toHaveLength(1);
+      expect(warnCalls[0].message).toBe(
+        '[SaveDataEngine] Ignoring non-array options.dialects; falling back to default dialects'
+      );
+      expect(warnCalls[0].context).toEqual({ rawType: 'object' });
+      expect(JSON.stringify(warnCalls)).not.toContain('SECRET_SENTINEL');
+
+      // writeSave fallback & single warning
+      warnCalls.length = 0;
+      receivedEncodeCtx = undefined;
+      const writeRes = await engine.writeSave(
+        'g1',
+        'slot.json',
+        { 'variables:customScore': 99 },
+        {
+          isUpdates: true,
+          createBackup: false,
+          dialects: nonArrayDialects,
+          logger,
+        }
+      );
+      expect(writeRes).toEqual({ ok: true });
+      const persisted = JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'));
+      expect(persisted).toEqual({ customScore: 99 });
+      expect(receivedEncodeCtx).toBeDefined();
+      expect(Object.hasOwn(receivedEncodeCtx!, 'dialects')).toBe(false);
+      expect(warnCalls).toHaveLength(1);
+      expect(warnCalls[0].message).toBe(
+        '[SaveDataEngine] Ignoring non-array options.dialects; falling back to default dialects'
+      );
+      expect(warnCalls[0].context).toEqual({ rawType: 'object' });
+      expect(JSON.stringify(warnCalls)).not.toContain('SECRET_SENTINEL');
+    });
+
+    it('preserves sparse holes vs explicit undefined telemetry identically across loadSave and writeSave snapshots', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'slot.json');
+      const { customFs, entries } = createVirtualFs({
+        [saveFile]: JSON.stringify({ customScore: 10 }),
+      });
+
+      const customDialect = createCustomScoreDialect();
+      const warnCalls: Array<{ message: string; context?: Record<string, unknown> }> = [];
+      const logger: EngineLogger = {
+        warn(message, context) {
+          warnCalls.push({ message, context });
+        },
+      };
+
+      const expectedWarnings = [
+        {
+          message: '[resolveJsonSchemaDialect] Skipping malformed dialect candidate',
+          context: {
+            index: 0,
+            candidateType: 'hole',
+            hasMatch: false,
+            hasExtract: false,
+            hasApplyDelta: false,
+          },
+        },
+        {
+          message: '[resolveJsonSchemaDialect] Skipping malformed dialect candidate',
+          context: {
+            index: 1,
+            candidateType: 'undefined',
+            hasMatch: false,
+            hasExtract: false,
+            hasApplyDelta: false,
+          },
+        },
+      ];
+
+      const engine = new SaveDataEngine(makeConfig(customFs));
+
+      // loadSave with sparse hole at 0, explicit undefined at 1, valid customDialect at 2 + mid-flight mutation
+      const sparseLoadDialects = new Array<JsonSchemaDialect>(3);
+      sparseLoadDialects[1] = undefined as unknown as JsonSchemaDialect;
+      sparseLoadDialects[2] = customDialect;
+
+      const loadPromise = engine.loadSave('g1', 'slot.json', {
+        dialects: sparseLoadDialects,
+        logger,
+      });
+      sparseLoadDialects.length = 0;
+      const loaded = await loadPromise;
+      expect(loaded.tabs).toEqual([{ id: 'custom_tab', label: 'Custom Tab', count: 1 }]);
+      expect(loaded.fields.find((f) => f.id === 'custom_tab:score_slot')?.value).toBe(10);
+      expect(warnCalls).toEqual(expectedWarnings);
+
+      // writeSave with sparse hole at 0, explicit undefined at 1, valid customDialect at 2 + mid-flight mutation
+      warnCalls.length = 0;
+      const sparseWriteDialects = new Array<JsonSchemaDialect>(3);
+      sparseWriteDialects[1] = undefined as unknown as JsonSchemaDialect;
+      sparseWriteDialects[2] = customDialect;
+
+      const writePromise = engine.writeSave(
+        'g1',
+        'slot.json',
+        { 'custom_tab:score_slot': 77 },
+        {
+          isUpdates: true,
+          createBackup: false,
+          dialects: sparseWriteDialects,
+          logger,
+        }
+      );
+      sparseWriteDialects.length = 0;
+      const writeRes = await writePromise;
+      expect(writeRes).toEqual({ ok: true });
+      const persisted = JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'));
+      expect(persisted).toEqual({ customScore: 77 });
+      expect(warnCalls).toEqual(expectedWarnings);
     });
   });
 });

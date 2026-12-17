@@ -6,17 +6,17 @@ module.exports = {
     output: 'build/installer-shell-dist'
   },
   files: [
-    'src/installer-shell/**/*',
-    { from: 'dist/shared', to: 'src/shared' },
-    'src/styles/theme.css',
-    'src/locales/builtins/*.json',
+    'dist/installer-shell/**/*',
+    { from: 'src/installer-shell', to: 'dist/installer-shell', filter: ['index.html', 'styles.css'] },
+    { from: 'src/styles', to: 'dist/styles', filter: ['theme.css', 'base.css', 'settings.css'] },
+    { from: 'src/locales/builtins', to: 'dist/locales/builtins', filter: ['*.json'] },
     'language-packs/packs/*.json',
     'assets/yumeshelf_icon_highres_4096.png',
     'package.json'
   ],
   extraResources: [],
   extraMetadata: {
-    main: 'src/installer-shell/main.js'
+    main: 'dist/installer-shell/main.js'
   },
   win: {
     target: ['portable'],

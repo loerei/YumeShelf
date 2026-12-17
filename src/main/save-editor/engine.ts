@@ -7,6 +7,7 @@ import {
   YumeEngine,
   normalizeSaveStrategy,
   safeLog,
+  type CanonicalSaveStrategy,
   type JsonSchemaDialect,
   type SaveCodecOptions,
   type SaveSchemaOptions,
@@ -32,6 +33,28 @@ import simpleKeyedJson from './formats/simple-keyed-json';
 import pureJson from './formats/pure-json';
 import bakinSgs from './formats/bakin-sgs';
 import flashSol from './formats/flash-sol';
+
+const DEFAULT_FORMATS_BY_STRATEGY = {
+  'rpg-maker-mz': rpgMakerMz,
+  'rpg-maker-mv': rpgMakerMv,
+  'rpg-maker-rgss': rpgMakerRgss,
+  'unreal-gvas': unrealGvas,
+  'wolf-sav': rpgWolfSav,
+  'unity-binary-formatter': unityMonoBin,
+  'unity-utage': unityUtage,
+  'unity-es3': unityEs3,
+  'unity-aes-json': unityAesJson,
+  'renpy-pickle': renpy,
+  'tinc-double-aes-json': tincDoubleAesJson,
+  'keyed-json': simpleKeyedJson,
+  'pure-json': pureJson,
+  'bakin-sgs': bakinSgs,
+  'flash-sol': flashSol,
+} satisfies Record<CanonicalSaveStrategy, SaveFormatStrategy>;
+
+const DEFAULT_FORMAT_BY_STRATEGY: ReadonlyMap<CanonicalSaveStrategy, SaveFormatStrategy> = new Map(
+  Object.entries(DEFAULT_FORMATS_BY_STRATEGY) as Array<[CanonicalSaveStrategy, SaveFormatStrategy]>
+);
 
 export type LoadSaveOptions = SaveCodecOptions & {
   fsPromises?: typeof fs | typeof fs.promises;
@@ -121,6 +144,7 @@ function snapshotDialectArray(
 
 export class SaveDataEngine {
   private readonly formats: SaveFormatStrategy[];
+  private readonly defaultFormatByStrategy: ReadonlyMap<CanonicalSaveStrategy, SaveFormatStrategy> | null;
   private readonly config: SaveDataEngineConfig;
   public lastSweepPromise: Promise<void> | null = null;
   private readonly writeQueues = new Map<string, Promise<unknown>>();
@@ -128,6 +152,7 @@ export class SaveDataEngine {
 
   constructor(config: SaveDataEngineConfig, customFormats?: SaveFormatStrategy[]) {
     this.config = config;
+    this.defaultFormatByStrategy = customFormats ? null : DEFAULT_FORMAT_BY_STRATEGY;
     this.formats = customFormats || [
       rpgMakerMz,
       rpgMakerMv,
@@ -189,12 +214,29 @@ export class SaveDataEngine {
     }) as Promise<T>;
   }
 
-  findFormat(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): SaveFormatStrategy {
+  private findFormatWithStrategy(
+    fileName: string,
+    rawData?: Buffer,
+    jsonData?: any,
+    options?: any
+  ): { format: SaveFormatStrategy; strategy?: string } {
+    if (this.defaultFormatByStrategy) {
+      const strategy = YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options);
+      const matched = strategy ? this.defaultFormatByStrategy.get(strategy) : undefined;
+      if (!matched) {
+        throw new Error(`Unsupported save file format for file: ${fileName}`);
+      }
+      return { format: matched, strategy: strategy ?? undefined };
+    }
     const matched = this.formats.find((f) => f.match(fileName, rawData, jsonData, options));
     if (!matched) {
       throw new Error(`Unsupported save file format for file: ${fileName}`);
     }
-    return matched;
+    return { format: matched, strategy: matched.strategy };
+  }
+
+  findFormat(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): SaveFormatStrategy {
+    return this.findFormatWithStrategy(fileName, rawData, jsonData, options).format;
   }
 
   async listSaveFiles(gameKey: string): Promise<string[]> {
@@ -227,7 +269,11 @@ export class SaveDataEngine {
         }
       }
 
-      if (this.formats.some((fmt) => fmt.match(name))) {
+      if (
+        this.defaultFormatByStrategy
+          ? YumeEngine.isSupportedSaveFile(name)
+          : this.formats.some((fmt) => fmt.match(name))
+      ) {
         files.push(name);
         continue;
       }
@@ -328,11 +374,16 @@ export class SaveDataEngine {
       }
 
       const decodeContext = { ...codecOptions, ...paths };
-      const format = this.findFormat(fileName, rawData, undefined, decodeContext);
+      const { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
+        fileName,
+        rawData,
+        undefined,
+        decodeContext
+      );
 
       let decodedData: any;
       try {
-        decodedData = await format.decode(rawData, decodeContext, fileName);
+        decodedData = await activeFormat.decode(rawData, decodeContext, fileName);
       } catch (initialErr: unknown) {
         if (
           initialErr instanceof SaveCodecError &&
@@ -364,7 +415,7 @@ export class SaveDataEngine {
               throw createAbortError();
             }
             try {
-              decodedData = await format.decode(
+              decodedData = await activeFormat.decode(
                 rawData,
                 { ...decodeContext, password: candidate },
                 fileName
@@ -414,16 +465,19 @@ export class SaveDataEngine {
       }
 
       const metadata =
-        typeof format.metadata === 'function'
-          ? await format.metadata(decodedData, paths, fileName, {
+        typeof activeFormat.metadata === 'function'
+          ? await activeFormat.metadata(decodedData, paths, fileName, {
               ...decodeContext,
               langDataDir: decodeContext.langDataDir ?? undefined,
               fsPromises: fsImpl,
             })
           : await this.config.loadMetadata(paths.dataDir, paths.langDataDir);
 
-      const detected = YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
-      const resolvedStrategy = normalizeSaveStrategy(format.strategy || detected || fileName);
+      const detected =
+        activeFormat.strategy ||
+        activeStrategy ||
+        YumeEngine.detectSaveStrategy(fileName, rawData, decodedData, decodeContext);
+      const resolvedStrategy = normalizeSaveStrategy(detected || fileName);
       const schemaOptions: SaveSchemaOptions = {
         ...(codecOptions.stalenessTimeoutMs !== undefined
           ? { stalenessTimeoutMs: codecOptions.stalenessTimeoutMs }
@@ -541,9 +595,15 @@ export class SaveDataEngine {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
         const encodeContext = { ...codecInputOptions, ...paths };
-        const format = this.findFormat(fileName, rawBuffer, undefined, encodeContext);
+        const { format, strategy: activeStrategy } = this.findFormatWithStrategy(
+          fileName,
+          rawBuffer,
+          undefined,
+          encodeContext
+        );
         const detectedStrategy =
           format.strategy ||
+          activeStrategy ||
           YumeEngine.detectSaveStrategy(fileName, rawBuffer, undefined, encodeContext) ||
           fileName;
         const resolvedStrategy = normalizeSaveStrategy(detectedStrategy);

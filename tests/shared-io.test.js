@@ -10,6 +10,7 @@ const {
     quarantineCorruptFile,
     readJsonWithBackupRecovery,
     readJsonWithRetry,
+    readJsonFile,
     createSerializedQueue
 } = require('../dist/main/core/shared-io');
 
@@ -466,4 +467,298 @@ test('readJsonWithBackupRecovery cleans up .tmp and returns degraded when writin
     assert.equal(res.backupError.code, 'ENOSPC');
     assert.ok(createdTmpPath);
     await assert.rejects(() => fs.stat(createdTmpPath), { code: 'ENOENT' });
+});
+
+test('writeAtomicJson delegates EXDEV cross-volume fallback through resilientRename', async (t) => {
+    const tmpDir = await makeTempDir();
+    t.after(async () => {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const targetFile = path.join(tmpDir, 'cross-vol.json');
+    let firstRenameExdev = false;
+    let copyFileCalled = false;
+
+    const mockFs = {
+        mkdir: (p, opts) => fs.mkdir(p, opts),
+        writeFile: (p, d) => fs.writeFile(p, d),
+        open: (p, flags) => fs.open(p, flags),
+        stat: (p) => fs.stat(p),
+        chmod: (p, m) => fs.chmod(p, m),
+        unlink: (p) => fs.unlink(p),
+        async copyFile(src, dest) {
+            copyFileCalled = true;
+            await fs.copyFile(src, dest);
+        },
+        async rename(oldP, newP) {
+            if (!firstRenameExdev && newP === targetFile) {
+                firstRenameExdev = true;
+                throw Object.assign(new Error('EXDEV: cross-device link'), { code: 'EXDEV' });
+            }
+            await fs.rename(oldP, newP);
+        }
+    };
+
+    await writeAtomicJson(targetFile, { crossVolume: true }, { fs: mockFs, retryCount: 2, retryDelayMs: 5 });
+
+    assert.equal(firstRenameExdev, true);
+    assert.equal(copyFileCalled, true);
+    assert.deepEqual(JSON.parse(await fs.readFile(targetFile, 'utf8')), { crossVolume: true });
+});
+
+test('writeAtomicJson enforces retryCount: 0 single-attempt behavior against retryable EBUSY', async () => {
+    let renameCalls = 0;
+    const unlinked = [];
+
+    const mockFs = {
+        async mkdir() {},
+        async writeFile() {},
+        async unlink(p) {
+            unlinked.push(p);
+        },
+        async rename() {
+            renameCalls++;
+            throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        }
+    };
+
+    await assert.rejects(
+        () => writeAtomicJson('/virtual/single-attempt.json', { a: 1 }, { fs: mockFs, retryCount: 0, retryDelayMs: 5 }),
+        { code: 'EBUSY' }
+    );
+
+    assert.equal(renameCalls, 1);
+    assert.equal(unlinked.length, 1);
+});
+
+test('writeAtomicJson isolates partial options.fs without leaking host node:fs copyFile/open on EXDEV', async () => {
+    let createdTmpPath = null;
+    const unlinked = [];
+
+    const partialFs = {
+        async mkdir() {},
+        async writeFile(p) {
+            createdTmpPath = p;
+        },
+        async unlink(p) {
+            unlinked.push(p);
+        },
+        async rename() {
+            throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+        }
+    };
+
+    await assert.rejects(
+        () => writeAtomicJson('/virtual/isolated/state.json', { a: 1 }, { fs: partialFs, retryCount: 0 }),
+        { code: 'EXDEV' }
+    );
+
+    assert.ok(createdTmpPath && createdTmpPath.includes('.tmp.'));
+    assert.deepEqual(unlinked, [createdTmpPath]);
+});
+
+test('writeAtomicJson transfers handle ownership on primary close() rejection and isolates sync-throw rollback close()', async () => {
+    // Sub-case 1: primary handle.close() rejects -> single close, zero rename, tmp unlinked
+    {
+        let createdTmpPath = null;
+        let closeCalls = 0;
+        let renameCalls = 0;
+        const unlinkedPaths = [];
+
+        const mockFs = {
+            async mkdir() {},
+            async writeFile() {},
+            async open(p) {
+                createdTmpPath = p;
+                return {
+                    async writeFile() {},
+                    async sync() {},
+                    async close() {
+                        closeCalls++;
+                        throw Object.assign(new Error('EIO on close'), { code: 'EIO' });
+                    }
+                };
+            },
+            async rename() {
+                renameCalls++;
+            },
+            async unlink(p) {
+                unlinkedPaths.push(p);
+            }
+        };
+
+        await assert.rejects(
+            () => writeAtomicJson('/virtual/close-fail.json', { a: 1 }, { fs: mockFs }),
+            /EIO on close/
+        );
+
+        assert.equal(closeCalls, 1);
+        assert.equal(renameCalls, 0);
+        assert.equal(unlinkedPaths.length, 1);
+        assert.equal(unlinkedPaths[0], createdTmpPath);
+    }
+
+    // Sub-case 2: handle.sync() rejects with EIO and rollback handle.close() throws synchronously -> EIO preserved, tmp unlinked once
+    {
+        let createdTmpPath = null;
+        let closeCalls = 0;
+        const unlinkedPaths = [];
+
+        const mockFs = {
+            async mkdir() {},
+            async writeFile() {},
+            async open(p) {
+                createdTmpPath = p;
+                return {
+                    async writeFile() {},
+                    async sync() {
+                        throw Object.assign(new Error('EIO on sync'), { code: 'EIO' });
+                    },
+                    close() {
+                        closeCalls++;
+                        throw new Error('sync close fail');
+                    }
+                };
+            },
+            async rename() {},
+            async unlink(p) {
+                unlinkedPaths.push(p);
+            }
+        };
+
+        await assert.rejects(
+            () => writeAtomicJson('/virtual/sync-close-throw.json', { a: 1 }, { fs: mockFs }),
+            { code: 'EIO' }
+        );
+
+        assert.equal(closeCalls, 1);
+        assert.deepEqual(unlinkedPaths, [createdTmpPath]);
+    }
+});
+
+test('quarantineCorruptFile supports deterministic nowProvider and nextQuarantineSequence overrides', async (t) => {
+    const tmpDir = await makeTempDir();
+    t.after(async () => {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const targetFile = path.join(tmpDir, 'deterministic.json');
+    await fs.writeFile(targetFile, '{corrupt');
+
+    const quarantined = await quarantineCorruptFile(targetFile, {
+        fs,
+        nowProvider: () => 1700000000123,
+        nextQuarantineSequence: () => 7
+    });
+
+    assert.equal(quarantined, `${targetFile}.corrupt.1700000000123.7`);
+    assert.equal(await fs.readFile(quarantined, 'utf8'), '{corrupt');
+});
+
+test('readJsonWithBackupRecovery forwards nowProvider and nextQuarantineSequence across all three corruption branches', async (t) => {
+    const tmpDir = await makeTempDir();
+    t.after(async () => {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const isPlainObject = (raw) => raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+    const targetFile = path.join(tmpDir, 'state.json');
+    await fs.writeFile(`${targetFile}.bak`, JSON.stringify({ ok: true }));
+
+    let seq = 100;
+    const nowProvider = () => 1700000000555;
+    const nextQuarantineSequence = () => ++seq;
+
+    // 1. zero-byte-file branch
+    await fs.writeFile(targetFile, '');
+    const resZero = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: true,
+        validate: isPlainObject,
+        retryCount: 0,
+        nowProvider,
+        nextQuarantineSequence
+    });
+    assert.equal(resZero.status, 'restored');
+
+    // 2. read-error branch (malformed JSON)
+    await fs.writeFile(targetFile, '{truncated');
+    const resReadErr = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: true,
+        validate: isPlainObject,
+        retryCount: 0,
+        nowProvider,
+        nextQuarantineSequence
+    });
+    assert.equal(resReadErr.status, 'restored');
+
+    // 3. invalid-shape branch (valid JSON array)
+    await fs.writeFile(targetFile, '[]');
+    const resInvalidShape = await readJsonWithBackupRecovery(targetFile, {
+        hasLoadedBefore: true,
+        validate: isPlainObject,
+        retryCount: 0,
+        nowProvider,
+        nextQuarantineSequence
+    });
+    assert.equal(resInvalidShape.status, 'restored');
+
+    const entries = await fs.readdir(tmpDir);
+    assert.ok(entries.includes('state.json.corrupt.1700000000555.101'));
+    assert.ok(entries.includes('state.json.corrupt.1700000000555.102'));
+    assert.ok(entries.includes('state.json.corrupt.1700000000555.103'));
+});
+
+test('readJsonFile parses valid JSON, stays silent on ENOENT, and logs sanitized warning on SyntaxError and EACCES', async (t) => {
+    const warnings = [];
+    t.mock.method(console, 'warn', (...args) => {
+        warnings.push(args);
+    });
+
+    // (i) Valid JSON
+    const okResult = await readJsonFile('/virtual/valid.json', {
+        fs: { readFile: async () => '{"ok":true}' }
+    });
+    assert.deepEqual(okResult, { ok: true });
+    assert.equal(warnings.length, 0);
+
+    // (ii) ENOENT -> silent null
+    const enoentResult = await readJsonFile('/virtual/missing.json', {
+        fs: {
+            readFile: async () => {
+                throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+            }
+        }
+    });
+    assert.equal(enoentResult, null);
+    assert.equal(warnings.length, 0);
+
+    // (iii) Malformed JSON -> SyntaxError sanitized warning
+    const badPath = 'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\bad.json';
+    const syntaxResult = await readJsonFile(badPath, {
+        fs: { readFile: async () => '{broken' }
+    });
+    assert.equal(syntaxResult, null);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0][0], '[SHARED_IO][READ_JSON_FAIL]');
+    assert.ok(warnings[0][1].filePath.includes('<USER_DIR>'));
+    assert.ok(Array.isArray(warnings[0][1].errorChain));
+    assert.equal(warnings[0][1].errorChain[0]?.name, 'SyntaxError');
+    assert.equal(JSON.stringify(warnings[0]).includes('alice'), false);
+
+    // (iv) Non-ENOENT I/O error -> EACCES sanitized warning
+    const eaccesPath = 'C:\\Users\\alice\\cfg.json';
+    const eaccesResult = await readJsonFile(eaccesPath, {
+        fs: {
+            readFile: async () => {
+                throw Object.assign(new Error('EACCES reading C:\\Users\\alice\\cfg.json'), { code: 'EACCES' });
+            }
+        }
+    });
+    assert.equal(eaccesResult, null);
+    assert.equal(warnings.length, 2);
+    assert.equal(warnings[1][0], '[SHARED_IO][READ_JSON_FAIL]');
+    assert.equal(warnings[1][1].code, 'EACCES');
+    assert.ok(warnings[1][1].filePath.includes('<USER_DIR>'));
+    assert.ok(warnings[1][1].errorChain[0]?.message.includes('<USER_DIR>'));
+    assert.equal(JSON.stringify(warnings[1]).includes('alice'), false);
 });

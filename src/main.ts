@@ -6,10 +6,11 @@ import { redactSecrets } from '@yumeshelf/translator';
 import type { TranslationLogger } from '@yumeshelf/translator/types';
 
 import { createAppPaths } from './main/core/app-paths';
+import { runStartupProfileMigrationGate } from './main/core/profile-migration';
 import { createCategoryState } from './main/category-state';
 import { applyVersionOverride, registerPrivilegedSchemes, logBootDiagnostics } from './main/core/runtime-bootstrap';
 import { installSafeConsole } from './main/core/safe-console';
-import { compareNumericVersions } from './main/core/version-utils';
+import { compareNumericVersions } from './shared/version-utils';
 import { createIconPipeline } from './main/icon-pipeline/service';
 import { registerMainIpc } from './main/ipc/register';
 import { createInstallHandoffService } from './main/install-handoff';
@@ -33,7 +34,7 @@ import {
     BergamotTranslationProvider,
     BergamotWorkerHost,
 } from '@yumeshelf/translator/bergamot';
-import { sanitizeUserPaths } from './shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from './shared/path-sanitizer';
 
 if (!app.isPackaged) {
     app.setName('YumeShelfDev');
@@ -106,7 +107,9 @@ const libraryState = createLibraryState({
 const playtimeSessionManager = createPlaytimeSessionManager({
     app,
     BrowserWindow,
-    libraryState
+    libraryState,
+    sessionsDir: paths.playtimeSessionsDir,
+    helperLogPath: paths.playtimeHelperLogFile
 });
 
 const startupServices = createStartupServices({
@@ -121,7 +124,6 @@ const startupServices = createStartupServices({
     buildLanguageState: languagePackServices.buildLanguageState,
     fetchLanguageManifest: languagePackServices.fetchLanguageManifest,
     getLanguagePackUpdateCandidates: languagePackServices.getLanguagePackUpdateCandidates,
-    isNetworkLikeError: languagePackServices.isNetworkLikeError,
     loadGamesForConfig: (config: any) => libraryState.loadGamesForConfig(config),
     resolveLibraryConfig: () => libraryState.resolveLibraryConfig(),
     getCategoryTree: () => categoryState.getCategoryTree(),
@@ -129,12 +131,12 @@ const startupServices = createStartupServices({
 });
 
 const saveEditorTranslationCache = new FileTranslationCache({
-    translationsDir: app.getPath('userData')
+    translationsDir: paths.translationsDir
 });
 
 const saveEditorSecretStore = new TranslationSecretStore({
     safeStorage,
-    secretsFilePath: path.join(app.getPath('userData'), 'save_editor_translation_secrets.enc')
+    secretsFilePath: paths.translationSecretsFile
 });
 
 const formatLogPayload = (value: unknown): string => {
@@ -171,7 +173,7 @@ const saveEditorService = createSaveEditorService({
 });
 
 const bergamotModelManager = new BergamotModelManager({
-    userDataDir: app.getPath('userData')
+    userDataDir: paths.userDataDir
 });
 
 const bergamotWorkerHost = new BergamotWorkerHost({
@@ -202,15 +204,13 @@ const iconPipeline = createIconPipeline({
     sourceRootDir: __dirname
 });
 
-const addonsDir = path.join(app.getPath('userData'), 'addons');
-const addonDataDir = path.join(app.getPath('userData'), 'addon-data');
 const addonCredentialVault = new AddonCredentialVault({
     safeStorage,
-    credentialsFilePath: path.join(app.getPath('userData'), 'credentials.enc')
+    credentialsFilePath: paths.addonCredentialsFile
 });
 const addonHostService = new AddonHostService({
-    addonsDir,
-    addonDataDir,
+    addonsDir: paths.addonsDir,
+    addonDataDir: paths.addonDataDir,
     appVersion: app.getVersion(),
     libraryState,
     playtimeSessionManager,
@@ -221,43 +221,64 @@ const addonHostService = new AddonHostService({
 logBootDiagnostics(app);
 attachProcessDiagnostics(app);
 
-app.whenReady().then(async () => {
-    try {
-        await fs.mkdir(path.dirname(paths.dbFile), { recursive: true });
-        await fs.mkdir(paths.userLocalesDir, { recursive: true });
-        await fs.mkdir(paths.languagePackCacheDir, { recursive: true });
-        await fs.mkdir(addonsDir, { recursive: true });
-    } catch {}
-    await bergamotModelManager.sweepStaleTempFiles().catch((err) => {
-        console.warn(
-            '[bergamot] Failed to sweep stale temp files:',
-            sanitizeUserPaths(err instanceof Error ? err.message : String(err))
-        );
+app.whenReady()
+    .then(async () => {
+        if (!(await runStartupProfileMigrationGate({ app, dialog, paths }))) {
+            return;
+        }
+        for (const dir of [
+            path.dirname(paths.dbFile),
+            paths.userLocalesDir,
+            paths.languagePackCacheDir,
+            paths.addonsDir
+        ]) {
+            try {
+                await fs.mkdir(dir, { recursive: true });
+            } catch (err: unknown) {
+                console.warn('[MAIN][BOOTSTRAP] Failed to ensure startup directory:', {
+                    dir: sanitizeUserPaths(dir),
+                    errorChain: extractSanitizedCauseChain(err)
+                });
+            }
+        }
+        await bergamotModelManager.sweepStaleTempFiles().catch((err) => {
+            console.warn(
+                '[bergamot] Failed to sweep stale temp files:',
+                sanitizeUserPaths(err instanceof Error ? err.message : String(err))
+            );
+        });
+        await installHandoffService.consumeManualInstallHandoff();
+        await startMainRuntime({
+            app,
+            appUpdateServices,
+            iconPipeline,
+            ipcMain,
+            shell,
+            languagePackServices,
+            libraryState,
+            playtimeSessionManager,
+            saveFolderResolver,
+            startupServices,
+            categoryState,
+            saveEditorService,
+            saveEditorTranslationOrchestrator,
+            bergamotModelManager,
+            bergamotWorkerHost,
+            addonHostService,
+            logStartupDiagnostics,
+            paths,
+            registerMainIpc,
+            createMainWindow
+        });
+    })
+    .catch((err: unknown) => {
+        console.error('[MAIN][BOOTSTRAP] Fatal startup error:', {
+            errorChain: extractSanitizedCauseChain(err)
+        });
+        if (BrowserWindow.getAllWindows().length === 0) {
+            app.quit();
+        }
     });
-    await installHandoffService.consumeManualInstallHandoff();
-    await startMainRuntime({
-        app,
-        appUpdateServices,
-        iconPipeline,
-        ipcMain,
-        shell,
-        languagePackServices,
-        libraryState,
-        playtimeSessionManager,
-        saveFolderResolver,
-        startupServices,
-        categoryState,
-        saveEditorService,
-        saveEditorTranslationOrchestrator,
-        bergamotModelManager,
-        bergamotWorkerHost,
-        addonHostService,
-        logStartupDiagnostics,
-        paths,
-        registerMainIpc,
-        createMainWindow
-    });
-});
 
 app.on('window-all-closed', async () => {
     if (process.platform !== 'darwin') {

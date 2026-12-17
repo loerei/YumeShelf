@@ -1,36 +1,3 @@
-interface TimedTaskResult<T> {
-    ok: boolean;
-    timedOut: boolean;
-    value: T | null;
-    error: any;
-}
-
-function createTimedTask<T>(taskFactory: () => Promise<T>, timeoutMs: number): Promise<TimedTaskResult<T>> {
-    return new Promise((resolve) => {
-        let settled = false;
-        const timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            resolve({ ok: false, timedOut: true, value: null, error: null });
-        }, timeoutMs);
-
-        Promise.resolve()
-            .then(taskFactory)
-            .then((value) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                resolve({ ok: true, timedOut: false, value, error: null });
-            })
-            .catch((error) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                resolve({ ok: false, timedOut: false, value: null, error });
-            });
-    });
-}
-
 export interface StartupServicesOptions {
     app: any;
     checkForAppUpdate: () => Promise<any>;
@@ -44,7 +11,6 @@ export interface StartupServicesOptions {
     fetchLanguageManifest: () => Promise<any>;
     getLanguagePackUpdateCandidates: (state: any, manifest: any) => any[];
     getCategoryTree: () => Promise<any[]>;
-    isNetworkLikeError: (error: any) => boolean;
     loadGamesForConfig: (config: any) => Promise<any[]>;
     resolveLibraryConfig: () => Promise<any>;
     startupNetworkTimeoutMs: number;
@@ -72,7 +38,6 @@ export function createStartupServices({
     fetchLanguageManifest,
     getLanguagePackUpdateCandidates,
     getCategoryTree,
-    isNetworkLikeError,
     loadGamesForConfig,
     resolveLibraryConfig,
     startupNetworkTimeoutMs

@@ -1,4 +1,4 @@
-import { downloadBuffer } from '../core/shared-io';
+import { downloadBuffer } from '../core/http-download';
 import {
     compareAppReleaseVersions,
     normalizeRelease,
@@ -33,7 +33,9 @@ export function setupFeedResolver({
         const includePrerelease = options.includePrerelease === true;
         let releases: any[] = [];
         try {
-            const buffer = await downloadBuffer(APP_UPDATE_RELEASES_API_URL, 0, startupNetworkTimeoutMs);
+            const buffer = await downloadBuffer(APP_UPDATE_RELEASES_API_URL, {
+                timeoutMs: startupNetworkTimeoutMs
+            });
             const raw = JSON.parse(buffer.toString('utf8'));
             releases = Array.isArray(raw)
                 ? raw

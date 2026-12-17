@@ -199,8 +199,11 @@ describe('TranslationSecretStore', () => {
     });
 
     expect(await store.getKey('azure')).toBeUndefined();
-    const normCorrupt = path.normalize(`${secretsPath}.corrupt.1700000000999`);
-    expect(mem.files.has(normCorrupt)).toBe(true);
+    const normPrefix = path.normalize(`${secretsPath}.corrupt.1700000000999`);
+    const quarantinedKeys = [...mem.files.keys()].filter(
+      (key) => key.startsWith(`${normPrefix}.`) && /^[1-9]\d*$/.test(key.slice(normPrefix.length + 1))
+    );
+    expect(quarantinedKeys).toHaveLength(1);
     expect(mem.files.has(path.normalize(secretsPath))).toBe(false);
 
     const serialized = JSON.stringify(warnSpy.mock.calls);
@@ -264,5 +267,50 @@ describe('TranslationSecretStore', () => {
       configured: { azure: false, deepl: false, openai: true },
     });
     expect(mem.files.size).toBe(0);
+  });
+
+  it('emits domain-prefixed dual-cause <USER_DIR>-redacted warning and resets to empty payload when quarantine rename fails', async () => {
+    const secretsPath =
+      'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\save_editor_translation_secrets.enc';
+    const mem = createMemoryFs({
+      [secretsPath]: Buffer.from('UNDECRYPTABLE_BYTES'),
+    });
+    mem.setFailRename(
+      Object.assign(
+        new Error(
+          'EIO renaming C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\save_editor_translation_secrets.enc'
+        ),
+        { code: 'EIO' }
+      )
+    );
+    const safeStorage: SafeStorageLike = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(plainText, 'utf8'),
+      decryptString: () => {
+        throw new Error('Decrypt failed for C:\\Users\\bob\\keychain');
+      },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const store = new TranslationSecretStore({
+      safeStorage,
+      secretsFilePath: secretsPath,
+      fsPromises: mem.fsPromises,
+      nowProvider: () => 1700000002000,
+    });
+
+    expect(await store.getKey('azure')).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    const [message, meta] = warnSpy.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toContain('[save-editor][secret-store]');
+    expect(message).toContain('(quarantine rename failed)');
+    expect(meta.quarantineFailed).toBe(true);
+    expect(JSON.stringify(meta.causeChain)).toContain('Decrypt failed for <USER_DIR>');
+    expect(JSON.stringify(meta.quarantineErrorChain)).toContain('EIO renaming <USER_DIR>');
+
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('alice');
+    expect(serialized).not.toContain('bob');
   });
 });

@@ -1,20 +1,16 @@
-import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import {
   AddonError,
   isBlockedCredentialEnvVar,
   resolveCredentialEnvVarName,
   type AddonCredentialField,
 } from '@yumeshelf/addons';
-import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
-import { resilientRename } from '../core/resilient-rename';
+import { isPlainObject, isSafeRecordKey } from '../../shared/object-guards';
+import { EncryptedJsonVault, VAULT_NO_CHANGE } from '../core/encrypted-json-vault';
 import type {
   SafeStorageLike,
   SecretPersistenceMode,
   SecretStoreFsPromises,
 } from '../core/secret-store-types';
-import { isSafeRecordKey } from '../library-state/scanner';
 
 export const MAX_CREDENTIAL_VALUE_CHARS = 8192;
 const CURRENT_SCHEMA_VERSION = 1;
@@ -35,10 +31,6 @@ export interface ResolvedAddonCredentialEnv {
   readonly env: Record<string, string>;
   readonly secretValues: string[];
   readonly missingRequired: string[];
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function assertSafeKey(value: unknown, kind: 'addonId' | 'credential key'): asserts value is string {
@@ -101,141 +93,36 @@ function parseAddonsPayload(rawAddons: unknown): Record<string, Record<string, s
 }
 
 export class AddonCredentialVault {
-  readonly #safeStorage: SafeStorageLike;
-  readonly #credentialsFilePath: string;
-  readonly #fsImpl: SecretStoreFsPromises;
-  readonly #nowProvider: () => number;
-
-  #addons: Record<string, Record<string, string>> = createEmptyAddonsMap();
-  #loaded = false;
-  #isFutureVersion = false;
-  #queue: Promise<void> = Promise.resolve();
+  readonly #vault: EncryptedJsonVault<Record<string, Record<string, string>>>;
 
   constructor(options: AddonCredentialVaultOptions) {
-    this.#safeStorage = options.safeStorage;
-    this.#credentialsFilePath = options.credentialsFilePath;
-    this.#fsImpl = options.fsPromises ?? fs.promises;
-    this.#nowProvider = options.nowProvider ?? Date.now;
+    this.#vault = new EncryptedJsonVault<Record<string, Record<string, string>>>({
+      safeStorage: options.safeStorage,
+      filePath: options.credentialsFilePath,
+      currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+      emptyPayload: createEmptyAddonsMap,
+      parsePayload: (raw, isFutureVersion) => {
+        if (!isFutureVersion && !isPlainObject(raw.addons)) {
+          throw new Error('Credentials payload missing addons object');
+        }
+        return parseAddonsPayload(raw.addons);
+      },
+      serializePayload: (payload) => {
+        const plainAddons: Record<string, Record<string, string>> = {};
+        for (const addonId of Object.keys(payload)) {
+          plainAddons[addonId] = { ...payload[addonId] };
+        }
+        return { addons: plainAddons };
+      },
+      fsPromises: options.fsPromises,
+      nowProvider: options.nowProvider,
+      logPrefix: '[addons][credential-vault]',
+      resourceLabel: 'credentials file',
+    });
   }
 
   get persistenceMode(): SecretPersistenceMode {
-    return this.#safeStorage.isEncryptionAvailable() ? 'os-keychain' : 'session-memory';
-  }
-
-  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#queue.catch(() => {}).then(operation);
-    this.#queue = next.then(
-      () => {},
-      () => {}
-    );
-    return next;
-  }
-
-  async #ensureLoaded(): Promise<void> {
-    if (this.#loaded) {
-      return;
-    }
-
-    if (!this.#safeStorage.isEncryptionAvailable()) {
-      this.#loaded = true;
-      return;
-    }
-
-    let encryptedBuffer: Buffer;
-    try {
-      encryptedBuffer = (await this.#fsImpl.readFile(this.#credentialsFilePath)) as Buffer;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        this.#loaded = true;
-        return;
-      }
-      // Keep #loaded === false so subsequent calls retry disk hydration
-      throw err;
-    }
-
-    try {
-      const decryptedJson = this.#safeStorage.decryptString(encryptedBuffer);
-      const parsed: unknown = JSON.parse(decryptedJson);
-      if (!isPlainObject(parsed)) {
-        throw new Error('Credentials payload must be a JSON object');
-      }
-
-      const schemaVersion = parsed.schemaVersion;
-      if (
-        typeof schemaVersion !== 'number' ||
-        !Number.isInteger(schemaVersion) ||
-        schemaVersion < 1
-      ) {
-        throw new Error('Invalid credentials schemaVersion');
-      }
-
-      if (schemaVersion > CURRENT_SCHEMA_VERSION) {
-        this.#isFutureVersion = true;
-        this.#addons = parseAddonsPayload(parsed.addons);
-        this.#loaded = true;
-        return;
-      }
-
-      if (!isPlainObject(parsed.addons)) {
-        throw new Error('Credentials payload missing addons object');
-      }
-
-      this.#addons = parseAddonsPayload(parsed.addons);
-      this.#loaded = true;
-    } catch (err) {
-      const quarantinePath = `${this.#credentialsFilePath}.corrupt.${this.#nowProvider()}`;
-      await resilientRename(
-        this.#credentialsFilePath,
-        quarantinePath,
-        5,
-        50,
-        { promises: this.#fsImpl } as unknown as typeof fs
-      ).catch(() => {});
-      console.warn('[addons][credential-vault] Quarantined corrupt or undecryptable credentials file:', {
-        path: sanitizeUserPaths(quarantinePath),
-        causeChain: extractSanitizedCauseChain(err),
-      });
-      this.#addons = createEmptyAddonsMap();
-      this.#loaded = true;
-    }
-  }
-
-  async #persist(nextAddons: Record<string, Record<string, string>>): Promise<void> {
-    const plainAddons: Record<string, Record<string, string>> = {};
-    for (const addonId of Object.keys(nextAddons)) {
-      plainAddons[addonId] = { ...nextAddons[addonId] };
-    }
-
-    const payload = JSON.stringify({
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      addons: plainAddons,
-    });
-    const encryptedBuffer = this.#safeStorage.encryptString(payload);
-    await this.#fsImpl.mkdir(path.dirname(this.#credentialsFilePath), { recursive: true });
-
-    const tmpPath = `${this.#credentialsFilePath}.tmp.${this.#nowProvider()}.${crypto.randomBytes(4).toString('hex')}`;
-    let handle: fs.promises.FileHandle | null = null;
-    try {
-      handle = await this.#fsImpl.open(tmpPath, 'w', 0o600);
-      await handle.writeFile(encryptedBuffer);
-      await handle.sync();
-      await handle.close();
-      handle = null;
-      await resilientRename(
-        tmpPath,
-        this.#credentialsFilePath,
-        5,
-        50,
-        { promises: this.#fsImpl } as unknown as typeof fs
-      );
-    } catch (err) {
-      if (handle !== null) {
-        await handle.close().catch(() => {});
-      }
-      await this.#fsImpl.unlink(tmpPath).catch(() => {});
-      throw err;
-    }
+    return this.#vault.persistenceMode;
   }
 
   getStatus(
@@ -243,9 +130,8 @@ export class AddonCredentialVault {
     schema: readonly AddonCredentialField[]
   ): Promise<AddonCredentialStatus> {
     assertSafeKey(addonId, 'addonId');
-    return this.#enqueue(async () => {
-      await this.#ensureLoaded();
-      const bucket = Object.hasOwn(this.#addons, addonId) ? this.#addons[addonId] : undefined;
+    return this.#vault.read((addons) => {
+      const bucket = Object.hasOwn(addons, addonId) ? addons[addonId] : undefined;
       const configured: Record<string, boolean> = {};
       for (const field of schema) {
         if (!isSafeRecordKey(field.key)) continue;
@@ -276,82 +162,60 @@ export class AddonCredentialVault {
       throw new AddonError('CREDENTIAL_INVALID_KEY', 'Credential value must not contain NUL bytes');
     }
 
-    return this.#enqueue(async () => {
-      await this.#ensureLoaded();
-      if (this.#isFutureVersion) {
-        throw new Error('FUTURE_SCHEMA_VERSION');
-      }
-
-      const trimmed = value.trim();
-      const nextAddons = cloneAddonsMap(this.#addons);
-      if (trimmed.length > 0) {
-        const bucket =
-          Object.hasOwn(nextAddons, addonId)
+    return this.#vault
+      .mutate((current) => {
+        const trimmed = value.trim();
+        const nextAddons = cloneAddonsMap(current);
+        if (trimmed.length > 0) {
+          const bucket = Object.hasOwn(nextAddons, addonId)
             ? nextAddons[addonId]
             : (Object.create(null) as Record<string, string>);
-        bucket[key] = trimmed;
-        nextAddons[addonId] = bucket;
-      } else if (Object.hasOwn(nextAddons, addonId)) {
-        delete nextAddons[addonId][key];
-        if (Object.keys(nextAddons[addonId]).length === 0) {
-          delete nextAddons[addonId];
+          bucket[key] = trimmed;
+          nextAddons[addonId] = bucket;
+        } else if (Object.hasOwn(nextAddons, addonId)) {
+          delete nextAddons[addonId][key];
+          if (Object.keys(nextAddons[addonId]).length === 0) {
+            delete nextAddons[addonId];
+          }
         }
-      }
-
-      if (this.#safeStorage.isEncryptionAvailable()) {
-        await this.#persist(nextAddons);
-      }
-      this.#addons = nextAddons;
-    });
+        return nextAddons;
+      })
+      .then(() => {});
   }
 
   deleteCredential(addonId: string, key: string): Promise<void> {
     assertSafeKey(addonId, 'addonId');
     assertSafeKey(key, 'credential key');
 
-    return this.#enqueue(async () => {
-      await this.#ensureLoaded();
-      if (this.#isFutureVersion) {
-        throw new Error('FUTURE_SCHEMA_VERSION');
-      }
-
-      const nextAddons = cloneAddonsMap(this.#addons);
-      if (Object.hasOwn(nextAddons, addonId)) {
-        delete nextAddons[addonId][key];
-        if (Object.keys(nextAddons[addonId]).length === 0) {
-          delete nextAddons[addonId];
+    return this.#vault
+      .mutate((current) => {
+        const nextAddons = cloneAddonsMap(current);
+        if (Object.hasOwn(nextAddons, addonId)) {
+          delete nextAddons[addonId][key];
+          if (Object.keys(nextAddons[addonId]).length === 0) {
+            delete nextAddons[addonId];
+          }
         }
-      }
-
-      if (this.#safeStorage.isEncryptionAvailable()) {
-        await this.#persist(nextAddons);
-      }
-      this.#addons = nextAddons;
-    });
+        return nextAddons;
+      })
+      .then(() => {});
   }
 
   clearAddonCredentials(addonId: string): Promise<void> {
     assertSafeKey(addonId, 'addonId');
 
-    return this.#enqueue(async () => {
-      await this.#ensureLoaded();
-      const hasEntries =
-        Object.hasOwn(this.#addons, addonId) && Object.keys(this.#addons[addonId]).length > 0;
-      if (!hasEntries) {
-        return;
-      }
-      if (this.#isFutureVersion) {
-        throw new Error('FUTURE_SCHEMA_VERSION');
-      }
-
-      const nextAddons = cloneAddonsMap(this.#addons);
-      delete nextAddons[addonId];
-
-      if (this.#safeStorage.isEncryptionAvailable()) {
-        await this.#persist(nextAddons);
-      }
-      this.#addons = nextAddons;
-    });
+    return this.#vault
+      .mutate((current) => {
+        const hasEntries =
+          Object.hasOwn(current, addonId) && Object.keys(current[addonId]).length > 0;
+        if (!hasEntries) {
+          return VAULT_NO_CHANGE;
+        }
+        const nextAddons = cloneAddonsMap(current);
+        delete nextAddons[addonId];
+        return nextAddons;
+      })
+      .then(() => {});
   }
 
   resolveEnvForAddon(
@@ -360,9 +224,8 @@ export class AddonCredentialVault {
   ): Promise<ResolvedAddonCredentialEnv> {
     assertSafeKey(addonId, 'addonId');
 
-    return this.#enqueue(async () => {
-      await this.#ensureLoaded();
-      const bucket = Object.hasOwn(this.#addons, addonId) ? this.#addons[addonId] : undefined;
+    return this.#vault.read((addons) => {
+      const bucket = Object.hasOwn(addons, addonId) ? addons[addonId] : undefined;
       const env: Record<string, string> = {};
       const secretValues: string[] = [];
       const missingRequired: string[] = [];

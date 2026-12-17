@@ -338,7 +338,7 @@ export async function canonicalizeStoredGames(
         continue;
       }
 
-      const archivedRecord = archivedEntry as ArchivedGameRecord;
+      const archivedRecord = archivedEntry as unknown as ArchivedGameRecord;
       const isPathArchive =
         archivedRecord.archiveReason === 'library-path-removed' ||
         archivedRecord.archiveReason === 'library-path-changed' ||
@@ -932,16 +932,17 @@ export const migrationM1to2: StorageMigrationFunction = async (db: any) => {
     if (!isPlainObject(record)) {
       continue;
     }
-    const rawPassword = (record as StoredGameRecord).es3Password;
+    const storedRecord = record as unknown as StoredGameRecord;
+    const rawPassword = storedRecord.es3Password;
     if (typeof rawPassword === 'string') {
       const trimmed = rawPassword.trim();
       if (trimmed) {
-        (record as StoredGameRecord).es3Password = trimmed;
+        storedRecord.es3Password = trimmed;
       } else {
-        delete (record as StoredGameRecord).es3Password;
+        delete storedRecord.es3Password;
       }
     } else {
-      delete (record as StoredGameRecord).es3Password;
+      delete storedRecord.es3Password;
     }
   }
   return db;
@@ -961,7 +962,7 @@ export const migrationM2to3: StorageMigrationFunction = async (db: any) => {
       if (!isPlainObject(entry)) {
         continue;
       }
-      nextArchivedGames[key] = entry as ArchivedGameRecord;
+      nextArchivedGames[key] = entry as unknown as ArchivedGameRecord;
     }
   }
   db.archivedGames = nextArchivedGames;

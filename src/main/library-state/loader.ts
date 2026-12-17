@@ -338,7 +338,7 @@ export async function loadGamesForConfig(
         const nextArchivedGames: Record<string, ArchivedGameRecord> = {};
         for (const [archiveKey, archiveRecord] of Object.entries(latestArchivedGames)) {
             if (!isSafeRecordKey(archiveKey) || !isPlainObject(archiveRecord)) continue;
-            nextArchivedGames[archiveKey] = archiveRecord as ArchivedGameRecord;
+            nextArchivedGames[archiveKey] = archiveRecord as unknown as ArchivedGameRecord;
         }
 
         const consumedSourceKeys = new Set<string>();

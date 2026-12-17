@@ -39,7 +39,7 @@ import {
 import type { GameEngineProfile } from '@yumeshelf/engine';
 import { buildLogicalGameId } from '../library-state/continuity';
 import type { StoredGameRecord } from '../library-state/migrations';
-import { isSafeRecordKey } from '../library-state/scanner';
+import { isSafeRecordKey } from '../../shared/object-guards';
 import type { PlaytimeSessionManager } from '../playtime-session-manager';
 import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import {

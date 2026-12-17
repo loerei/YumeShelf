@@ -1,6 +1,5 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { TelemetryShipper } from '../../telemetry/shipper';
 import { isPathWithinLibrary } from '../path-validator';
 import { RegisterIpcOptions } from '../types';
 import { GameRunnerService } from '../../game-runner';
@@ -45,18 +44,7 @@ export class LibraryIpcController {
             if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
                 throw new Error('Invalid config updates payload: expected object');
             }
-            const result = await libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
-            if (typeof (updates as any).telemetryEnabled === 'boolean') {
-                try {
-                    await TelemetryShipper.getInstance().setTelemetryEnabled((updates as any).telemetryEnabled);
-                } catch (err) {
-                    console.error('[LIBRARY_CONTROLLER] Failed to sync telemetry shipper state:', {
-                        telemetryEnabled: (updates as any).telemetryEnabled,
-                        error: err
-                    });
-                }
-            }
-            return result;
+            return libraryState?.updateLibraryConfig(updates as Partial<LibraryConfig>);
         });
 
         ipcMain.handle('get-games', async () => {

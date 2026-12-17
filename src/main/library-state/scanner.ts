@@ -16,8 +16,22 @@ import {
     getFolderBaseName,
     getFolderBaseName as getLeafFolderName
 } from '../../shared/path-subsumption';
+import {
+    DANGEROUS_RECORD_KEYS,
+    isSafeRecordKey,
+    isPlainObject
+} from '../../shared/object-guards';
 
-export { buildGameKey, getFolderBaseName, getLeafFolderName, type SaveEditorTranslationConfig };
+export {
+    buildGameKey,
+    getFolderBaseName,
+    getLeafFolderName,
+    DANGEROUS_RECORD_KEYS,
+    DANGEROUS_RECORD_KEYS as DANGEROUS_KEYS,
+    isSafeRecordKey,
+    isPlainObject,
+    type SaveEditorTranslationConfig
+};
 
 export const DEFAULT_LIBRARY_MAX_DEPTH = 5;
 export const MIN_LIBRARY_MAX_DEPTH = 0;
@@ -70,16 +84,6 @@ export interface LibraryConfig {
     preferredLocale?: string;
     folderAliases?: Record<string, string>;
     saveEditorTranslation?: SaveEditorTranslationConfig;
-}
-
-export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function isSafeRecordKey(key: unknown): key is string {
-    return typeof key === 'string' && key.length > 0 && !DANGEROUS_KEYS.has(key);
-}
-
-export function isPlainObject(value: any): value is Record<string, any> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function clampLibraryMaxDepth(value: any): number {

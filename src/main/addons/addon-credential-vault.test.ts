@@ -232,4 +232,63 @@ describe('AddonCredentialVault', () => {
       ).rejects.toSatisfy((err: unknown) => isAddonError(err) && err.code === 'CREDENTIAL_INVALID_KEY');
     }
   });
+
+  it('emits domain-prefixed dual-cause <USER_DIR>-redacted warning and resets to empty payload when quarantine rename fails', async () => {
+    const filePath = 'C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\credentials.enc';
+    const memFiles = new Map<string, Buffer>([
+      [path.normalize(filePath), Buffer.from('UNDECRYPTABLE_BYTES')],
+    ]);
+
+    const memFs: SecretStoreFsPromises = {
+      readFile: (async (target: string) => {
+        const buf = memFiles.get(path.normalize(target));
+        if (!buf) {
+          throw Object.assign(new Error(`ENOENT: ${target}`), { code: 'ENOENT' });
+        }
+        return Buffer.from(buf);
+      }) as unknown as SecretStoreFsPromises['readFile'],
+      open: (async () => {
+        throw new Error('unexpected open');
+      }) as unknown as SecretStoreFsPromises['open'],
+      rename: (async () => {
+        throw Object.assign(
+          new Error('EIO renaming C:\\Users\\alice\\AppData\\Roaming\\YumeShelf\\credentials.enc'),
+          { code: 'EIO' }
+        );
+      }) as unknown as SecretStoreFsPromises['rename'],
+      unlink: (async () => undefined) as unknown as SecretStoreFsPromises['unlink'],
+      mkdir: (async () => undefined) as unknown as SecretStoreFsPromises['mkdir'],
+    };
+
+    const safeStorage: SafeStorageLike = {
+      isEncryptionAvailable: () => true,
+      encryptString: (plainText: string) => Buffer.from(plainText, 'utf8'),
+      decryptString: () => {
+        throw new Error('Decrypt failed for C:\\Users\\bob\\keychain');
+      },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const vault = new AddonCredentialVault({
+      safeStorage,
+      credentialsFilePath: filePath,
+      fsPromises: memFs,
+      nowProvider: () => 1700000002000,
+    });
+
+    const status = await vault.getStatus('addon-a', SAMPLE_SCHEMA);
+    expect(status.configured).toEqual({ api_key: false, 'org-id': false });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    const [message, meta] = warnSpy.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toContain('[addons][credential-vault]');
+    expect(message).toContain('(quarantine rename failed)');
+    expect(meta.quarantineFailed).toBe(true);
+    expect(JSON.stringify(meta.causeChain)).toContain('Decrypt failed for <USER_DIR>');
+    expect(JSON.stringify(meta.quarantineErrorChain)).toContain('EIO renaming <USER_DIR>');
+
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('alice');
+    expect(serialized).not.toContain('bob');
+  });
 });

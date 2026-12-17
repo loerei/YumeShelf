@@ -24,10 +24,44 @@ export interface NativeImageSummary {
     cropError?: string;
 }
 
-export function summarizeNativeImageForDebug(image: any): NativeImageSummary {
-    if (!image || image.isEmpty()) {
+export interface CropRect {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export interface NativeImageLike {
+    isEmpty(): boolean;
+    getSize?(): { width: number; height: number };
+    toBitmap?(): Buffer;
+    crop?(rect: CropRect): { toPNG(): Buffer };
+    toPNG?(): Buffer;
+}
+
+export interface NativeImageFactoryLike {
+    createFromBuffer?(buffer: Buffer): NativeImageLike;
+    createFromPath?(imagePath: string): NativeImageLike;
+}
+
+export interface CropTransparentPaddingOptions {
+    nativeImage?: NativeImageFactoryLike | null;
+}
+
+function formatUnknownError(error: unknown): string {
+    return error instanceof Error && error.message ? error.message : String(error);
+}
+
+export function summarizeNativeImageForDebug(image: NativeImageLike | null | undefined): NativeImageSummary {
+    if (!image || typeof image.isEmpty !== 'function' || image.isEmpty()) {
         return {
             empty: true
+        };
+    }
+
+    if (typeof image.getSize !== 'function') {
+        return {
+            empty: false
         };
     }
 
@@ -37,6 +71,10 @@ export function summarizeNativeImageForDebug(image: any): NativeImageSummary {
         width: size.width,
         height: size.height
     };
+
+    if (typeof image.toBitmap !== 'function') {
+        return summary;
+    }
 
     try {
         const bitmap = image.toBitmap();
@@ -76,17 +114,11 @@ export function summarizeNativeImageForDebug(image: any): NativeImageSummary {
         } else {
             summary.opaqueBounds = null;
         }
-    } catch (error: any) {
-        summary.bitmapError = String(error?.message || error);
+    } catch (error: unknown) {
+        summary.bitmapError = formatUnknownError(error);
     }
 
     return summary;
-}
-
-export interface CropResult {
-    dataUrl: string;
-    cropped: boolean;
-    summary: NativeImageSummary | null;
 }
 
 export interface CropBufferResult {
@@ -95,7 +127,7 @@ export interface CropBufferResult {
     summary: NativeImageSummary | null;
 }
 
-function calculateCropParameters(image: any): {
+function calculateCropParameters(image: NativeImageLike | null | undefined): {
     shouldCrop: boolean;
     summary: NativeImageSummary;
     cropRect?: { left: number; top: number; width: number; height: number };
@@ -141,32 +173,35 @@ function calculateCropParameters(image: any): {
     };
 }
 
-export function cropTransparentPaddingFromBuffer(buffer: Buffer, options: any = {}): CropBufferResult {
+export function cropTransparentPaddingFromBuffer(
+    buffer: Buffer,
+    options: CropTransparentPaddingOptions = {}
+): CropBufferResult {
     if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
         return { buffer, cropped: false, summary: null };
     }
 
-    const nativeImageFactory = options?.nativeImage ?? nativeImage ?? null;
+    const nativeImageFactory: NativeImageFactoryLike | null = options?.nativeImage ?? nativeImage ?? null;
     if (!nativeImageFactory || typeof nativeImageFactory.createFromBuffer !== 'function') {
         return { buffer, cropped: false, summary: null };
     }
 
-    let image: any;
+    let image: NativeImageLike;
     try {
         image = nativeImageFactory.createFromBuffer(buffer);
-    } catch (error: any) {
+    } catch (error: unknown) {
         return {
             buffer,
             cropped: false,
             summary: {
                 empty: true,
-                error: String(error?.message || error)
+                error: formatUnknownError(error)
             }
         };
     }
 
     const { shouldCrop, summary, cropRect } = calculateCropParameters(image);
-    if (!shouldCrop || !cropRect) {
+    if (!shouldCrop || !cropRect || !image || typeof image.crop !== 'function') {
         return { buffer, cropped: false, summary };
     }
 
@@ -186,70 +221,13 @@ export function cropTransparentPaddingFromBuffer(buffer: Buffer, options: any = 
                 cropRect
             }
         };
-    } catch (error: any) {
+    } catch (error: unknown) {
         return {
             buffer,
             cropped: false,
             summary: {
                 ...summary,
-                cropError: String(error?.message || error)
-            }
-        };
-    }
-}
-
-export function cropTransparentPaddingFromDataUrl(dataUrl: string, options: any = {}): CropResult {
-    if (!dataUrl || typeof dataUrl !== 'string') {
-        return { dataUrl, cropped: false, summary: null };
-    }
-
-    const nativeImageFactory = options?.nativeImage ?? nativeImage ?? null;
-    if (!nativeImageFactory || typeof nativeImageFactory.createFromDataURL !== 'function') {
-        return { dataUrl, cropped: false, summary: null };
-    }
-
-    let image: any;
-    try {
-        image = nativeImageFactory.createFromDataURL(dataUrl);
-    } catch (error: any) {
-        return {
-            dataUrl,
-            cropped: false,
-            summary: {
-                empty: true,
-                error: String(error?.message || error)
-            }
-        };
-    }
-
-    const { shouldCrop, summary, cropRect } = calculateCropParameters(image);
-    if (!shouldCrop || !cropRect) {
-        return { dataUrl, cropped: false, summary };
-    }
-
-    try {
-        const croppedImage = image.crop({
-            x: cropRect.left,
-            y: cropRect.top,
-            width: cropRect.width,
-            height: cropRect.height
-        });
-        const croppedDataUrl = croppedImage.toDataURL();
-        return {
-            dataUrl: croppedDataUrl,
-            cropped: true,
-            summary: {
-                ...summary,
-                cropRect
-            }
-        };
-    } catch (error: any) {
-        return {
-            dataUrl,
-            cropped: false,
-            summary: {
-                ...summary,
-                cropError: String(error?.message || error)
+                cropError: formatUnknownError(error)
             }
         };
     }

@@ -1,14 +1,17 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
-import { compareNumericVersions } from '../core/version-utils';
+import { compareNumericVersions } from '../../shared/version-utils';
 import {
     ensureDir,
-    readJsonFile,
+    readJsonFile
+} from '../core/shared-io';
+import {
     sha256Hex,
     isNetworkLikeError,
-    downloadBuffer
-} from '../core/shared-io';
+    downloadBuffer,
+    type HttpDownloadOptions
+} from '../core/http-download';
 
 const LANGUAGE_PACK_REPO_URL = 'https://github.com/yumeshelf/YumeShelf/blob/main/TRANSLATION.md';
 const LANGUAGE_PACK_MANIFEST_URL = 'https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/manifest.json';
@@ -70,13 +73,14 @@ export interface PathsInterface {
     builtInLocalesDir: string;
     userLocalesDir: string;
     languagePackManifestCacheFile: string;
-    localLanguagePackManifestFile: string;
-    localLanguagePacksDir: string;
+    localLanguagePackManifestFile: string | null;
+    localLanguagePacksDir: string | null;
 }
 
 export interface LanguagePackServicesOptions {
     app: AppInterface;
     paths: PathsInterface;
+    downloadBuffer?: (urlString: string, options?: HttpDownloadOptions) => Promise<Buffer>;
 }
 
 function normalizeLanguageCode(code: any): string {
@@ -212,7 +216,8 @@ async function loadLocaleDirectory(dirPath: string, options: { installed?: boole
 
 export function createLanguagePackServices({
     app,
-    paths
+    paths,
+    downloadBuffer: downloadBufferImpl = downloadBuffer
 }: LanguagePackServicesOptions): LanguagePackServices {
     async function buildLanguageState(): Promise<LanguageState> {
         const builtInPacks = await loadLocaleDirectory(paths.builtInLocalesDir, { builtIn: true });
@@ -263,7 +268,7 @@ export function createLanguagePackServices({
     }
 
     async function fetchLanguageManifest(): Promise<{ ok: boolean; offline: boolean; source: string; manifest: LanguageManifest | null; error: string | null }> {
-        if (paths.isDev) {
+        if (paths.isDev && paths.localLanguagePackManifestFile) {
             const localManifest = await readJsonFile(paths.localLanguagePackManifestFile);
             if (localManifest) {
                 try {
@@ -276,7 +281,10 @@ export function createLanguagePackServices({
         }
 
         try {
-            const buffer = await downloadBuffer(LANGUAGE_PACK_MANIFEST_URL, 0, LANGUAGE_PACK_TIMEOUT_MS, null, app.getVersion());
+            const buffer = await downloadBufferImpl(LANGUAGE_PACK_MANIFEST_URL, {
+                timeoutMs: LANGUAGE_PACK_TIMEOUT_MS,
+                userAgentVersion: app.getVersion()
+            });
             const raw = JSON.parse(buffer.toString('utf8'));
             const manifest = normalizeManifest(raw);
             await writeJsonFile(paths.languagePackManifestCacheFile, raw);
@@ -321,14 +329,17 @@ export function createLanguagePackServices({
 
         try {
             let buffer: Buffer | undefined;
-            if (paths.isDev) {
+            if (paths.isDev && paths.localLanguagePacksDir) {
                 const localPackPath = path.join(paths.localLanguagePacksDir, `${normalizedCode}.json`);
                 if (fsSync.existsSync(localPackPath)) {
                     buffer = await fs.readFile(localPackPath);
                 }
             }
             if (!buffer) {
-                buffer = await downloadBuffer(entry.downloadUrl, 0, downloadTimeoutMs, null, app.getVersion());
+                buffer = await downloadBufferImpl(entry.downloadUrl, {
+                    timeoutMs: downloadTimeoutMs,
+                    userAgentVersion: app.getVersion()
+                });
             }
 
             const digest = sha256Hex(buffer);

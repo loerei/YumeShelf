@@ -2,6 +2,11 @@
 // @ts-ignore
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  DANGEROUS_RECORD_KEYS,
+  isSafeRecordKey,
+  isPlainObject as sharedIsPlainObject,
+} from '../../shared/object-guards';
+import {
   normalizeLibraryConfigShape,
   WRAPPER_DIRECTORY_NAMES,
   buildGameKey,
@@ -352,5 +357,39 @@ describe('scanner & normalizeLibraryConfigShape (Ticket 01.4.1.1)', () => {
       expect(resC.candidates).toHaveLength(1);
       expect(resC.unreadableDirs.map(p => p.replace(/\\/g, '/'))).toEqual(['/lib/LeafGame/locked']);
     });
+  });
+});
+
+describe('shared object-guards', () => {
+  it('exposes DANGEROUS_RECORD_KEYS containing prototype-pollution keys', () => {
+    expect(DANGEROUS_RECORD_KEYS.has('__proto__')).toBe(true);
+    expect(DANGEROUS_RECORD_KEYS.has('constructor')).toBe(true);
+    expect(DANGEROUS_RECORD_KEYS.has('prototype')).toBe(true);
+    expect(DANGEROUS_RECORD_KEYS.size).toBe(3);
+  });
+
+  it('validates keys with isSafeRecordKey', () => {
+    expect(isSafeRecordKey('')).toBe(false);
+    expect(isSafeRecordKey(null)).toBe(false);
+    expect(isSafeRecordKey(undefined)).toBe(false);
+    expect(isSafeRecordKey(123)).toBe(false);
+    expect(isSafeRecordKey('__proto__')).toBe(false);
+    expect(isSafeRecordKey('constructor')).toBe(false);
+    expect(isSafeRecordKey('prototype')).toBe(false);
+    expect(isSafeRecordKey('game-1')).toBe(true);
+    expect(isSafeRecordKey('safe_key')).toBe(true);
+  });
+
+  it('distinguishes plain objects from arrays, null, and primitives with isPlainObject', () => {
+    expect(sharedIsPlainObject(null)).toBe(false);
+    expect(sharedIsPlainObject(undefined)).toBe(false);
+    expect(sharedIsPlainObject([])).toBe(false);
+    expect(sharedIsPlainObject('str')).toBe(false);
+    expect(sharedIsPlainObject(42)).toBe(false);
+    expect(sharedIsPlainObject(true)).toBe(false);
+    expect(sharedIsPlainObject({})).toBe(true);
+    expect(sharedIsPlainObject({ a: 1 })).toBe(true);
+    expect(sharedIsPlainObject(Object.create(null))).toBe(true);
+    expect(isPlainObject).toBe(sharedIsPlainObject);
   });
 });

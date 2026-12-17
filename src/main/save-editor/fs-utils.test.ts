@@ -29,18 +29,18 @@ describe('fs-utils', () => {
     it('clears read-only attribute via chmod when write bits are missing (async)', async () => {
       const chmod = vi.fn().mockResolvedValue(undefined);
       const stat = vi.fn().mockResolvedValue({ mode: 0o444 });
-      const mockPromises = { stat, chmod } as unknown as typeof fs.promises;
+      const mockPromises = { stat, chmod };
 
       await ensureWritable('C:\\Users\\alice\\save.dat', mockPromises);
 
       expect(stat).toHaveBeenCalledWith('C:\\Users\\alice\\save.dat');
-      expect(chmod).toHaveBeenCalledWith('C:\\Users\\alice\\save.dat', 0o444 | 0o666);
+      expect(chmod).toHaveBeenCalledWith('C:\\Users\\alice\\save.dat', 0o444 | 0o200);
     });
 
     it('does not call chmod when file already has write bits (async)', async () => {
       const chmod = vi.fn();
       const stat = vi.fn().mockResolvedValue({ mode: 0o644 });
-      const mockPromises = { stat, chmod } as unknown as typeof fs.promises;
+      const mockPromises = { stat, chmod };
 
       await ensureWritable('/tmp/save.dat', mockPromises);
 
@@ -51,7 +51,7 @@ describe('fs-utils', () => {
       const stat = vi.fn().mockRejectedValue(makeErrno('ENOENT'));
       const chmod = vi.fn();
       await expect(
-        ensureWritable('/missing', { stat, chmod } as unknown as typeof fs.promises)
+        ensureWritable('/missing', { stat, chmod })
       ).resolves.toBeUndefined();
       expect(chmod).not.toHaveBeenCalled();
 
@@ -72,7 +72,36 @@ describe('fs-utils', () => {
 
       ensureWritableSync('/tmp/readonly.json', mockFs);
 
-      expect(chmodSync).toHaveBeenCalledWith('/tmp/readonly.json', 0o444 | 0o666);
+      expect(chmodSync).toHaveBeenCalledWith('/tmp/readonly.json', 0o444 | 0o200);
+    });
+
+    it('grants owner-write-only 0o600 on 0o400 read-only secret files without widening group/world bits (async & sync)', async () => {
+      const chmod = vi.fn().mockResolvedValue(undefined);
+      const stat = vi.fn().mockResolvedValue({ mode: 0o400 });
+      await ensureWritable('/vault/secrets.enc', { stat, chmod });
+      expect(chmod).toHaveBeenCalledTimes(1);
+      const asyncMode = chmod.mock.calls[0][1] as number;
+      expect(asyncMode).toBe(0o600);
+      expect(asyncMode & 0o077).toBe(0);
+
+      const chmodSync = vi.fn();
+      const statSync = vi.fn().mockReturnValue({ mode: 0o400 });
+      ensureWritableSync('/vault/secrets.enc', { statSync, chmodSync } as unknown as typeof fs);
+      expect(chmodSync).toHaveBeenCalledTimes(1);
+      const syncMode = chmodSync.mock.calls[0][1] as number;
+      expect(syncMode).toBe(0o600);
+      expect(syncMode & 0o077).toBe(0);
+    });
+
+    it('handles undefined stat.mode and omitted stat/chmod cleanly (async)', async () => {
+      const chmod = vi.fn().mockResolvedValue(undefined);
+      const stat = vi.fn().mockResolvedValue({ mode: undefined });
+      await expect(ensureWritable('/tmp/no-mode.dat', { stat, chmod })).resolves.toBeUndefined();
+      expect(chmod).not.toHaveBeenCalled();
+
+      await expect(ensureWritable('/tmp/no-stat.dat', { chmod })).resolves.toBeUndefined();
+      await expect(ensureWritable('/tmp/no-chmod.dat', { stat })).resolves.toBeUndefined();
+      expect(chmod).not.toHaveBeenCalled();
     });
   });
 
@@ -97,7 +126,7 @@ describe('fs-utils', () => {
   describe('resilientRename (async)', () => {
     it('succeeds immediately when rename does not fail', async () => {
       const rename = vi.fn().mockResolvedValue(undefined);
-      const mockFs = { promises: { rename } } as unknown as typeof fs;
+      const mockFs = { promises: { rename } };
 
       await resilientRename('/a.tmp', '/a.json', 5, 50, mockFs, () => 0);
       expect(rename).toHaveBeenCalledTimes(1);
@@ -113,7 +142,7 @@ describe('fs-utils', () => {
           throw makeErrno(calls === 1 ? 'EBUSY' : 'EACCES');
         }
       });
-      const mockFs = { promises: { rename } } as unknown as typeof fs;
+      const mockFs = { promises: { rename } };
       const jitterFn = vi.fn().mockReturnValue(5);
 
       const promise = resilientRename('/a.tmp', '/a.json', 5, 20, mockFs, jitterFn);
@@ -130,12 +159,12 @@ describe('fs-utils', () => {
       vi.useFakeTimers();
 
       const renameZero = vi.fn().mockRejectedValue(makeErrno('EBUSY'));
-      const mockFsZero = { promises: { rename: renameZero } } as unknown as typeof fs;
+      const mockFsZero = { promises: { rename: renameZero } };
       await expect(resilientRename('/a.tmp', '/a.json', 0, 10, mockFsZero, () => 0)).rejects.toThrow();
       expect(renameZero).toHaveBeenCalledTimes(1);
 
       const renameNaN = vi.fn().mockRejectedValue(makeErrno('EBUSY'));
-      const mockFsNaN = { promises: { rename: renameNaN } } as unknown as typeof fs;
+      const mockFsNaN = { promises: { rename: renameNaN } };
       const pNaN = resilientRename('/a.tmp', '/a.json', Number.NaN, 10, mockFsNaN, () => 0);
       const caught = pNaN.catch((e) => e);
       await vi.runAllTimersAsync();
@@ -157,11 +186,11 @@ describe('fs-utils', () => {
       const chmod = vi.fn().mockImplementation(async (_p: string, newMode: number) => {
         destMode = newMode;
       });
-      const mockFs = { promises: { rename, stat, chmod } } as unknown as typeof fs;
+      const mockFs = { promises: { rename, stat, chmod } };
 
       await resilientRename('/a.tmp', '/dest.json', 5, 10, mockFs, () => 0);
 
-      expect(chmod).toHaveBeenCalledWith('/dest.json', 0o444 | 0o666);
+      expect(chmod).toHaveBeenCalledWith('/dest.json', 0o444 | 0o200);
       expect(attempts).toBe(2);
     });
 
@@ -218,12 +247,13 @@ describe('fs-utils', () => {
 
       const mockFs = {
         promises: { rename, copyFile, stat, chmod, open, unlink },
-      } as unknown as typeof fs;
+      };
 
       const p = resilientRename('/src/a.tmp', '/dest/a.json', 5, Number.NaN, mockFs, () => 0);
       await vi.runAllTimersAsync();
       await p;
 
+      expect(copyFile.mock.calls[0][1]).toMatch(/_exdev_[0-9a-f]{12}$/);
       expect(handle.sync).toHaveBeenCalledTimes(1);
       expect(handle.close).toHaveBeenCalledTimes(1);
       expect(unlink).toHaveBeenCalledWith('/src/a.tmp');
@@ -246,7 +276,7 @@ describe('fs-utils', () => {
 
       const mockFs = {
         promises: { rename, copyFile, stat, chmod, open, unlink },
-      } as unknown as typeof fs;
+      };
 
       await expect(
         resilientRename('/src/a.tmp', '/dest/a.json', 3, 10, mockFs, () => 0)
@@ -255,6 +285,163 @@ describe('fs-utils', () => {
       expect(handle.close).toHaveBeenCalledTimes(1);
       expect(unlink).toHaveBeenCalledTimes(1);
       expect(unlink.mock.calls[0][0]).toContain('/dest/a.json.tmp.');
+      warnSpy.mockRestore();
+    });
+
+    it('rethrows original EXDEV before entering staging when open or copyFile is omitted', async () => {
+      vi.useFakeTimers();
+
+      const renameNoOpen = vi.fn().mockRejectedValue(makeErrno('EXDEV', 'cross-device link'));
+      const copyFileNoOpen = vi.fn().mockResolvedValue(undefined);
+      const statNoOpen = vi.fn().mockResolvedValue({ mode: 0o644 });
+      const chmodNoOpen = vi.fn().mockResolvedValue(undefined);
+      const unlinkNoOpen = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        resilientRename(
+          '/src/a.tmp',
+          '/dest/a.json',
+          3,
+          10,
+          { promises: { rename: renameNoOpen, copyFile: copyFileNoOpen, stat: statNoOpen, chmod: chmodNoOpen, unlink: unlinkNoOpen } },
+          () => 0
+        )
+      ).rejects.toMatchObject({ code: 'EXDEV' });
+
+      expect(copyFileNoOpen).not.toHaveBeenCalled();
+      expect(statNoOpen).not.toHaveBeenCalled();
+      expect(chmodNoOpen).not.toHaveBeenCalled();
+      expect(unlinkNoOpen).not.toHaveBeenCalled();
+
+      const renameNoCopy = vi.fn().mockRejectedValue(makeErrno('EXDEV', 'cross-device link'));
+      const openNoCopy = vi.fn();
+      const statNoCopy = vi.fn().mockResolvedValue({ mode: 0o644 });
+      const chmodNoCopy = vi.fn().mockResolvedValue(undefined);
+      const unlinkNoCopy = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        resilientRename(
+          '/src/a.tmp',
+          '/dest/a.json',
+          3,
+          10,
+          { promises: { rename: renameNoCopy, open: openNoCopy, stat: statNoCopy, chmod: chmodNoCopy, unlink: unlinkNoCopy } },
+          () => 0
+        )
+      ).rejects.toMatchObject({ code: 'EXDEV' });
+
+      expect(openNoCopy).not.toHaveBeenCalled();
+      expect(statNoCopy).not.toHaveBeenCalled();
+      expect(chmodNoCopy).not.toHaveBeenCalled();
+      expect(unlinkNoCopy).not.toHaveBeenCalled();
+    });
+
+    it('handles EXDEV with omitted unlink on both success and staging-error recovery without TypeError', async () => {
+      vi.useFakeTimers();
+      const handleOk = {
+        sync: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      const renameOk = vi.fn().mockImplementation(async (s: string) => {
+        if (s === '/src/a.tmp') throw makeErrno('EXDEV');
+      });
+      await expect(
+        resilientRename(
+          '/src/a.tmp',
+          '/dest/a.json',
+          3,
+          10,
+          {
+            promises: {
+              rename: renameOk,
+              copyFile: vi.fn().mockResolvedValue(undefined),
+              open: vi.fn().mockResolvedValue(handleOk),
+            },
+          },
+          () => 0
+        )
+      ).resolves.toBeUndefined();
+
+      const handleFail = {
+        sync: vi.fn().mockRejectedValue(makeErrno('EIO', 'sync failed')),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      await expect(
+        resilientRename(
+          '/src/a.tmp',
+          '/dest/a.json',
+          3,
+          10,
+          {
+            promises: {
+              rename: vi.fn().mockRejectedValue(makeErrno('EXDEV')),
+              copyFile: vi.fn().mockResolvedValue(undefined),
+              open: vi.fn().mockResolvedValue(handleFail),
+            },
+          },
+          () => 0
+        )
+      ).rejects.toThrow('sync failed');
+      expect(handleFail.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('transfers staging handle ownership before primary handle.close() so close rejection never double-closes', async () => {
+      vi.useFakeTimers();
+      const handle = {
+        sync: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockRejectedValue(makeErrno('EIO', 'close failed')),
+      };
+      const rename = vi.fn().mockRejectedValue(makeErrno('EXDEV'));
+      const copyFile = vi.fn().mockResolvedValue(undefined);
+      const open = vi.fn().mockResolvedValue(handle);
+      const unlink = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        resilientRename(
+          '/src/a.tmp',
+          '/dest/a.json',
+          3,
+          10,
+          { promises: { rename, copyFile, open, unlink } },
+          () => 0
+        )
+      ).rejects.toThrow('close failed');
+
+      expect(handle.close).toHaveBeenCalledTimes(1);
+      expect(unlink).toHaveBeenCalledWith(expect.stringContaining('.tmp.'));
+    });
+
+    it('sanitizes user-path canaries in errorChain on EXDEV rollback handle.close and unlink failures', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const handle = {
+        sync: vi.fn().mockRejectedValue(makeErrno('EIO', 'sync failed at C:\\Users\\alice\\staging')),
+        close: vi.fn().mockRejectedValue(makeErrno('EIO', 'close failed at C:\\Users\\alice\\staging')),
+      };
+      const rename = vi.fn().mockRejectedValue(makeErrno('EXDEV'));
+      const copyFile = vi.fn().mockResolvedValue(undefined);
+      const open = vi.fn().mockResolvedValue(handle);
+      const unlink = vi.fn().mockRejectedValue(makeErrno('EPERM', 'unlink failed at C:\\Users\\alice\\staging'));
+
+      await expect(
+        resilientRename(
+          'C:\\Users\\alice\\src.tmp',
+          'C:\\Users\\alice\\dest.json',
+          3,
+          10,
+          { promises: { rename, copyFile, open, unlink } },
+          () => 0
+        )
+      ).rejects.toThrow('sync failed');
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      for (const call of warnSpy.mock.calls) {
+        const payload = call[1] as { stagingPath?: string; errorChain?: unknown[] };
+        expect(Array.isArray(payload.errorChain)).toBe(true);
+        const serialized = JSON.stringify(call);
+        expect(serialized).toContain('<USER_DIR>');
+        expect(serialized).not.toContain('alice');
+      }
       warnSpy.mockRestore();
     });
   });
@@ -304,7 +491,7 @@ describe('fs-utils', () => {
       const mockFs = { renameSync, statSync, chmodSync } as unknown as typeof fs;
 
       resilientRenameSync('/a.tmp', '/dest.json', 3, 10, mockFs, () => {});
-      expect(chmodSync).toHaveBeenCalledWith('/dest.json', 0o444 | 0o666);
+      expect(chmodSync).toHaveBeenCalledWith('/dest.json', 0o444 | 0o200);
       expect(attempts).toBe(2);
     });
 
@@ -356,11 +543,50 @@ describe('fs-utils', () => {
 
       resilientRenameSync('/src/a.tmp', '/dest/a.json', Number.NaN, -5, mockFs, () => {});
 
+      expect(copyFileSync.mock.calls[0][1]).toMatch(/_exdev_[0-9a-f]{12}$/);
       expect(openSync).toHaveBeenCalledTimes(1);
       expect(fsyncSync).toHaveBeenCalledWith(42);
       expect(closeSync).toHaveBeenCalledWith(42);
       expect(unlinkSync).toHaveBeenCalledWith('/src/a.tmp');
       expect(destRenameCalls).toBe(2);
+    });
+
+    it('transfers raw FD ownership before primary closeSync() in EXDEV so closeSync throw never double-closes', () => {
+      const renameSync = vi.fn().mockImplementation(() => {
+        throw makeErrno('EXDEV');
+      });
+      const copyFileSync = vi.fn();
+      const statSync = vi.fn().mockReturnValue({ mode: 0o644 });
+      const chmodSync = vi.fn();
+      const openSync = vi.fn().mockReturnValue(42);
+      const fsyncSync = vi.fn();
+      const closeSync = vi.fn().mockImplementation(() => {
+        throw makeErrno('EIO', 'closeSync failed');
+      });
+      const existsSync = vi.fn().mockImplementation((p: string) => p.includes('.tmp.'));
+      const unlinkSync = vi.fn();
+
+      const mockFs = {
+        renameSync,
+        copyFileSync,
+        statSync,
+        chmodSync,
+        openSync,
+        fsyncSync,
+        closeSync,
+        existsSync,
+        unlinkSync,
+      } as unknown as typeof fs;
+
+      expect(() => resilientRenameSync('/src/a.tmp', '/dest/a.json', 3, 10, mockFs, () => {})).toThrow(
+        'closeSync failed'
+      );
+
+      expect(closeSync).toHaveBeenCalledTimes(1);
+      expect(closeSync).toHaveBeenCalledWith(42);
+      expect(unlinkSync).toHaveBeenCalledTimes(1);
+      expect(unlinkSync).toHaveBeenCalledWith(expect.stringContaining('.tmp.'));
+      expect(renameSync).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -28,6 +28,7 @@ body {
 
 .installer-shell-header {
     padding-bottom: 18px;
+    flex-shrink: 0;
 }
 
 .installer-shell-title {
@@ -42,11 +43,17 @@ body {
     display: flex;
     flex-direction: column;
     gap: 18px;
+    padding: 24px 30px;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    min-width: 0;
+    box-sizing: border-box;
 }
 
 .installer-path-display {
     appearance: none;
     width: 100%;
+    min-width: 0;
     min-height: 56px;
     padding: 14px 16px;
     border-radius: 10px;
@@ -57,12 +64,13 @@ body {
     font-size: 15px;
     text-align: left;
     line-height: 1.45;
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
     cursor: pointer;
     transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
 }
 
-.installer-path-display:hover {
+.installer-path-display:hover:not([aria-disabled="true"]) {
     border-color: var(--path-chip-border-hover);
     background: var(--field-hover-bg);
 }
@@ -93,6 +101,7 @@ body {
     width: 18px;
     height: 18px;
     margin: 0;
+    flex-shrink: 0;
     accent-color: var(--accent);
 }
 
@@ -115,15 +124,21 @@ body {
     transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease, transform 150ms ease;
 }
 
-.language-link:hover,
+.language-link:hover:not([aria-disabled="true"]),
 .language-link.active {
     color: var(--text-main);
     border-color: var(--path-chip-border-hover);
     background: var(--field-hover-bg);
 }
 
-.language-link:hover {
+.language-link:hover:not([aria-disabled="true"]) {
     transform: translateY(-1px);
+}
+
+.installer-primary-btn:focus-visible,
+.language-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .installer-shell-actions {
@@ -133,7 +148,7 @@ body {
     margin-top: 4px;
 }
 
-.installer-action-btn {
+.installer-shell-actions .installer-action-btn {
     min-width: 144px;
     height: 42px;
     padding: 8px 16px;
@@ -152,8 +167,38 @@ body {
     border: 1px solid transparent;
 }
 
-.installer-primary-btn:hover {
+.installer-primary-btn:hover:not([aria-disabled="true"]) {
     filter: brightness(1.05);
+}
+
+.installer-shell-error {
+    margin: 0;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--hover-bg);
+    border: 1px solid var(--danger-btn-bg);
+    color: var(--text-main);
+    font-size: 13px;
+    line-height: 1.45;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.installer-shell-error[hidden] {
+    display: none;
+}
+
+.installer-shell-body .installer-action-btn[aria-disabled="true"],
+.installer-shell-body .installer-path-display[aria-disabled="true"],
+.installer-shell-body .language-link[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: auto;
+}
+
+.installer-shell-body .secondary-btn[aria-disabled="true"]:hover {
+    border-color: var(--border-color);
+    background: transparent;
 }
 
 @media (max-width: 760px) {
@@ -172,7 +217,23 @@ body {
         align-items: stretch;
     }
 
-    .installer-action-btn {
+    .installer-shell-actions .installer-action-btn {
         width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .installer-shell-overlay {
+        animation: none;
+    }
+
+    .installer-action-btn,
+    .installer-path-display,
+    .language-link {
+        transition: none;
+    }
+
+    .language-link:hover:not([aria-disabled="true"]) {
+        transform: none;
     }
 }

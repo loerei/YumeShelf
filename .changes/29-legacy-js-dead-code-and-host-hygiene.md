@@ -1,0 +1,8 @@
+---
+bump: patch
+---
+- [main] Removed stale `src/preload.js`, dead core/icon wrapper modules, broken `build:ts` script, and the uninitialized `src/main/telemetry/` subsystem.
+- [core] Extracted shared zero-`any` object guards (`src/shared/object-guards.ts`), hardened `http-download.ts` (protocol allowlisting, HTTPS-to-HTTP downgrade blocking, `AbortSignal`, exclusive `'wx'` staging, and `fsync` + `resilientRename`), unified atomic JSON persistence onto `resilientRename` with `EXDEV` fallback, and consolidated `AddonCredentialVault` and `TranslationSecretStore` onto `EncryptedJsonVault`.
+- [paths] Anchored persistent profile coordinates under `app.getPath('userData')` in `createAppPaths` (isolating dev `YumeShelfDev` from prod storage), added a fail-closed V1-to-V2 startup profile migration gate for case-sensitive Linux/macOS volumes, removed startup `execSync('chcp 65001')` from `safe-console.ts`, and sanitized boot diagnostic paths.
+- [icon-pipeline] Migrated `icon-extractor` worker to TypeScript (`dist/main/icon-pipeline/icon-extractor-worker.js` with updated `asarUnpack`), hardened `WorkerPool` recycling/`AbortSignal` queue eviction/`dispose()` teardown, refactored `cache.ts` to instance-scoped `IconCacheStore`, and removed double alpha-cropping.
+- [installer-shell] Migrated `src/installer-shell/{main,preload,renderer}` to TypeScript with shell-free `esbuild` compilation, directory-rooted packaging (restoring missing stylesheets), strict CSP3 + `sandbox: true` + `senderFrame` guards, hardened INI contract parsing/serialization, and enforced `allowJs: false` in `tsconfig.json`.

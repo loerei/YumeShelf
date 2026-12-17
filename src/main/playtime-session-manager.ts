@@ -28,6 +28,8 @@ export interface PlaytimeSessionManagerOptions {
   app: any;
   BrowserWindow: any;
   libraryState: any;
+  sessionsDir?: string;
+  helperLogPath?: string;
   refreshIntervalMs?: number;
   fs?: Pick<typeof fs, 'mkdir' | 'readdir' | 'rename'>;
   retryDelayMs?: number;
@@ -85,6 +87,8 @@ export function createPlaytimeSessionManager({
   app,
   BrowserWindow,
   libraryState,
+  sessionsDir: sessionsDirOverride,
+  helperLogPath: helperLogPathOverride,
   refreshIntervalMs,
   fs: fsOverride,
   retryDelayMs,
@@ -93,8 +97,8 @@ export function createPlaytimeSessionManager({
 }: PlaytimeSessionManagerOptions): PlaytimeSessionManager {
   const dbFilePath = libraryState.getDbFilePath();
   const userDataDir = app.getPath('userData');
-  const sessionsDir = path.join(userDataDir, 'playtime-sessions');
-  const helperLogPath = path.join(userDataDir, 'playtime-helper.log');
+  const sessionsDir = sessionsDirOverride ?? path.join(userDataDir, 'playtime-sessions');
+  const helperLogPath = helperLogPathOverride ?? path.join(userDataDir, 'playtime-helper.log');
 
   return createHeadlessPlaytimeSessionManager<ResolvedLaunchParameters>({
     sessionsDir,

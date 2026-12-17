@@ -28,7 +28,7 @@ import type {
 } from '../../../shared/types/ipc';
 import { MAX_CREDENTIAL_VALUE_CHARS } from '../../addons/addon-credential-vault';
 import type { AddonHostService } from '../../addons/addon-host-service';
-import { isSafeRecordKey } from '../../library-state/scanner';
+import { isSafeRecordKey } from '../../../shared/object-guards';
 import { isAllowedWindowNavigation } from '../../window/navigation-guard';
 import type { RegisterIpcOptions } from '../types';
 

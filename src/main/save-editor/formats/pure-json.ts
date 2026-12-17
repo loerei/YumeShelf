@@ -1,4 +1,3 @@
-import { TelemetryShipper } from '../../telemetry/shipper';
 import { YumeEngine } from '@yumeshelf/engine';
 import type { SaveFormatStrategy } from '../engine';
 
@@ -8,14 +7,6 @@ class PureJsonFormat implements SaveFormatStrategy {
     }
 
     async decode(rawData: Buffer): Promise<any> {
-        // Log telemetry event for static safety preflight
-        TelemetryShipper.getInstance().track(
-            'src/main/save-editor/formats/pure-json.ts',
-            'PureJsonFormat.decode',
-            'save-editor:decode',
-            10
-        );
-
         return YumeEngine.decodeSaveFile('pure-json', rawData);
     }
 

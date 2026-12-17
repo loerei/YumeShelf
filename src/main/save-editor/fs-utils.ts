@@ -1,6 +1,7 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 export { ensureWritable, resilientRename } from '../core/resilient-rename';
 export function syncSleep(ms: number): void {
   if (!Number.isFinite(ms) || ms <= 0) return;
@@ -12,8 +13,8 @@ export function syncSleep(ms: number): void {
 export function ensureWritableSync(targetPath: string, customFs: typeof fs): void {
   try {
     const stat = customFs.statSync(targetPath);
-    if ((stat.mode & 0o222) === 0) {
-      customFs.chmodSync(targetPath, stat.mode | 0o666);
+    if (typeof stat?.mode === 'number' && (stat.mode & 0o222) === 0) {
+      customFs.chmodSync(targetPath, stat.mode | 0o200);
     }
   } catch {
     // Ignore ENOENT or stat errors
@@ -41,15 +42,16 @@ export function resilientRenameSync(
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code === 'EXDEV') {
-        const stagingPath = `${dest}.tmp.${Date.now()}_${process.pid}_exdev_${Math.random().toString(36).slice(2, 8)}`;
+        const stagingPath = `${dest}.tmp.${Date.now()}_${process.pid}_exdev_${crypto.randomBytes(6).toString('hex')}`;
         let fd: number | null = null;
         try {
           customFs.copyFileSync(src, stagingPath);
           ensureWritableSync(stagingPath, customFs);
           fd = customFs.openSync(stagingPath, 'r+');
           customFs.fsyncSync(fd);
-          customFs.closeSync(fd);
+          const openFd = fd;
           fd = null;
+          customFs.closeSync(openFd);
 
           let destRenameSuccess = false;
           let destRenameErr: unknown;
@@ -85,24 +87,27 @@ export function resilientRenameSync(
           try {
             ensureWritableSync(src, customFs);
             customFs.unlinkSync(src);
-          } catch (unlinkErr: any) {
-            if (unlinkErr?.code !== 'ENOENT') {
+          } catch (unlinkErr: unknown) {
+            const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+            if (unlinkCode !== 'ENOENT') {
               console.warn('[fs-utils:resilientRenameSync] Failed to unlink source file after EXDEV copy:', {
                 src: sanitizeUserPaths(src),
-                error: sanitizeUserPaths(unlinkErr?.message || String(unlinkErr)),
-                code: unlinkErr?.code,
+                errorChain: extractSanitizedCauseChain(unlinkErr),
+                code: unlinkCode,
               });
             }
           }
           return;
         } catch (copyErr) {
           if (fd !== null) {
+            const openFd = fd;
+            fd = null;
             try {
-              customFs.closeSync(fd);
-            } catch (closeErr: any) {
+              customFs.closeSync(openFd);
+            } catch (closeErr: unknown) {
               console.warn('[fs-utils:resilientRenameSync] Failed to close staging handle during error recovery:', {
                 stagingPath: sanitizeUserPaths(stagingPath),
-                error: sanitizeUserPaths(closeErr?.message || String(closeErr)),
+                errorChain: extractSanitizedCauseChain(closeErr),
               });
             }
           }
@@ -111,11 +116,12 @@ export function resilientRenameSync(
               ensureWritableSync(stagingPath, customFs);
               customFs.unlinkSync(stagingPath);
             }
-          } catch (unlinkErr: any) {
-            if (unlinkErr?.code !== 'ENOENT') {
+          } catch (unlinkErr: unknown) {
+            const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+            if (unlinkCode !== 'ENOENT') {
               console.warn('[fs-utils:resilientRenameSync] Failed to unlink staging temp file during error recovery:', {
                 stagingPath: sanitizeUserPaths(stagingPath),
-                error: sanitizeUserPaths(unlinkErr?.message || String(unlinkErr)),
+                errorChain: extractSanitizedCauseChain(unlinkErr),
               });
             }
           }
@@ -139,7 +145,7 @@ export function resilientRenameSync(
         console.warn('[fs-utils:resilientRenameSync] File lock contention exceeded budget:', {
           dest: sanitizeUserPaths(dest),
           totalStallMs: totalStall,
-          error: sanitizeUserPaths((err as Error)?.message || String(err)),
+          errorChain: extractSanitizedCauseChain(err),
         });
       }
       throw err;

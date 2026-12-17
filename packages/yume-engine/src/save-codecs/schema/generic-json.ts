@@ -406,19 +406,33 @@ export function extractGenericJsonSchema(
   }
 }
 
+type LeafWriteStatus = 'written' | 'blocked-nonfinite' | 'not-found';
+
 function writeLeafScalar(
   container: Record<string, unknown> | unknown[],
   slot: string | number,
   rawVal: unknown,
-  fallbackType: 'number' | 'string' | 'boolean' = 'number'
-): boolean {
+  fallbackType: 'number' | 'string' | 'boolean',
+  tabId: string,
+  fullKey: string,
+  logger?: EngineLogger
+): LeafWriteStatus {
   const existing = (container as Record<string | number, unknown>)[slot];
+  if (typeof existing === 'number' && !Number.isFinite(existing)) {
+    if (logger) {
+      safeLog(logger, 'warn', '[applyGenericJsonDelta] Refusing to overwrite non-finite numeric value', {
+        tabId,
+        key: fullKey,
+      });
+    }
+    return 'blocked-nonfinite';
+  }
   if (isContainer(existing)) {
-    return false;
+    return 'not-found';
   }
   const targetType = inferScalarTargetType(existing, fallbackType);
   (container as Record<string | number, unknown>)[slot] = normalizeScalarValue(rawVal, targetType);
-  return true;
+  return 'written';
 }
 
 function traverseAndMutateGenericJson(
@@ -431,14 +445,14 @@ function traverseAndMutateGenericJson(
   fallbackType: 'number' | 'string' | 'boolean',
   logger?: EngineLogger,
   excludedRootKeys?: ReadonlySet<string>
-): boolean {
+): LeafWriteStatus {
   const segments = parseGenericJsonPath(pathStr);
   if (!segments) {
     safeLog(logger, 'warn', '[applyGenericJsonDelta] Invalid or dangerous nested path', {
       tabId,
       key: fullKey,
     });
-    return false;
+    return 'not-found';
   }
 
   let current: unknown = startNode;
@@ -451,7 +465,7 @@ function traverseAndMutateGenericJson(
           key: fullKey,
           index: seg.index,
         });
-        return false;
+        return 'not-found';
       }
       current = current[seg.index];
     } else {
@@ -467,7 +481,7 @@ function traverseAndMutateGenericJson(
           key: fullKey,
           segment: seg.key,
         });
-        return false;
+        return 'not-found';
       }
       current = current[seg.key];
     }
@@ -481,9 +495,9 @@ function traverseAndMutateGenericJson(
         key: fullKey,
         index: leaf.index,
       });
-      return false;
+      return 'not-found';
     }
-    return writeLeafScalar(current, leaf.index, rawVal, fallbackType);
+    return writeLeafScalar(current, leaf.index, rawVal, fallbackType, tabId, fullKey, logger);
   }
 
   if (
@@ -498,28 +512,30 @@ function traverseAndMutateGenericJson(
       key: fullKey,
       segment: leaf.key,
     });
-    return false;
+    return 'not-found';
   }
 
-  return writeLeafScalar(current, leaf.key, rawVal, fallbackType);
+  return writeLeafScalar(current, leaf.key, rawVal, fallbackType, tabId, fullKey, logger);
 }
 
 function tryMutateDirectScopedContainer(
   container: unknown,
   key: string,
   rawVal: unknown,
-  fallbackType: 'number' | 'string' | 'boolean'
-): boolean {
+  fallbackType: 'number' | 'string' | 'boolean',
+  tabId: string,
+  logger?: EngineLogger
+): LeafWriteStatus {
   if (Array.isArray(container) && CANONICAL_ARRAY_INDEX_REGEX.test(key)) {
     const idx = Number.parseInt(key, 10);
     if (idx >= 0 && idx < container.length) {
-      return writeLeafScalar(container, idx, rawVal, fallbackType);
+      return writeLeafScalar(container, idx, rawVal, fallbackType, tabId, key, logger);
     }
   }
   if (isPlainObject(container) && !isDangerousKey(key) && Object.hasOwn(container, key)) {
-    return writeLeafScalar(container, key, rawVal, fallbackType);
+    return writeLeafScalar(container, key, rawVal, fallbackType, tabId, key, logger);
   }
-  return false;
+  return 'not-found';
 }
 
 export function applyGenericJsonDelta(
@@ -581,11 +597,12 @@ export function applyGenericJsonDelta(
         excludedRootKeys?.has('switches') ||
         !isContainer(decoded.switches))
     ) {
-      decoded.bool_map[key] = val;
-      return;
+      if (writeLeafScalar(decoded.bool_map, key, val, 'boolean', tabId, key, logger) !== 'not-found') {
+        return;
+      }
     }
     if (!excludedRootKeys?.has('switches') && isContainer(decoded.switches)) {
-      if (tryMutateDirectScopedContainer(decoded.switches, key, val, 'boolean')) {
+      if (tryMutateDirectScopedContainer(decoded.switches, key, val, 'boolean', tabId, logger) !== 'not-found') {
         return;
       }
       if (
@@ -599,7 +616,7 @@ export function applyGenericJsonDelta(
           'boolean',
           logger,
           excludedRootKeys
-        )
+        ) !== 'not-found'
       ) {
         return;
       }
@@ -613,7 +630,7 @@ export function applyGenericJsonDelta(
       Object.hasOwn(decoded, key) &&
       !isContainer(decoded[key])
     ) {
-      decoded[key] = val;
+      writeLeafScalar(decoded, key, val, 'boolean', tabId, key, logger);
       return;
     }
     safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve switch target key', {
@@ -630,29 +647,32 @@ export function applyGenericJsonDelta(
         isPlainObject(decoded.int_map) &&
         Object.hasOwn(decoded.int_map, key)
       ) {
-        decoded.int_map[key] = normalizeScalarValue(rawVal, 'number');
-        return;
+        if (writeLeafScalar(decoded.int_map, key, rawVal, 'number', tabId, key, logger) !== 'not-found') {
+          return;
+        }
       }
       if (
         !excludedRootKeys?.has('float_map') &&
         isPlainObject(decoded.float_map) &&
         Object.hasOwn(decoded.float_map, key)
       ) {
-        decoded.float_map[key] = normalizeScalarValue(rawVal, 'number');
-        return;
+        if (writeLeafScalar(decoded.float_map, key, rawVal, 'number', tabId, key, logger) !== 'not-found') {
+          return;
+        }
       }
       if (
         !excludedRootKeys?.has('string_map') &&
         isPlainObject(decoded.string_map) &&
         Object.hasOwn(decoded.string_map, key)
       ) {
-        decoded.string_map[key] = normalizeScalarValue(rawVal, 'string');
-        return;
+        if (writeLeafScalar(decoded.string_map, key, rawVal, 'string', tabId, key, logger) !== 'not-found') {
+          return;
+        }
       }
     }
 
     if (!excludedRootKeys?.has('variables') && isContainer(decoded.variables)) {
-      if (tryMutateDirectScopedContainer(decoded.variables, key, rawVal, 'number')) {
+      if (tryMutateDirectScopedContainer(decoded.variables, key, rawVal, 'number', tabId, logger) !== 'not-found') {
         return;
       }
       if (
@@ -666,7 +686,7 @@ export function applyGenericJsonDelta(
           'number',
           logger,
           excludedRootKeys
-        )
+        ) !== 'not-found'
       ) {
         return;
       }
@@ -679,7 +699,7 @@ export function applyGenericJsonDelta(
       Object.hasOwn(decoded, key) &&
       !isContainer(decoded[key])
     ) {
-      writeLeafScalar(decoded, key, rawVal, 'number');
+      writeLeafScalar(decoded, key, rawVal, 'number', tabId, key, logger);
       return;
     }
 
@@ -694,7 +714,7 @@ export function applyGenericJsonDelta(
         'number',
         logger,
         excludedRootKeys
-      )
+      ) !== 'not-found'
     ) {
       return;
     }
@@ -725,7 +745,7 @@ export function applyGenericJsonDelta(
   }
 
   if (
-    !traverseAndMutateGenericJson(
+    traverseAndMutateGenericJson(
       decoded,
       decoded[tabId],
       key,
@@ -735,7 +755,7 @@ export function applyGenericJsonDelta(
       'number',
       logger,
       excludedRootKeys
-    )
+    ) === 'not-found'
   ) {
     safeLog(logger, 'warn', '[applyGenericJsonDelta] Failed to resolve nested target key', {
       tabId,

@@ -1,7 +1,7 @@
 import { resolveRuntimeUpdateStrategy } from './runtime-strategy';
 import { isFakeVersionRun } from '../nsis-updater';
 import { APP_UPDATE_RELEASE_PAGE_URL } from './feed-resolver';
-import { isNetworkLikeError } from '../core/shared-io';
+import { isNetworkLikeError } from '../core/http-download';
 import { AppUpdaterStrategy } from './updater-strategy';
 import { getEffectiveUpdaterStrategy } from './helpers';
 

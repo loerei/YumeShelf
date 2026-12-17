@@ -4,11 +4,13 @@ import * as fsSync from 'node:fs';
 import { compareNumericVersions } from '../../shared/version-utils';
 import {
     ensureDir,
-    readJsonFile,
+    readJsonFile
+} from '../core/shared-io';
+import {
     sha256Hex,
     isNetworkLikeError,
     downloadBuffer
-} from '../core/shared-io';
+} from '../core/http-download';
 
 const LANGUAGE_PACK_REPO_URL = 'https://github.com/yumeshelf/YumeShelf/blob/main/TRANSLATION.md';
 const LANGUAGE_PACK_MANIFEST_URL = 'https://raw.githubusercontent.com/yumeshelf/YumeShelf/main/language-packs/manifest.json';
@@ -276,7 +278,10 @@ export function createLanguagePackServices({
         }
 
         try {
-            const buffer = await downloadBuffer(LANGUAGE_PACK_MANIFEST_URL, 0, LANGUAGE_PACK_TIMEOUT_MS, null, app.getVersion());
+            const buffer = await downloadBuffer(LANGUAGE_PACK_MANIFEST_URL, {
+                timeoutMs: LANGUAGE_PACK_TIMEOUT_MS,
+                userAgentVersion: app.getVersion()
+            });
             const raw = JSON.parse(buffer.toString('utf8'));
             const manifest = normalizeManifest(raw);
             await writeJsonFile(paths.languagePackManifestCacheFile, raw);
@@ -328,7 +333,10 @@ export function createLanguagePackServices({
                 }
             }
             if (!buffer) {
-                buffer = await downloadBuffer(entry.downloadUrl, 0, downloadTimeoutMs, null, app.getVersion());
+                buffer = await downloadBuffer(entry.downloadUrl, {
+                    timeoutMs: downloadTimeoutMs,
+                    userAgentVersion: app.getVersion()
+                });
             }
 
             const digest = sha256Hex(buffer);

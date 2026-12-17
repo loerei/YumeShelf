@@ -5,6 +5,7 @@ import { app } from 'electron';
 import {
   SaveCodecError,
   YumeEngine,
+  normalizeSaveEngineFamily,
   type EngineLogger,
   type SaveUpdatesPayload,
   type UnityAesKeyDescriptor,
@@ -64,7 +65,18 @@ export interface SaveEditorServiceConfig {
 }
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const SENSITIVE_LOG_KEYS = new Set(['password', 'usedPassword', 'es3Password']);
+const SENSITIVE_LOG_KEYS = new Set([
+  'password',
+  'usedpassword',
+  'es3password',
+  'keyhex',
+  'ivhex',
+  'outerkey',
+  'outeriv',
+  'innerkey',
+  'inneriv',
+  'utagecryptkey',
+]);
 
 function createAbortError(message = 'Operation aborted'): Error {
   const err = new Error(message);
@@ -72,7 +84,7 @@ function createAbortError(message = 'Operation aborted'): Error {
   return err;
 }
 
-function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): unknown {
+export function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof value === 'string') {
     return sanitizeUserPaths(value);
   }
@@ -81,6 +93,7 @@ function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): un
       name: value.name,
       message: sanitizeUserPaths(value.message),
       stack: value.stack ? sanitizeUserPaths(value.stack) : undefined,
+      ...(value.cause !== undefined ? { causeChain: extractSanitizedCauseChain(value.cause) } : {}),
     };
   }
   if (Array.isArray(value)) {
@@ -93,7 +106,8 @@ function sanitizeLoggerContext(value: unknown, seen = new WeakSet<object>()): un
     seen.add(value);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      if (SENSITIVE_LOG_KEYS.has(k)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      if (SENSITIVE_LOG_KEYS.has(k.toLowerCase())) {
         out[k] = '[REDACTED]';
       } else {
         out[k] = sanitizeLoggerContext(v, seen);
@@ -175,6 +189,24 @@ async function loadMetadata(
   }
 
   return metadata;
+}
+
+export function resolveEffectiveSaveEngine(
+  saveInfoEngine: string | null | undefined,
+  recordEngine: unknown
+): string | undefined {
+  if (normalizeSaveEngineFamily(saveInfoEngine) !== null) {
+    return saveInfoEngine ?? undefined;
+  }
+  if (typeof recordEngine === 'string' && recordEngine.trim()) {
+    const trimmed = recordEngine.trim();
+    const family = normalizeSaveEngineFamily(trimmed);
+    if (family === null) {
+      return saveInfoEngine ?? undefined;
+    }
+    return family !== 'other' ? family : trimmed;
+  }
+  return saveInfoEngine ?? undefined;
 }
 
 export async function resolveCandidateDataDir(
@@ -288,19 +320,14 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
       }
     }
 
-    const resolvedEngine =
-      saveInfo.engine && saveInfo.engine !== 'user-override'
-        ? saveInfo.engine
-        : typeof record.engine === 'string' && record.engine.trim().toLowerCase() === 'unity'
-          ? 'unity'
-          : saveInfo.engine;
+    const resolvedEngine = resolveEffectiveSaveEngine(saveInfo.engine, record.engine);
 
     return {
       exeDir,
       saveDir: saveInfo.path,
       dataDir,
       langDataDir,
-      engine: resolvedEngine,
+      ...(resolvedEngine !== undefined ? { engine: resolvedEngine } : {}),
     };
   }
 

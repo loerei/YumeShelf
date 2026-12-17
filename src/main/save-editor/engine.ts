@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
   SaveCodecError,
   YumeEngine,
+  normalizeSaveEngineFamily,
   normalizeSaveStrategy,
   safeLog,
   type CanonicalSaveStrategy,
@@ -126,7 +127,25 @@ function resolveMaxBufferSizeBytes(raw?: unknown, allowLargeSaves?: boolean): nu
 }
 
 function isUnityEngine(engine?: string | null): boolean {
-  return typeof engine === 'string' && engine.trim().toLowerCase() === 'unity';
+  return normalizeSaveEngineFamily(engine) === 'unity';
+}
+
+function normalizeGamePathsForContext(paths: GamePaths): {
+  safePaths: Omit<GamePaths, 'engine'> & { engine?: string };
+  codecPaths: NonNullable<SaveCodecOptions['paths']>;
+} {
+  const { engine: pathsEngine, ...restPaths } = paths;
+  const safePaths =
+    normalizeSaveEngineFamily(pathsEngine) !== null
+      ? { ...restPaths, engine: pathsEngine }
+      : restPaths;
+  const codecPaths: NonNullable<SaveCodecOptions['paths']> = {
+    exeDir: restPaths.exeDir,
+    saveDir: restPaths.saveDir,
+    dataDir: restPaths.dataDir,
+    langDataDir: restPaths.langDataDir ?? undefined,
+  };
+  return { safePaths, codecPaths };
 }
 
 function snapshotDialectArray(
@@ -373,7 +392,8 @@ export class SaveDataEngine {
         throw new Error(`Target save file is empty (0 bytes): ${fileName}`);
       }
 
-      const decodeContext = { ...codecOptions, ...paths };
+      const { safePaths } = normalizeGamePathsForContext(paths);
+      const decodeContext = { ...codecOptions, ...safePaths };
       const { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
         fileName,
         rawData,
@@ -578,6 +598,8 @@ export class SaveDataEngine {
             !Buffer.isBuffer(updatesOrData) &&
             Object.keys(updatesOrData).some((k) => k.includes(':'));
 
+      const { safePaths, codecPaths } = normalizeGamePathsForContext(paths);
+
       if (isSurgicalUpdates) {
         const stat = await fsImpl.stat(savePath);
         if (!stat.isFile()) {
@@ -594,7 +616,7 @@ export class SaveDataEngine {
         if (rawBuffer.length === 0) {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
-        const encodeContext = { ...codecInputOptions, ...paths };
+        const encodeContext = { ...codecInputOptions, ...safePaths };
         const { format, strategy: activeStrategy } = this.findFormatWithStrategy(
           fileName,
           rawBuffer,
@@ -611,12 +633,9 @@ export class SaveDataEngine {
         const codecOptions: SaveCodecOptions = {
           ...codecInputOptions,
           ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
-          ...paths,
+          ...safePaths,
           langDataDir: paths.langDataDir ?? undefined,
-          paths: {
-            ...paths,
-            langDataDir: paths.langDataDir ?? undefined,
-          },
+          paths: codecPaths,
           fileName,
           savePath,
         };
@@ -694,7 +713,7 @@ export class SaveDataEngine {
           }
         }
       } else {
-        const encodeContext = { ...codecInputOptions, ...paths };
+        const encodeContext = { ...codecInputOptions, ...safePaths };
         const format = this.findFormat(fileName, undefined, updatesOrData, encodeContext);
         const cleanData = this.sanitizeSaveData(updatesOrData);
         outputBuffer = await format.encode(cleanData, encodeContext, fileName);

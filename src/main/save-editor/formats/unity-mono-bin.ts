@@ -3,8 +3,8 @@ import * as path from 'node:path';
 import { YumeEngine } from '@yumeshelf/engine';
 
 class UnityMonoBinFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'unity-binary-formatter';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'unity-binary-formatter';
     }
 
     async findAssembly(dir: string): Promise<string | null> {

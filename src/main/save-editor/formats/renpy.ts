@@ -2,8 +2,8 @@ import * as path from 'node:path';
 import { YumeEngine } from '@yumeshelf/engine';
 
 class RenpyFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'renpy-pickle';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'renpy-pickle';
     }
 
     async decode(rawData: Buffer, paths: any, fileName: string): Promise<any> {

@@ -2,22 +2,36 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as crypto from 'node:crypto';
 import type * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import {
   RubyHash,
   RubyInteger,
   RubyObject,
   SaveCodecError,
+  UNITY_AES_JSON_WIRE_META,
   YumeEngine,
   dumpAllRubyMarshal,
   loadRubyMarshal,
   type EngineLogger,
   type JsonSchemaDialect,
+  type SaveCodecOptions,
+  type UnityAesKeyDescriptor,
 } from '@yumeshelf/engine';
 import { SaveDataEngine, type SaveDataEngineConfig, type SaveFormatStrategy } from './engine';
+import bakinSgsFormat from './formats/bakin-sgs';
 import flashSolFormat from './formats/flash-sol';
 import pureJsonFormat from './formats/pure-json';
+import renpyFormat from './formats/renpy';
 import rpgMakerRgssFormat from './formats/rpg-maker-rgss';
-import { createSaveEditorService, resolveCandidateDataDir } from './index';
+import tincDoubleAesJsonFormat from './formats/tinc-double-aes-json';
+import unityAesJsonFormat from './formats/unity-aes-json';
+import unityMonoBinFormat from './formats/unity-mono-bin';
+import {
+  createSaveEditorService,
+  resolveCandidateDataDir,
+  resolveEffectiveSaveEngine,
+  sanitizeLoggerContext,
+} from './index';
 
 vi.mock('electron', () => ({
   app: {
@@ -2204,6 +2218,517 @@ describe('SaveDataEngine', () => {
       const persisted = JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'));
       expect(persisted).toEqual({ customScore: 77 });
       expect(warnCalls).toEqual(expectedWarnings);
+    });
+  });
+
+  describe('Host Wrapper Alignment, O(1) findFormat, Engine Context & Log Redaction (03.2.1)', () => {
+    const FIXED_UNITY_KEY_LITERAL = '0123456789abcdef0123456789abcdef';
+    const FIXED_UNITY_IV_LITERAL = 'fedcba9876543210';
+    const SENTINEL_ENGINES: ReadonlyArray<string | undefined> = [
+      undefined,
+      'user-override',
+      '  USER-OVERRIDE  ',
+      'unknown',
+      '  Unknown  ',
+      '',
+      '   ',
+    ];
+
+    function buildBomBase64FixedIvUnityAesSave(payload: Record<string, unknown>): Buffer {
+      const keyBuf = Buffer.from(FIXED_UNITY_KEY_LITERAL, 'utf8');
+      const ivBuf = Buffer.from(FIXED_UNITY_IV_LITERAL, 'utf8');
+      const cipher = crypto.createCipheriv('aes-256-cbc', keyBuf, ivBuf);
+      const encrypted = Buffer.concat([
+        cipher.update(Buffer.from(JSON.stringify(payload), 'utf8')),
+        cipher.final(),
+      ]);
+      const b64 = encrypted.toString('base64');
+      return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(b64, 'ascii')]);
+    }
+
+    it('routes .bin, .sav, .save, .sgs accurately across findFormat, loadSave, and wire-meta writes', async () => {
+      const saveDir = path.resolve('/game/save');
+      const unityAesBuf = buildBomBase64FixedIvUnityAesSave({ gold: 250 });
+      const bfHeaderBuf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01, 0x00]);
+      const plainJsonBuf = Buffer.from(JSON.stringify({ hp: 42 }), 'utf8');
+      const garbageBuf = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04, 0x05]);
+
+      const { customFs } = createVirtualFs({
+        [path.join(saveDir, 'slot.bin')]: unityAesBuf,
+        [path.join(saveDir, 'plain.save')]: plainJsonBuf,
+        [path.join(saveDir, 'garbage.save')]: garbageBuf,
+        [path.join(saveDir, 'garbage.sav')]: garbageBuf,
+      });
+
+      const engine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'Unity',
+          })),
+        })
+      );
+
+      // Unity AES-JSON .bin routes to unity-aes-json (not hijacked by unityMonoBin)
+      expect(engine.findFormat('slot.bin', unityAesBuf, undefined, { engine: 'unity' })).toBe(
+        unityAesJsonFormat
+      );
+      const loadedBin = await engine.loadSave('g1', 'slot.bin', {
+        unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+      });
+      expect(loadedBin.strategy).toBe('unity-aes-json');
+      expect(loadedBin.data.gold).toBe(250);
+
+      // .NET BinaryFormatter .sav routes to unityMonoBin
+      expect(engine.findFormat('slot.sav', bfHeaderBuf)).toBe(unityMonoBinFormat);
+
+      // Unity plain-JSON .save routes to pure-json
+      expect(engine.findFormat('plain.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
+        pureJsonFormat
+      );
+      const loadedPlain = await engine.loadSave('g1', 'plain.save');
+      expect(loadedPlain.strategy).toBe('pure-json');
+      expect(loadedPlain.data.hp).toBe(42);
+
+      // Undecodable garbage .save and .sav in Unity games fail fast with Unsupported save file format
+      await expect(engine.loadSave('g1', 'garbage.save')).rejects.toThrow(
+        /Unsupported save file format/i
+      );
+      await expect(engine.loadSave('g1', 'garbage.sav')).rejects.toThrow(
+        /Unsupported save file format/i
+      );
+
+      // 3rd-argument jsonData wire-meta / $type forwarding on non-surgical writes (rawData = undefined)
+      expect(
+        engine.findFormat(
+          'slot.bin',
+          undefined,
+          { [UNITY_AES_JSON_WIRE_META]: {} },
+          { engine: 'unity' }
+        )
+      ).toBe(unityAesJsonFormat);
+      expect(
+        engine.findFormat(
+          'slot.save',
+          undefined,
+          { $type: 'TincDoubleAesJsonSave' },
+          { engine: 'unity' }
+        )
+      ).toBe(tincDoubleAesJsonFormat);
+    });
+
+    it('forwards all 4 match arguments on unityMonoBin, renpy, and bakinSgs wrappers', () => {
+      const unityAesB64Buf = buildBomBase64FixedIvUnityAesSave({ gold: 10 });
+      const bfHeaderBuf = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x01]);
+      const plainJsonBuf = Buffer.from('{"hp":100}', 'utf8');
+      const gvasBuf = Buffer.concat([Buffer.from('GVAS', 'ascii'), Buffer.alloc(32, 0)]);
+
+      expect(
+        unityMonoBinFormat.match('slot.bin', unityAesB64Buf, undefined, { engine: 'unity' })
+      ).toBe(false);
+      expect(unityMonoBinFormat.match('slot.sav', bfHeaderBuf)).toBe(true);
+
+      expect(renpyFormat.match('slot.save', plainJsonBuf, undefined, { engine: 'unity' })).toBe(
+        false
+      );
+      expect(
+        renpyFormat.match(
+          'slot.save',
+          undefined,
+          { $type: 'TincDoubleAesJsonSave' },
+          { engine: 'unity' }
+        )
+      ).toBe(false);
+
+      expect(bakinSgsFormat.match('slot.sgs', gvasBuf)).toBe(false);
+      expect(bakinSgsFormat.match('slot.sgs')).toBe(true);
+    });
+
+    it('resolves default formats in O(1) via a single detectSaveStrategy call while preserving customFormats delegation', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'slot.json');
+      const { customFs } = createVirtualFs({
+        [saveFile]: JSON.stringify({ gold: 50 }),
+      });
+
+      const engine = new SaveDataEngine(makeConfig(customFs));
+      const detectSpy = vi.spyOn(YumeEngine, 'detectSaveStrategy');
+      try {
+        // findFormat: exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const fmt = engine.findFormat('slot.json', Buffer.from('{"gold":50}', 'utf8'));
+        expect(fmt).toBe(pureJsonFormat);
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+
+        // loadSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const loaded = await engine.loadSave('g1', 'slot.json');
+        expect(loaded.strategy).toBe('pure-json');
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+
+        // surgical writeSave on pureJson (wrapper lacking .strategy): exactly 1 detectSaveStrategy call
+        detectSpy.mockClear();
+        const writeRes = await engine.writeSave(
+          'g1',
+          'slot.json',
+          { 'variables:gold': 99 },
+          { isUpdates: true, createBackup: false }
+        );
+        expect(writeRes).toEqual({ ok: true });
+        expect(detectSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        detectSpy.mockRestore();
+      }
+
+      // customFormats linear delegation regression guard
+      const customMatch = vi.fn(() => true);
+      const customStrategy: SaveFormatStrategy = {
+        match: customMatch,
+        decode: vi.fn(async () => ({ custom: true })),
+        encode: vi.fn(async () => Buffer.from('{}', 'utf8')),
+      };
+      const customEngine = new SaveDataEngine(makeConfig(customFs), [customStrategy]);
+      const sampleBuf = Buffer.from('abc', 'utf8');
+      const sampleJson = { a: 1 };
+      const sampleOpts = { engine: 'custom' };
+      expect(customEngine.findFormat('custom.xyz', sampleBuf, sampleJson, sampleOpts)).toBe(
+        customStrategy
+      );
+      expect(customMatch).toHaveBeenCalledWith('custom.xyz', sampleBuf, sampleJson, sampleOpts);
+    });
+
+    it.each(SENTINEL_ENGINES)(
+      'preserves caller options.engine and strips sentinel/undefined paths.engine (%j) across all four SaveDataEngine context-merge sites',
+      async (sentinel) => {
+        const saveDir = path.resolve('/game/save');
+        const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+        const { customFs, entries } = createVirtualFs({
+          [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        });
+
+        const sentinelConfig = makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: sentinel,
+          })),
+        });
+
+        // 1. loadSave decodeContext
+        const engine = new SaveDataEngine(sentinelConfig);
+        const loaded = await engine.loadSave('g1', 'Save_Slot_1.sav', {
+          engine: 'unity',
+          unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        });
+        expect(loaded.strategy).toBe('unity-aes-json');
+        expect(loaded.data.gold).toBe(100);
+
+        // 2. surgical writeSave encodeContext + codecOptions + codecOptions.paths
+        let capturedOptions: SaveCodecOptions | undefined;
+        const origApply = YumeEngine.applySaveUpdates.bind(YumeEngine);
+        const applySpy = vi
+          .spyOn(YumeEngine, 'applySaveUpdates')
+          .mockImplementation(async (strategy, rawBuffer, updates, opts) => {
+            capturedOptions = opts;
+            return origApply(strategy, rawBuffer, updates, opts);
+          });
+        try {
+          const writeRes = await engine.writeSave(
+            'g1',
+            'Save_Slot_1.sav',
+            { 'variables:gold': 777 },
+            {
+              isUpdates: true,
+              createBackup: false,
+              engine: 'unity',
+              unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+            }
+          );
+          expect(writeRes).toEqual({ ok: true });
+          expect(capturedOptions?.engine).toBe('unity');
+          expect(Object.hasOwn(capturedOptions?.paths ?? {}, 'engine')).toBe(false);
+
+          const reloadedAfterSurgical = await engine.loadSave('g1', 'Save_Slot_1.sav', {
+            engine: 'unity',
+            unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+          });
+          expect(reloadedAfterSurgical.data.gold).toBe(777);
+        } finally {
+          applySpy.mockRestore();
+        }
+
+        // 3. non-surgical writeSave encodeContext via customFormats seam
+        let receivedMatchOptions: any;
+        let receivedEncodeCtx: any;
+        const customFormat: SaveFormatStrategy = {
+          match(_fileName, _raw, _json, opts) {
+            receivedMatchOptions = opts;
+            return true;
+          },
+          async decode() {
+            return {};
+          },
+          async encode(jsonData, ctx) {
+            receivedEncodeCtx = ctx;
+            return Buffer.from(JSON.stringify(jsonData), 'utf8');
+          },
+        };
+        const customEngine = new SaveDataEngine(sentinelConfig, [customFormat]);
+        const nonSurgicalRes = await customEngine.writeSave(
+          'g1',
+          'Save_Slot_1.sav',
+          { gold: 888 },
+          { isUpdates: false, createBackup: false, engine: 'unity' }
+        );
+        expect(nonSurgicalRes).toEqual({ ok: true });
+        expect(receivedMatchOptions?.engine).toBe('unity');
+        expect(receivedEncodeCtx?.engine).toBe('unity');
+        expect(JSON.parse(entries.get(path.resolve(saveFile))!.content!.toString('utf8'))).toEqual({
+          gold: 888,
+        });
+      }
+    );
+
+    it('retains non-sentinel custom engine labels (Godot), round-trips non-surgical Unity AES writes, and loads GZip ES3 Save01.dat under user-override', async () => {
+      const saveDir = path.resolve('/game/save');
+      const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+      const es3DatFile = path.join(saveDir, 'Save01.dat');
+      const gzippedEs3 = zlib.gzipSync(
+        Buffer.from('{"hp":{"__type":"System.Int32","value":100}}', 'utf8')
+      );
+
+      const { customFs } = createVirtualFs({
+        [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        [es3DatFile]: gzippedEs3,
+      });
+
+      // Positive non-sentinel retention control ('Godot') on customFormats non-surgical writeSave
+      let receivedMatchOptions: any;
+      let receivedEncodeCtx: any;
+      const customFormat: SaveFormatStrategy = {
+        match(_fileName, _raw, _json, opts) {
+          receivedMatchOptions = opts;
+          return true;
+        },
+        async decode() {
+          return {};
+        },
+        async encode(jsonData, ctx) {
+          receivedEncodeCtx = ctx;
+          return Buffer.from(JSON.stringify(jsonData), 'utf8');
+        },
+      };
+      const godotEngine = new SaveDataEngine(
+        makeConfig(customFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'Godot',
+          })),
+        }),
+        [customFormat]
+      );
+      await godotEngine.writeSave(
+        'g1',
+        'Save_Slot_1.sav',
+        { hp: 50 },
+        { isUpdates: false, createBackup: false }
+      );
+      expect(receivedMatchOptions?.engine).toBe('Godot');
+      expect(receivedEncodeCtx?.engine).toBe('Godot');
+
+      // Real default SaveDataEngine non-surgical writeSave round-trip with Unity AES fixture
+      const { customFs: aesFs } = createVirtualFs({
+        [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 100 }),
+        [es3DatFile]: gzippedEs3,
+      });
+      const defaultEngine = new SaveDataEngine(
+        makeConfig(aesFs, {
+          getGamePaths: vi.fn(async () => ({
+            exeDir: path.resolve('/game'),
+            saveDir,
+            dataDir: path.resolve('/game/data'),
+            langDataDir: null,
+            engine: 'user-override',
+          })),
+        })
+      );
+
+      let matchedKey: UnityAesKeyDescriptor | undefined;
+      const initialLoaded = await defaultEngine.loadSave('g1', 'Save_Slot_1.sav', {
+        engine: 'unity',
+        unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        onUnityAesKeyMatched: (desc) => {
+          matchedKey = desc;
+        },
+      });
+      expect(matchedKey).toBeDefined();
+      const decodedPayload = initialLoaded.data;
+      decodedPayload.gold = 888;
+      const writeRes = await defaultEngine.writeSave('g1', 'Save_Slot_1.sav', decodedPayload, {
+        isUpdates: false,
+        createBackup: false,
+        engine: 'unity',
+        unityAesKey: matchedKey,
+      });
+      expect(writeRes).toEqual({ ok: true });
+      const reloaded = await defaultEngine.loadSave('g1', 'Save_Slot_1.sav', {
+        engine: 'unity',
+        unityAesKey: matchedKey,
+      });
+      expect(reloaded.data.gold).toBe(888);
+
+      // GZip ES3 Save01.dat loadSave under 'user-override' without caller options.engine
+      const loadedEs3 = await defaultEngine.loadSave('g1', 'Save01.dat');
+      expect(loadedEs3.strategy).toBe('unity-es3');
+      expect(loadedEs3.data.hp.value).toBe(100);
+    });
+
+    it('resolves effective save engine across all families and wires getGamePaths in createSaveEditorService', async () => {
+      for (const fallbackSentinel of ['user-override', 'unknown', '', undefined] as const) {
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Unity')).toBe('unity');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Wolf RPG')).toBe('wolf-rpg');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, "Ren'Py")).toBe('renpy');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'Unreal Engine')).toBe('unreal');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, '  Godot  ')).toBe('Godot');
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 'unknown')).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, '')).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, undefined)).toBe(fallbackSentinel);
+        expect(resolveEffectiveSaveEngine(fallbackSentinel, 123)).toBe(fallbackSentinel);
+      }
+      expect(resolveEffectiveSaveEngine('unity', 'Wolf RPG')).toBe('unity');
+
+      // End-to-end createSaveEditorService integration with saveFolderOverride ('user-override') and 'unknown'
+      const saveDir = path.resolve('/game/save');
+      const exePath = path.resolve('/game/MyUnityGame.exe');
+      const saveFile = path.join(saveDir, 'Save_Slot_1.sav');
+      const datFile = path.join(saveDir, 'Save01.dat');
+      const gzippedEs3 = zlib.gzipSync(
+        Buffer.from('{"hp":{"__type":"System.Int32","value":120}}', 'utf8')
+      );
+
+      for (const saveInfoEngine of ['user-override', 'unknown'] as const) {
+        const { customFs } = createVirtualFs({
+          [exePath]: Buffer.from('MZ', 'ascii'),
+          [saveFile]: buildBomBase64FixedIvUnityAesSave({ gold: 321 }),
+          [datFile]: gzippedEs3,
+        });
+
+        const service = createSaveEditorService({
+          libraryState: {
+            getGameRecord: vi.fn(async () => ({
+              exePath,
+              saveFolderOverride: saveInfoEngine === 'user-override' ? saveDir : undefined,
+              engine: 'Unity',
+            })),
+            setGameEs3Password: vi.fn(async () => {}),
+          },
+          saveFolderResolver: {
+            resolveSaveFolder: vi.fn(async () => ({
+              path: saveDir,
+              engine: saveInfoEngine,
+            })),
+          },
+          fs: customFs,
+          fsPromises: customFs.promises,
+        });
+
+        const loadedSav = await service.loadSaveData('g1', 'Save_Slot_1.sav', {
+          unityStringLiterals: [FIXED_UNITY_KEY_LITERAL, FIXED_UNITY_IV_LITERAL],
+        });
+        expect(loadedSav.strategy).toBe('unity-aes-json');
+        expect(loadedSav.data.gold).toBe(321);
+
+        const loadedDat = await service.loadSaveData('g1', 'Save01.dat');
+        expect(loadedDat.strategy).toBe('unity-es3');
+        expect(loadedDat.data.hp.value).toBe(120);
+      }
+    });
+
+    it('redacts sensitive log keys case-insensitively, strips DANGEROUS_KEYS, preserves sanitized Error causeChain, and handles circular structures', () => {
+      const sanitized = sanitizeLoggerContext({
+        keyHex: 'aa'.repeat(32),
+        KEYHEX: 'bb'.repeat(32),
+        ivHex: 'cc'.repeat(16),
+        IvHex: 'dd'.repeat(16),
+        outerKey: 'secret-outer-key',
+        OUTERIV: 'secret-outer-iv',
+        innerKey: 'secret-inner-key',
+        InnerIv: 'secret-inner-iv',
+        utageCryptKey: 'secret-utage',
+        es3Password: 'secret-es3',
+        usedPassword: 'secret-used',
+        USEDPASSWORD: 'secret-used-upper',
+        PASSWORD: 'secret-pass',
+        nested: {
+          KeyHex: 'ee'.repeat(32),
+          items: [{ IvHex: 'ff'.repeat(16), safeVal: 'ok' }],
+        },
+      }) as Record<string, any>;
+
+      for (const k of [
+        'keyHex',
+        'KEYHEX',
+        'ivHex',
+        'IvHex',
+        'outerKey',
+        'OUTERIV',
+        'innerKey',
+        'InnerIv',
+        'utageCryptKey',
+        'es3Password',
+        'usedPassword',
+        'USEDPASSWORD',
+        'PASSWORD',
+      ]) {
+        expect(sanitized[k]).toBe('[REDACTED]');
+      }
+      expect(sanitized.nested.KeyHex).toBe('[REDACTED]');
+      expect(sanitized.nested.items[0].IvHex).toBe('[REDACTED]');
+      expect(sanitized.nested.items[0].safeVal).toBe('ok');
+
+      // Prototype-pollution own-property filtering
+      const dangerousInput = JSON.parse(
+        '{"__proto__":{"polluted":true},"constructor":{"x":1},"prototype":{"y":2},"safe":"ok"}'
+      );
+      const cleaned = sanitizeLoggerContext(dangerousInput) as Record<string, unknown>;
+      expect(Object.hasOwn(cleaned, '__proto__')).toBe(false);
+      expect(Object.hasOwn(cleaned, 'constructor')).toBe(false);
+      expect(Object.hasOwn(cleaned, 'prototype')).toBe(false);
+      expect(Object.getPrototypeOf(cleaned)).toBe(Object.prototype);
+      expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+      expect(cleaned.safe).toBe('ok');
+
+      // Error with chained { cause } and zero host username leakage
+      const rootCause = new Error('ENOENT: C:\\Users\\alice\\Games\\MyGame\\save.sav');
+      const outerErr = new Error('Failed reading C:\\Users\\alice\\Games\\MyGame\\save.sav', {
+        cause: rootCause,
+      });
+      const sanitizedErr = sanitizeLoggerContext(outerErr) as Record<string, unknown>;
+      expect(sanitizedErr.name).toBe('Error');
+      expect(sanitizedErr.causeChain).toBeDefined();
+      const serializedErr = JSON.stringify(sanitizedErr);
+      expect(serializedErr).not.toContain('alice');
+      expect(serializedErr).toContain('<USER_DIR>');
+
+      // Circular object & array handling
+      const circularObj: Record<string, unknown> = { label: 'root' };
+      circularObj.self = circularObj;
+      const circularArr: unknown[] = ['elem'];
+      circularArr.push(circularArr);
+      const sanitizedCircular = sanitizeLoggerContext({
+        obj: circularObj,
+        arr: circularArr,
+      }) as Record<string, any>;
+      expect(sanitizedCircular.obj.self).toBe('[Circular]');
+      expect(sanitizedCircular.arr[1]).toBe('[Circular]');
     });
   });
 });

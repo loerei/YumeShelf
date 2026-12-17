@@ -2,8 +2,8 @@ import { SaveFormat } from '../index';
 import { YumeEngine } from '@yumeshelf/engine';
 
 class BakinSgsFormat implements SaveFormat {
-    match(fileName: string): boolean {
-        return YumeEngine.detectSaveStrategy(fileName) === 'bakin-sgs';
+    match(fileName: string, rawData?: Buffer, jsonData?: any, options?: any): boolean {
+        return YumeEngine.detectSaveStrategy(fileName, rawData, jsonData, options) === 'bakin-sgs';
     }
 
     async decode(rawData: Buffer): Promise<any> {

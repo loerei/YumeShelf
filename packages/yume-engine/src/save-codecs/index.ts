@@ -17,7 +17,9 @@ import { FlashSolSaveCodec, FLASH_SOL_WIRE_META } from './flash-sol.js';
 import { UnityEs3SaveCodec, ES3_WIRE_META } from './unity-es3.js';
 import { UnityAesJsonSaveCodec, UNITY_AES_JSON_WIRE_META } from './unity-aes-json.js';
 import { UnityUtageSaveCodec, UTAGE_WIRE_META } from './unity-utage.js';
-import { isNonEs3BinaryMagic } from './binary-magic.js';
+import { isDotNetBinaryFormatterMagic, isNonEs3BinaryMagic } from './binary-magic.js';
+import { normalizeSaveEngineFamily } from './engine-family.js';
+import { sliceUtf8Safe } from './utf8-utils.js';
 import { RpgMakerRgssSaveCodec, RGSS_WIRE_META } from './rpg-maker-rgss.js';
 import { UnrealGvasSaveCodec, GVAS_WIRE_META } from './unreal-gvas.js';
 import {
@@ -221,35 +223,24 @@ export function detectSaveStrategy(
   rawBuffer?: Buffer,
   jsonData?: any,
   options?: SaveCodecOptions
-): string | null {
-  // 1. Prioritize $type / wire-meta check first
-  if (jsonData?.$type === 'TincDoubleAesJsonSave') {
-    return 'tinc-double-aes-json';
-  }
-  if (Boolean(jsonData?.[FLASH_SOL_WIRE_META])) {
-    return 'flash-sol';
-  }
-  if (Boolean(jsonData?.[ES3_WIRE_META])) {
-    return 'unity-es3';
-  }
-  if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META]) || Boolean(options?.unityAesKey)) {
-    return 'unity-aes-json';
-  }
-  if (Boolean(jsonData?.[UTAGE_WIRE_META])) {
-    return 'unity-utage';
-  }
-  if (Boolean(jsonData?.[RGSS_WIRE_META])) {
-    return 'rpg-maker-rgss';
-  }
-  if (Boolean(jsonData?.[GVAS_WIRE_META])) {
-    return 'unreal-gvas';
+): CanonicalSaveStrategy | null {
+  const validBuffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : undefined;
+
+  // Tier 1: Unforgeable internal wire-meta symbols ONLY (cannot be forged by untrusted JSON)
+  if (Boolean(jsonData?.[FLASH_SOL_WIRE_META])) return 'flash-sol';
+  if (Boolean(jsonData?.[ES3_WIRE_META])) return 'unity-es3';
+  if (Boolean(jsonData?.[UNITY_AES_JSON_WIRE_META])) return 'unity-aes-json';
+  if (Boolean(jsonData?.[UTAGE_WIRE_META])) return 'unity-utage';
+  if (Boolean(jsonData?.[RGSS_WIRE_META])) return 'rpg-maker-rgss';
+  if (Boolean(jsonData?.[GVAS_WIRE_META])) return 'unreal-gvas';
+
+  // Tier 2: Positive binary magic (when validBuffer is present) & dedicated single-engine extensions
+  if (validBuffer) {
+    if (UnrealGvasSaveCodec.sniff(validBuffer)) return 'unreal-gvas';
+    if (FlashSolSaveCodec.sniff(validBuffer)) return 'flash-sol';
+    if (isDotNetBinaryFormatterMagic(validBuffer)) return 'unity-binary-formatter';
   }
 
-  if (rawBuffer && UnrealGvasSaveCodec.sniff(rawBuffer)) {
-    return 'unreal-gvas';
-  }
-
-  // 2. Preserve dedicated non-JSON format invariants
   let baseName = '';
   const hasFileName = typeof fileName === 'string' && fileName.trim() !== '';
   if (hasFileName) {
@@ -257,47 +248,87 @@ export function detectSaveStrategy(
     baseName = clean.substring(clean.lastIndexOf('/') + 1).toLowerCase();
 
     if (baseName.endsWith('.rpgsave')) {
-      if (rawBuffer && RpgMakerMzSaveCodec.sniff(rawBuffer)) {
+      if (validBuffer && RpgMakerMzSaveCodec.sniff(validBuffer)) {
         return 'rpg-maker-mz';
       }
       return 'rpg-maker-mv';
     }
     if (baseName.endsWith('.rmmzsave')) return 'rpg-maker-mz';
-    if (baseName.endsWith('.sav')) return 'wolf-sav';
-    if (baseName.endsWith('.save')) return 'renpy-pickle';
-    if (baseName.endsWith('.sgs')) return 'bakin-sgs';
-    if (baseName.endsWith('.bin')) return 'unity-binary-formatter';
-    if (baseName.endsWith('.sol')) return 'flash-sol';
-    if (baseName.endsWith('.es3')) return 'unity-es3';
     if (baseName.endsWith('.rxdata') || baseName.endsWith('.rvdata') || baseName.endsWith('.rvdata2')) {
       return 'rpg-maker-rgss';
     }
+    if (baseName.endsWith('.sgs')) return 'bakin-sgs';
+    if (baseName.endsWith('.sol')) return 'flash-sol';
+    if (baseName.endsWith('.es3')) return 'unity-es3';
   }
 
-  // 3. Conditional TINC / Flash LSO buffer sniffing check
-  if (rawBuffer) {
-    if (TincDoubleAesJsonSaveCodec.sniff(rawBuffer, options)) {
-      return 'tinc-double-aes-json';
-    }
-    if (FlashSolSaveCodec.sniff(rawBuffer)) {
-      return 'flash-sol';
-    }
-    if (UnityUtageSaveCodec.sniff(rawBuffer, options)) {
-      return 'unity-utage';
-    }
-    if (UnityEs3SaveCodec.sniff(rawBuffer, options)) {
-      return 'unity-es3';
-    }
-    if (UnityAesJsonSaveCodec.sniff(rawBuffer, options)) {
-      return 'unity-aes-json';
+  // Tier 3a: Own-property $type discriminators
+  const ownType =
+    jsonData && typeof jsonData === 'object' && Object.hasOwn(jsonData, '$type')
+      ? (jsonData as Record<string, unknown>).$type
+      : undefined;
+  if (ownType === 'TincDoubleAesJsonSave') return 'tinc-double-aes-json';
+  if (ownType === 'PureJsonSave') return 'pure-json';
+  if (ownType === 'SimpleKeyedSave') return 'keyed-json';
+  if (ownType === 'UnityUtageSave') return 'unity-utage';
+  if (ownType === 'RpgWolfSavBinaryInspection') return 'wolf-sav';
+  if (ownType === 'RenpySave') return 'renpy-pickle';
+
+  // Tier 3b: Full-data replacement write fallback when validBuffer is absent and unityAesKey is cached
+  if (Boolean(options?.unityAesKey) && !validBuffer) return 'unity-aes-json';
+
+  // Tier 3c: Engine-aware content sniffing when validBuffer is present
+  const engineFamily = normalizeSaveEngineFamily(options?.engine);
+  const isUnityScope = engineFamily === 'unity' || Boolean(options?.unityAesKey);
+  if (validBuffer) {
+    if (isUnityScope) {
+      if (TincDoubleAesJsonSaveCodec.sniff(validBuffer, options)) return 'tinc-double-aes-json';
+      if (UnityUtageSaveCodec.sniff(validBuffer, { ...options, engine: 'unity' })) return 'unity-utage';
+      if (
+        validBuffer.length >= 3 &&
+        validBuffer[0] === 0x1f &&
+        validBuffer[1] === 0x8b &&
+        validBuffer[2] === 0x08 &&
+        UnityEs3SaveCodec.sniff(validBuffer, { ...options, engine: 'unity' })
+      ) {
+        return 'unity-es3';
+      }
+      if (Boolean(options?.unityAesKey) && UnityAesJsonSaveCodec.sniff(validBuffer, { ...options, engine: 'unity' })) {
+        return 'unity-aes-json';
+      }
+      if (UnityEs3SaveCodec.sniff(validBuffer, { ...options, engine: 'unity' })) return 'unity-es3';
+      if (isPlainTextWithoutControlChars(validBuffer) && startsWithJsonObjectBrace(validBuffer)) {
+        return baseName.endsWith('.json') && baseName.includes('savedata') ? 'keyed-json' : 'pure-json';
+      }
+      if (!options?.unityAesKey && UnityAesJsonSaveCodec.sniff(validBuffer, { ...options, engine: 'unity' })) {
+        return 'unity-aes-json';
+      }
+    } else if (
+      !baseName.endsWith('.sav') &&
+      !baseName.endsWith('.save') &&
+      !baseName.endsWith('.bin')
+    ) {
+      if (TincDoubleAesJsonSaveCodec.sniff(validBuffer, options)) return 'tinc-double-aes-json';
+      if (UnityUtageSaveCodec.sniff(validBuffer, options)) return 'unity-utage';
+      if (UnityEs3SaveCodec.sniff(validBuffer, options)) return 'unity-es3';
+      if (UnityAesJsonSaveCodec.sniff(validBuffer, options)) return 'unity-aes-json';
     }
   }
 
-  // 4. If content checks do not match or buffer is absent: check fileName guard
+  // Tier 4: Shared extension fallbacks
   if (!hasFileName) {
     return null;
   }
 
+  if (baseName.endsWith('.sav')) {
+    return validBuffer && isUnityScope ? null : 'wolf-sav';
+  }
+  if (baseName.endsWith('.save')) {
+    return validBuffer && isUnityScope ? null : 'renpy-pickle';
+  }
+  if (baseName.endsWith('.bin')) {
+    return 'unity-binary-formatter';
+  }
   if (baseName.endsWith('.json')) {
     if (baseName.includes('savedata')) return 'keyed-json';
     return 'pure-json';
@@ -319,22 +350,30 @@ export interface CandidateSaveFileOptions {
   byteLength?: number;
 }
 
-function isPlainTextWithoutControlChars(buf: Buffer): boolean {
-  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
-  let text = sample.toString('utf8');
+const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function isPlainTextWithoutControlChars(buf: Buffer, isTruncated = false): boolean {
+  const sample = sliceUtf8Safe(buf, 4096, isTruncated);
+  if (sample.length === 0) return false;
+  let text: string;
+  try {
+    text = FATAL_UTF8_DECODER.decode(sample);
+  } catch {
+    return false;
+  }
   if (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);
   }
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code === 0xfffd || code === 0x7f) return false;
+    if (code === 0x7f) return false;
     if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return false;
   }
   return true;
 }
 
-function startsWithJsonObjectBrace(buf: Buffer): boolean {
-  const sample = buf.length > 4096 ? buf.subarray(0, 4096) : buf;
+function startsWithJsonObjectBrace(buf: Buffer, isTruncated = false): boolean {
+  const sample = sliceUtf8Safe(buf, 4096, isTruncated);
   let text = sample.toString('utf8');
   if (text.charCodeAt(0) === 0xfeff) {
     text = text.slice(1);
@@ -371,8 +410,7 @@ export function isCandidateSaveFile(
     return true;
   }
 
-  const engine = typeof options?.engine === 'string' ? options.engine.trim().toLowerCase() : '';
-  if (engine !== 'unity') {
+  if (normalizeSaveEngineFamily(options?.engine) !== 'unity') {
     return false;
   }
 
@@ -380,7 +418,7 @@ export function isCandidateSaveFile(
     return false;
   }
 
-  if (!headerBytes || headerBytes.length === 0) {
+  if (!Buffer.isBuffer(headerBytes) || headerBytes.length === 0) {
     return false;
   }
 
@@ -398,33 +436,40 @@ export function isCandidateSaveFile(
     return true;
   }
 
+  const totalBytes =
+    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
+      ? options.byteLength
+      : headerBytes.length;
+  const isTruncated = totalBytes > headerBytes.length;
+
   // Plain text / JSON ES3 ({...}) or Base64 Unity AES-JSON ciphertext
-  if (isPlainTextWithoutControlChars(headerBytes)) {
-    if (startsWithJsonObjectBrace(headerBytes)) {
+  if (isPlainTextWithoutControlChars(headerBytes, isTruncated)) {
+    if (startsWithJsonObjectBrace(headerBytes, isTruncated)) {
       return true;
     }
-    if (UnityAesJsonSaveCodec.sniff(headerBytes, { engine: 'unity' })) {
+    if (!isTruncated && UnityAesJsonSaveCodec.sniff(headerBytes, { engine: 'unity' })) {
       return true;
     }
-    const totalBytes =
-      typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
-        ? options.byteLength
-        : headerBytes.length;
-    if (totalBytes >= 44) {
-      const sampleText = headerBytes.toString('ascii').replace(/[\r\n\t ]+/g, '');
-      if (sampleText.length >= 44 && /^[A-Za-z0-9+/]+=*$/.test(sampleText)) {
+    if (isTruncated && totalBytes >= 44) {
+      const b64Bytes =
+        headerBytes.length >= 3 &&
+        headerBytes[0] === 0xef &&
+        headerBytes[1] === 0xbb &&
+        headerBytes[2] === 0xbf
+          ? headerBytes.subarray(3)
+          : headerBytes;
+      const sampleText = sliceUtf8Safe(b64Bytes, 4096, isTruncated)
+        .toString('utf8')
+        .replace(/[\r\n\t ]+/g, '');
+      if (sampleText.length >= 44 && /^[A-Za-z0-9+/]+={0,2}$/.test(sampleText)) {
         return true;
       }
     }
     return false;
   }
 
-  // Encrypted AES-128-CBC candidate blocks (16-byte IV + >= 16-byte ciphertext)
-  const totalBytes =
-    typeof options?.byteLength === 'number' && Number.isFinite(options.byteLength)
-      ? options.byteLength
-      : headerBytes.length;
-  return totalBytes >= 32 && (totalBytes - 16) % 16 === 0;
+  // Encrypted AES candidate blocks (>= 16 bytes, 16-byte aligned)
+  return totalBytes >= 16 && totalBytes % 16 === 0;
 }
 
 function normalizeStrategy(

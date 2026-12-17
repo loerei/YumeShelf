@@ -4,25 +4,38 @@ import * as crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { inspect } from 'node:util';
+import * as zlib from 'node:zlib';
 import * as esmEngine from '../dist/index.js';
 import {
+  DEFAULT_UTAGE_CRYPT_KEY,
+  ES3_WIRE_META,
   SaveCodecError,
+  TincDoubleAesJsonSaveCodec,
   UNITY_AES_JSON_WIRE_META,
   UnityAesJsonSaveCodec,
   UnityEs3SaveCodec,
+  YumeEngine,
   applySaveUpdates,
+  compressUtageLzss,
   decodeSaveFile,
   detectSaveStrategy,
   encodeSaveFile,
+  encryptUtageXor,
   extractSaveSchema,
   extractUnityStringLiterals,
+  isCandidateSaveFile,
+  isSupportedSaveFile,
+  normalizeSaveEngineFamily,
+  type CanonicalSaveStrategy,
   type EngineLogger,
   type IFileHandle,
   type IFileSystem,
+  type SaveEngineFamily,
   type UnityAesAlgorithm,
   type UnityAesIvMode,
   type UnityAesKeyDescriptor,
 } from '../dist/index.js';
+import type { SaveEngineFamily as SubpathSaveEngineFamily } from '../dist/types.js';
 
 const require = createRequire(import.meta.url);
 const cjsEngine = require('../dist/index.cjs') as typeof esmEngine;
@@ -68,6 +81,33 @@ const _assertUnityAesContracts = (): void => {
   void _excessProp;
 };
 void _assertUnityAesContracts;
+
+const _assertDispatchContracts = (
+  mainFamily: SaveEngineFamily,
+  subpathFamily: SubpathSaveEngineFamily
+): void => {
+  const _toSubpath: SubpathSaveEngineFamily = mainFamily;
+  const _toMain: SaveEngineFamily = subpathFamily;
+  void _toSubpath;
+  void _toMain;
+
+  const _validFamily = 'wolf-rpg' satisfies SaveEngineFamily;
+  void _validFamily;
+
+  // @ts-expect-error: invalid SaveEngineFamily must be rejected
+  const _invalidFamily: SaveEngineFamily = 'not-a-family';
+  void _invalidFamily;
+
+  const _detected: CanonicalSaveStrategy | null = detectSaveStrategy('Save.sav');
+  const _facadeDetected: CanonicalSaveStrategy | null = YumeEngine.detectSaveStrategy('Save.sav');
+  void _detected;
+  void _facadeDetected;
+
+  // @ts-expect-error: arbitrary string must not be assignable to detectSaveStrategy return type
+  const _badReturn: ReturnType<typeof detectSaveStrategy> = 'arbitrary-strategy';
+  void _badReturn;
+};
+void _assertDispatchContracts;
 
 function createMockFs(files: Record<string, Buffer>): IFileSystem {
   const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
@@ -2029,5 +2069,317 @@ describe('UnityAesJsonSaveCodec (@yumeshelf/engine)', () => {
     callerLiterals.length = 0;
     const decodedSnap = (await snapPromise) as Record<string, unknown>;
     assert.equal(decodedSnap.a, 1);
+  });
+
+  it('normalizes all 8 SaveEngineFamily values, sentinels, and non-strings across ESM/CJS and YumeEngine facade', () => {
+    const cases: ReadonlyArray<[unknown, SaveEngineFamily | null]> = [
+      ['  Unity  ', 'unity'],
+      ['Unreal Engine', 'unreal'],
+      ['unreal-sav', 'unreal'],
+      ['Wolf RPG', 'wolf-rpg'],
+      ['wolf-sav', 'wolf-rpg'],
+      ["Ren'Py", 'renpy'],
+      ['renpy-pickle', 'renpy'],
+      ['RPG Maker MZ', 'rpg-maker'],
+      ['rpg-maker-mv-mz', 'rpg-maker'],
+      ['rpg-maker-rgss', 'rpg-maker'],
+      ['bakin-sgs', 'bakin'],
+      ['Adobe Flash', 'flash'],
+      ['flash-sol', 'flash'],
+      ['user-override', null],
+      ['unknown', null],
+      ['   ', null],
+      ['', null],
+      [null, null],
+      [undefined, null],
+      [123, null],
+      ['CustomEngine', 'other'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const arg = input as string | null | undefined;
+      assert.equal(normalizeSaveEngineFamily(arg), expected, `ESM(${String(input)})`);
+      assert.equal(cjsEngine.normalizeSaveEngineFamily(arg), expected, `CJS(${String(input)})`);
+      assert.equal(YumeEngine.normalizeSaveEngineFamily(arg), expected, `Facade(${String(input)})`);
+      assert.equal(
+        cjsEngine.YumeEngine.normalizeSaveEngineFamily(arg),
+        expected,
+        `CJS Facade(${String(input)})`
+      );
+    }
+  });
+
+  it('routes shared extensions via 4-tier engine-aware detectSaveStrategy and resists $type spoofing', () => {
+    const keyBuf = Buffer.from('DispatchKey32Bytes01234567890123', 'utf8');
+    const ivBuf = Buffer.from('DispatchIv16Byte', 'utf8');
+    const unityAesKey: UnityAesKeyDescriptor = {
+      keyHex: keyBuf.toString('hex'),
+      algorithm: 'aes-256-cbc',
+      ivMode: 'fixed-iv',
+      ivHex: ivBuf.toString('hex'),
+      encoding: 'base64',
+    };
+
+    // Unity BOM + Base64 + fixed-IV .sav
+    const bomFixedSav = encryptFixedIvCbc('{"gold":100}', keyBuf, ivBuf, 'base64', { outerBom: true });
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', bomFixedSav, undefined, { engine: 'unity' }), 'unity-aes-json');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', bomFixedSav, undefined, { engine: 'Unity' }), 'unity-aes-json');
+    assert.equal(cjsEngine.detectSaveStrategy('Save_Slot_1.sav', bomFixedSav, undefined, { engine: 'unity' }), 'unity-aes-json');
+
+    // Unity GZip & plain ES3 .sav
+    const es3Plain = Buffer.from('{"hp":{"__type":"int","value":100}}', 'utf8');
+    const es3Gzip = zlib.gzipSync(es3Plain);
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', es3Gzip, undefined, { engine: 'unity' }), 'unity-es3');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', es3Plain, undefined, { engine: 'unity' }), 'unity-es3');
+
+    // Unity plain JSON .sav, .dat, and savedata*.json
+    const plainJson = Buffer.from('{"a":1}', 'utf8');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', plainJson, undefined, { engine: 'unity' }), 'pure-json');
+    assert.equal(detectSaveStrategy('Save_Slot_1.dat', plainJson, undefined, { engine: 'unity' }), 'pure-json');
+    assert.equal(detectSaveStrategy('savedata0.json', plainJson, undefined, { engine: 'unity' }), 'keyed-json');
+
+    // .NET BinaryFormatter .sav and .bin
+    const binaryFormatterBuf = Buffer.concat([
+      Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]),
+      Buffer.alloc(23, 0x00),
+    ]);
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', binaryFormatterBuf, undefined, { engine: 'unity' }), 'unity-binary-formatter');
+    assert.equal(detectSaveStrategy('Save_Slot_1.bin', binaryFormatterBuf, undefined, { engine: 'unity' }), 'unity-binary-formatter');
+
+    // Unreal GVAS .sav
+    const gvasBuf = Buffer.concat([Buffer.from('GVAS', 'ascii'), Buffer.alloc(28, 0x00)]);
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', gvasBuf, undefined, { engine: 'unity' }), 'unreal-gvas');
+    assert.equal(detectSaveStrategy('slot.sgs', gvasBuf), 'unreal-gvas');
+
+    // Wolf RPG .sav (explicit engine + un-scoped + extension-only)
+    const nonAesGarbage = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]);
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', nonAesGarbage, undefined, { engine: 'wolf-rpg' }), 'wolf-sav');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', nonAesGarbage, undefined, { engine: 'Wolf RPG' }), 'wolf-sav');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', nonAesGarbage), 'wolf-sav');
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav'), 'wolf-sav');
+    assert.equal(isSupportedSaveFile('Save_Slot_1.sav'), true);
+
+    // Undecodable non-AES garbage .sav / .save under Unity returns null
+    assert.equal(detectSaveStrategy('Save_Slot_1.sav', nonAesGarbage, undefined, { engine: 'unity' }), null);
+    assert.equal(detectSaveStrategy('Save_Slot_1.save', nonAesGarbage, undefined, { engine: 'unity' }), null);
+
+    // Tier 1 unforgeable symbols beat adversarial $type spoofing
+    const spoofedAes = { $type: 'PureJsonSave', [UNITY_AES_JSON_WIRE_META]: { ivMode: 'fixed-iv' } };
+    const spoofedEs3 = { $type: 'PureJsonSave', [ES3_WIRE_META]: { encrypted: false, compressed: false } };
+    assert.equal(detectSaveStrategy('Save.sav', undefined, spoofedAes, { engine: 'unity' }), 'unity-aes-json');
+    assert.equal(detectSaveStrategy('Save.sav', undefined, spoofedEs3, { engine: 'unity' }), 'unity-es3');
+
+    // Tier 2 dedicated extensions & positive binary magic beat forgeable $type and cached unityAesKey
+    assert.equal(
+      detectSaveStrategy('SaveFile.es3', undefined, { hp: 100 }, { engine: 'unity', unityAesKey }),
+      'unity-es3'
+    );
+    const rawMvBuf = Buffer.from('N4IgZg9gJgniBcoDOB7ArgJwMYgDQgFcA7AYwHsAnASxAF8g', 'utf8');
+    assert.equal(detectSaveStrategy('file1.rpgsave', rawMvBuf, { $type: 'PureJsonSave' }), 'rpg-maker-mv');
+    assert.equal(
+      detectSaveStrategy('slot.sav', binaryFormatterBuf, { $type: 'PureJsonSave' }),
+      'unity-binary-formatter'
+    );
+
+    // Tier 3a rejects inherited prototype $type via Object.hasOwn
+    assert.equal(
+      detectSaveStrategy('Config.sav', undefined, Object.create({ $type: 'PureJsonSave' }), {
+        engine: 'unity',
+        unityAesKey,
+      }),
+      'unity-aes-json'
+    );
+    assert.equal(
+      detectSaveStrategy('Config.sav', undefined, { $type: 'PureJsonSave', volume: 1 }, {
+        engine: 'unity',
+        unityAesKey,
+      }),
+      'pure-json'
+    );
+    assert.equal(
+      detectSaveStrategy('Config.sav', undefined, { $type: 'PureJsonSave', volume: 1 }, { engine: 'unity' }),
+      'pure-json'
+    );
+    assert.equal(
+      detectSaveStrategy('Nekomimi_Data.json', undefined, { gold: 999 }, { engine: 'unity', unityAesKey }),
+      'unity-aes-json'
+    );
+
+    // Cached unityAesKey must NOT hijack Tinc, 16B-aligned Utage, 16B-aligned GZip ES3, plain ES3, or plain JSON
+    const tincBuf = TincDoubleAesJsonSaveCodec.encode({ data_gold: 100 });
+    assert.equal(detectSaveStrategy('Save01.dat', tincBuf, undefined, { engine: 'unity', unityAesKey }), 'tinc-double-aes-json');
+
+    let utageAligned: Buffer = Buffer.alloc(0);
+    for (let padLen = 8; padLen < 128; padLen += 1) {
+      const rawUtage = Buffer.alloc(8 + padLen, 0x00);
+      Buffer.from('Save', 'ascii').copy(rawUtage, 0);
+      rawUtage.writeInt32LE(10, 4);
+      for (let i = 0; i < padLen; i += 1) {
+        rawUtage[8 + i] = (i * 37 + 13) & 0xff;
+      }
+      const candidate = encryptUtageXor(
+        Buffer.from(DEFAULT_UTAGE_CRYPT_KEY, 'utf8'),
+        compressUtageLzss(rawUtage)
+      );
+      if (candidate.length >= 32 && candidate.length % 16 === 0) {
+        utageAligned = candidate;
+        break;
+      }
+    }
+    assert.ok(utageAligned.length >= 32 && utageAligned.length % 16 === 0);
+    assert.equal(detectSaveStrategy('Save01.dat', utageAligned, undefined, { engine: 'unity', unityAesKey }), 'unity-utage');
+
+    const gzipAligned =
+      es3Gzip.length % 16 === 0
+        ? es3Gzip
+        : Buffer.concat([es3Gzip, Buffer.alloc(16 - (es3Gzip.length % 16), 0x00)]);
+    assert.equal(gzipAligned.length % 16, 0);
+    assert.equal(detectSaveStrategy('Save01.dat', gzipAligned, undefined, { engine: 'unity', unityAesKey }), 'unity-es3');
+    assert.equal(detectSaveStrategy('Save01.sav', es3Plain, undefined, { engine: 'unity', unityAesKey }), 'unity-es3');
+    assert.equal(detectSaveStrategy('Save01.sav', plainJson, undefined, { engine: 'unity', unityAesKey }), 'pure-json');
+
+    // Cached unityAesKey DOES short-circuit ahead of UnityEs3SaveCodec.sniff on raw >=32B 16B-aligned AES-CBC ciphertext
+    const raw32AesBuf = encryptFixedIvCbc('{"gold":1234567890,"hp":100}', keyBuf, ivBuf, 'raw');
+    assert.ok(raw32AesBuf.length >= 32 && raw32AesBuf.length % 16 === 0);
+    assert.equal(detectSaveStrategy('Save01.dat', raw32AesBuf, undefined, { engine: 'unity' }), 'unity-es3');
+    assert.equal(detectSaveStrategy('Save01.sav', raw32AesBuf, undefined, { engine: 'unity' }), 'unity-es3');
+    assert.equal(detectSaveStrategy('Save01.dat', raw32AesBuf, undefined, { engine: 'unity', unityAesKey }), 'unity-aes-json');
+    assert.equal(detectSaveStrategy('Save01.sav', raw32AesBuf, undefined, { engine: 'unity', unityAesKey }), 'unity-aes-json');
+  });
+
+  it('enforces isCandidateSaveFile symmetry across 16B single-block, truncated BOM+Base64, and non-Buffer ingress', () => {
+    const keyBuf = Buffer.from('CandKey32Bytes012345678901234567', 'utf8');
+    const ivBuf = Buffer.from('CandIv16Bytes012', 'utf8');
+    const unityAesKey: UnityAesKeyDescriptor = {
+      keyHex: keyBuf.toString('hex'),
+      algorithm: 'aes-256-cbc',
+      ivMode: 'fixed-iv',
+      ivHex: ivBuf.toString('hex'),
+      encoding: 'base64',
+    };
+
+    // 16B single-block raw binary parity + 15B/17B rejections
+    const raw16Block = Buffer.alloc(16, 0xff);
+    assert.equal(isCandidateSaveFile('Save01.dat', raw16Block, { engine: 'unity', byteLength: 16 }), true);
+    assert.equal(isCandidateSaveFile('Save01', raw16Block, { engine: 'unity', byteLength: 16 }), true);
+    assert.equal(detectSaveStrategy('Save01.dat', raw16Block, undefined, { engine: 'unity' }), 'unity-aes-json');
+    assert.equal(isCandidateSaveFile('Save01.dat', Buffer.alloc(15, 0xff), { engine: 'unity', byteLength: 15 }), false);
+    assert.equal(isCandidateSaveFile('Save01.dat', Buffer.alloc(17, 0xff), { engine: 'unity', byteLength: 17 }), false);
+
+    // Non-truncated 24-char & 27-byte BOM single-block Base64 parity
+    const singleBlockB64 = encryptFixedIvCbc('{"a":1}', keyBuf, ivBuf, 'base64');
+    const singleBlockBomB64 = encryptFixedIvCbc('{"a":1}', keyBuf, ivBuf, 'base64', { outerBom: true });
+    assert.equal(singleBlockB64.length, 24);
+    assert.equal(singleBlockBomB64.length, 27);
+    assert.equal(isCandidateSaveFile('Save01.dat', singleBlockB64, { engine: 'unity' }), true);
+    assert.equal(isCandidateSaveFile('Save01.dat', singleBlockBomB64, { engine: 'unity' }), true);
+    assert.equal(detectSaveStrategy('Save01.dat', singleBlockBomB64, undefined, { engine: 'unity' }), 'unity-aes-json');
+
+    // Empty trimmed UTF-8 lead-byte fallthrough
+    assert.equal(isCandidateSaveFile('Save01.dat', Buffer.from([0xe3]), { engine: 'unity', byteLength: 32 }), true);
+    assert.equal(isCandidateSaveFile('Save01.dat', Buffer.from([0xe3]), { engine: 'unity', byteLength: 100 }), false);
+
+    // Disambiguated truncated BOM+Base64 (sniff === false, isCandidateSaveFile === true)
+    const bomBase64Header4096 = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('A'.repeat(4093), 'ascii'),
+    ]);
+    assert.equal(bomBase64Header4096.length, 4096);
+    assert.equal(UnityAesJsonSaveCodec.sniff(bomBase64Header4096, { engine: 'unity' }), false);
+    assert.equal(
+      isCandidateSaveFile('Save01.dat', bomBase64Header4096, { engine: 'unity', byteLength: 16384 }),
+      true
+    );
+
+    // Negative controls on truncated text, multibyte UTF-8 aliasing, split 4096-byte BOM+multibyte, and non-16B-aligned ASCII
+    const bomNonBase64 = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from('Not base64 text! '.repeat(300), 'utf8'),
+    ]).subarray(0, 4096);
+    assert.equal(isCandidateSaveFile('Save01.dat', bomNonBase64, { engine: 'unity', byteLength: 16384 }), false);
+    assert.equal(
+      isCandidateSaveFile('Save01.dat', Buffer.from('ñ'.repeat(24), 'utf8'), { engine: 'unity', byteLength: 48 }),
+      false
+    );
+    const bomSplitMultibyte4096 = Buffer.from('\uFEFF' + 'а'.repeat(2047), 'utf8').subarray(0, 4096);
+    assert.equal(bomSplitMultibyte4096.length, 4096);
+    assert.equal(bomSplitMultibyte4096[4095], 0xd0);
+    assert.equal(
+      isCandidateSaveFile('Save01.dat', bomSplitMultibyte4096, { engine: 'unity', byteLength: 16384 }),
+      false
+    );
+    assert.equal(
+      isCandidateSaveFile('Save01.dat', Buffer.from('A'.repeat(48), 'utf8'), { engine: 'unity', byteLength: 48 }),
+      false
+    );
+
+    // Adversarial runtime non-Buffer ingress
+    const nonBuf = 'not-a-buffer' as unknown as Buffer;
+    assert.equal(isCandidateSaveFile('Save01.dat', nonBuf, { engine: 'unity' }), false);
+    assert.equal(isCandidateSaveFile('Save01.dat', { length: 16 } as unknown as Buffer, { engine: 'unity' }), false);
+    assert.equal(
+      isCandidateSaveFile('Save01.dat', new Uint8Array(16).fill(0xff) as unknown as Buffer, { engine: 'unity' }),
+      false
+    );
+    assert.equal(detectSaveStrategy('Save01.dat', nonBuf, undefined, { engine: 'unity' }), null);
+    assert.equal(detectSaveStrategy('Save01.sav', nonBuf, undefined, { engine: 'unity' }), 'wolf-sav');
+    assert.equal(
+      detectSaveStrategy('Save01.sav', nonBuf, undefined, { engine: 'unity', unityAesKey }),
+      'unity-aes-json'
+    );
+  });
+
+  it('handles UTF-8 byte-4096 straddling, clean boundaries, pre-truncated slices, 0x80 fills, and literal U+FFFD', () => {
+    // (a) 2-, 3-, and 4-byte UTF-8 sequences straddling byte 4096
+    const straddleChars: ReadonlyArray<{ label: string; ch: string; prefixLen: number }> = [
+      { label: '2-byte straddle', ch: 'é', prefixLen: 4095 },
+      { label: '3-byte straddle', ch: 'あ', prefixLen: 4095 },
+      { label: '4-byte straddle', ch: '😀', prefixLen: 4094 },
+    ];
+    for (const { label, ch, prefixLen } of straddleChars) {
+      const open = '{"k":"';
+      const pad = 'a'.repeat(prefixLen - open.length);
+      const buf = Buffer.from(`${open}${pad}${ch}tail"}`, 'utf8');
+      assert.equal(detectSaveStrategy('Save.sav', buf, undefined, { engine: 'unity' }), 'pure-json', label);
+      assert.equal(isCandidateSaveFile('Save.dat', buf, { engine: 'unity' }), true, label);
+    }
+
+    // (b) 2-, 3-, and 4-byte UTF-8 sequences ending cleanly at byte 4096 (16B-aligned)
+    const cleanChars: ReadonlyArray<{ label: string; ch: string; byteLen: number }> = [
+      { label: '2-byte clean', ch: 'é', byteLen: 2 },
+      { label: '3-byte clean', ch: 'あ', byteLen: 3 },
+      { label: '4-byte clean', ch: '😀', byteLen: 4 },
+    ];
+    for (const { label, ch, byteLen } of cleanChars) {
+      const open = '{"k":"';
+      const pad = 'a'.repeat(4096 - open.length - byteLen);
+      const suffix = 'b'.repeat(14) + '"}';
+      const buf = Buffer.from(`${open}${pad}${ch}${suffix}`, 'utf8');
+      assert.equal(buf.length % 16, 0, label);
+      assert.equal(detectSaveStrategy('Save.sav', buf, undefined, { engine: 'unity' }), 'pure-json', label);
+      assert.equal(UnityAesJsonSaveCodec.sniff(buf, { engine: 'unity' }), false, label);
+    }
+
+    // (c) Pre-truncated 4096-byte headerSlice with byteLength > 4096
+    const fullUtf8Json = Buffer.from(`{"k":"${'a'.repeat(4089)}あtail"}`, 'utf8');
+    const headerSlice = fullUtf8Json.subarray(0, 4096);
+    assert.equal(
+      isCandidateSaveFile('Save.dat', headerSlice, { engine: 'unity', byteLength: fullUtf8Json.length }),
+      true
+    );
+
+    // (d) Binary 0x80 fills do NOT route to 'pure-json', and 4112-byte 0x80 fill sniffs as raw AES
+    const binaryBraceFill = Buffer.concat([Buffer.from('{'), Buffer.alloc(4999, 0x80)]);
+    const binary4112 = Buffer.alloc(4112, 0x80);
+    assert.notEqual(detectSaveStrategy('Save.sav', binaryBraceFill, undefined, { engine: 'unity' }), 'pure-json');
+    assert.notEqual(detectSaveStrategy('Save.sav', binary4112, undefined, { engine: 'unity' }), 'pure-json');
+    assert.equal(UnityAesJsonSaveCodec.sniff(binary4112, { engine: 'unity' }), true);
+
+    // (e) Valid UTF-8 plain JSON containing literal \uFFFD routes to 'pure-json'
+    const literalReplacementCharJson = Buffer.from('{"text":"broken \uFFFD glyph"}', 'utf8');
+    assert.equal(
+      detectSaveStrategy('Save.sav', literalReplacementCharJson, undefined, { engine: 'unity' }),
+      'pure-json'
+    );
   });
 });

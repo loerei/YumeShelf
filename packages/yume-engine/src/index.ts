@@ -388,7 +388,7 @@ export class YumeEngine {
     rawBuffer?: Buffer,
     jsonData?: any,
     options?: any
-  ): string | null {
+  ): CanonicalSaveStrategy | null {
     return detectSaveStrategy(fileName, rawBuffer, jsonData, options);
   }
 

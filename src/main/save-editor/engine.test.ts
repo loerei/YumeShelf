@@ -6,6 +6,7 @@ import {
   RubyHash,
   RubyInteger,
   RubyObject,
+  SaveCodecError,
   YumeEngine,
   dumpAllRubyMarshal,
   loadRubyMarshal,
@@ -1688,6 +1689,46 @@ describe('SaveDataEngine', () => {
       ]);
     }
 
+    function buildSyntheticWolfSav(variables: Record<number, number>): Buffer {
+      const seeds = [0x11, 0x22, 0x33];
+      const header = Buffer.alloc(20);
+      header[0] = seeds[0];
+      header[3] = seeds[1];
+      header[9] = seeds[2];
+
+      const varCount = 50;
+      const payload = Buffer.alloc(8 + varCount * 4);
+      payload.writeInt32LE(10, 0);
+      payload.writeInt32LE(varCount, 4);
+      for (const [idxStr, val] of Object.entries(variables)) {
+        const idx = Number.parseInt(idxStr, 10);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < varCount) {
+          payload.writeInt32LE(val, 8 + idx * 4);
+        }
+      }
+
+      let sum = 0;
+      for (const byte of payload) {
+        sum = (sum + byte) & 0xff;
+      }
+      header[2] = sum;
+
+      const intervals = [1, 2, 5];
+      const encrypted = Buffer.from(payload);
+      for (let s = 0; s < seeds.length; s++) {
+        const interval = intervals[s];
+        let currentSeed = seeds[s];
+        for (let i = 0; i < encrypted.length; i += interval) {
+          currentSeed = Math.imul(currentSeed, 0x343fd) + 0x269ec3;
+          currentSeed >>>= 0;
+          const keystream = (currentSeed >>> 28) & 7;
+          encrypted[i] ^= keystream;
+        }
+      }
+
+      return Buffer.concat([header, encrypted]);
+    }
+
     it('lists, loads, and surgically updates a UE5 GVAS .sav while preserving header and backup, and keeps Wolf .sav routing intact', async () => {
       const gvasSaveDir = path.resolve('/unreal/Saved/SaveGames');
       const gvasFile = path.join(gvasSaveDir, 'Slot1.sav');
@@ -1695,8 +1736,7 @@ describe('SaveDataEngine', () => {
 
       const wolfSaveDir = path.resolve('/wolf/Save');
       const wolfFile = path.join(wolfSaveDir, 'SaveData1.sav');
-      // Minimal 20-byte header + 16-byte payload (non-GVAS)
-      const wolfOriginal = Buffer.alloc(64, 0x00);
+      const wolfOriginal = buildSyntheticWolfSav({ 7: 99900 });
 
       const vfs = createVirtualFs({
         [gvasFile]: gvasOriginal,
@@ -1755,6 +1795,40 @@ describe('SaveDataEngine', () => {
       expect(await wolfEngine.listSaveFiles('wolf')).toEqual(['SaveData1.sav']);
       const loadedWolf = await wolfEngine.loadSave('wolf', 'SaveData1.sav');
       expect(loadedWolf.strategy).toBe('wolf-sav');
+      expect(loadedWolf.data.variables['7']).toBe(99900);
+    });
+
+    it('rejects invalid/corrupted Wolf RPG .sav buffers with SaveCodecError instead of returning an empty DTO', async () => {
+      const wolfSaveDir = path.resolve('/wolf/Save');
+      const corruptedFile = path.join(wolfSaveDir, 'Corrupted.sav');
+      const allZeroFile = path.join(wolfSaveDir, 'AllZero.sav');
+
+      const corruptedWolf = buildSyntheticWolfSav({ 7: 99900 });
+      corruptedWolf[2] = (corruptedWolf[2] + 1) & 0xff;
+
+      const vfs = createVirtualFs({
+        [corruptedFile]: corruptedWolf,
+        [allZeroFile]: Buffer.alloc(64, 0x00),
+      });
+
+      const wolfEngine = new SaveDataEngine(
+        makeConfig(vfs.customFs, {
+          getGamePaths: async () => ({
+            exeDir: path.resolve('/wolf'),
+            saveDir: wolfSaveDir,
+            dataDir: path.resolve('/wolf/Data'),
+            langDataDir: null,
+            engine: 'Wolf RPG',
+          }),
+        })
+      );
+
+      await expect(wolfEngine.loadSave('wolf', 'Corrupted.sav')).rejects.toSatisfy(
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
+      await expect(wolfEngine.loadSave('wolf', 'AllZero.sav')).rejects.toSatisfy(
+        (err: unknown) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+      );
     });
   });
 

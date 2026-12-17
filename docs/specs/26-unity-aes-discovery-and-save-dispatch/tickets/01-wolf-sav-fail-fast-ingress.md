@@ -4,7 +4,7 @@
 PRD: Engine-Aware Save Strategy Dispatch, Wolf Fail-Fast Ingress, and Generalized Unity AES Key/IV Discovery
 
 ## Status
-planned
+done
 
 ## Blocked by
 - None — can start immediately
@@ -53,7 +53,7 @@ planned
     );
     ```
 
-- [ ] 3. **Update host and legacy compiled Node Wolf `.sav` fixtures and add checksum-mismatch rejection tests**:
+- [x] 3. **Update host and legacy compiled Node Wolf `.sav` fixtures and add checksum-mismatch rejection tests**:
   - **Files:** **[MODIFY]** [`src/main/save-editor/engine.test.ts`](file:///d:/Projects/YumeShelf/src/main/save-editor/engine.test.ts), **[MODIFY]** [`tests/rpg-wolf-sav.test.js`](file:///d:/Projects/YumeShelf/tests/rpg-wolf-sav.test.js)
   - In `src/main/save-editor/engine.test.ts` (`Unreal GVAS (.sav) & Wolf RPG (.sav) coexistence`):
     - Replace the dummy `const wolfOriginal = Buffer.alloc(64, 0x00)` placeholder with a valid checksummed Wolf RPG `.sav` fixture containing a Tag-10 variable block so `wolfEngine.loadSave('wolf', 'SaveData1.sav')` verifies real Wolf decoding, asserting a concrete decoded variable value (e.g., `expect(loadedWolf.data.variables['7']).toBe(99900)`) alongside `expect(loadedWolf.strategy).toBe('wolf-sav')`.
@@ -65,15 +65,15 @@ planned
       - Unified System Variables + Matrix coexistence test (`tests/rpg-wolf-sav.test.js:127-156`)
     - Require `const { SaveCodecError } = require('@yumeshelf/engine');` and add a checksum-mismatch rejection assertion against `strategy.decode(...)` verifying `err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'`.
 
-- [ ] 4. **Build compiled main bundle and verify headless, Vitest, and legacy Node Wolf `.sav` suites**:
+- [x] 4. **Build compiled main bundle and verify headless, Vitest, and legacy Node Wolf `.sav` suites**:
   - **Files:** None (verification gate)
   - Run the full ticket verification command below to confirm `@yumeshelf/engine`, root `tsc`, `dist/main/`, `src/main/save-editor/engine.test.ts`, `tests/rpg-wolf-sav.test.js`, and `tests/save-editor-contracts.test.js` all pass green.
 
 ## Acceptance Criteria
 - [x] `WolfSavSaveCodec.sniff(rawBuffer)` accurately distinguishes valid checksummed Wolf RPG `.sav` buffers (Tag-10, flat variable-array, and matrix structures) from `undefined`, truncated, checksum-mismatched, all-zero, checksum-valid table-less (`header[2] === 0x8c`), and Base64/JSON payloads without throwing.
 - [x] `WolfSavSaveCodec.decode` throws `SaveCodecError` (`'CHECKSUM_FAILED'` or `'PARSE_FAILED'`) whenever `rawData` is not a `Buffer` (`undefined as unknown as Buffer`) or `< 20` bytes, payload checksum fails, or both `sysVarOffset` and `matrixOffset` are `-1`, eliminating silent empty `{ variables: {} }` returns.
-- [ ] Existing valid Wolf RPG decode, surgical update (`applySaveUpdates`), schema extraction, re-encode round-trip tests, and compiled Node tests (`tests/rpg-wolf-sav.test.js`, `tests/save-editor-contracts.test.js`) pass without regression (including CJS `instanceof SaveCodecError` parity).
-- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck && npm run typecheck && npm run build:main && npm run test:vitest -- src/main/save-editor/engine.test.ts && pnpm exec cross-env ELECTRON_OVERRIDE_DIST_PATH=. node --test tests/rpg-wolf-sav.test.js tests/save-editor-contracts.test.js`.
+- [x] Existing valid Wolf RPG decode, surgical update (`applySaveUpdates`), schema extraction, re-encode round-trip tests, and compiled Node tests (`tests/rpg-wolf-sav.test.js`, `tests/save-editor-contracts.test.js`) pass without regression (including CJS `instanceof SaveCodecError` parity).
+- [x] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck && npm run typecheck && npm run build:main && npm run test:vitest -- src/main/save-editor/engine.test.ts && pnpm exec cross-env ELECTRON_OVERRIDE_DIST_PATH=. node --test tests/rpg-wolf-sav.test.js tests/save-editor-contracts.test.js`.
 
 ## Verification Command
 ```bash

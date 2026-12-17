@@ -3,8 +3,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { SaveCodecError } = require('@yumeshelf/engine');
 const wolfMod = require('../dist/main/save-editor/formats/rpg-wolf-sav.js');
 const strategy = wolfMod.default || wolfMod;
+
+function computeChecksum(buf) {
+    let sum = 0;
+    for (const byte of buf) sum = (sum + byte) & 0xFF;
+    return sum;
+}
 
 function testCrypt(data, seeds) {
     const intervals = [1, 2, 5];
@@ -52,6 +59,7 @@ test('Wolf RPG Save Format - Decode & mutate flat variable array (Tag 10 standar
     tagBuffer.writeInt32LE(19, 8 + 4 * 4);    // Var 4 (Time Hour) = 19
     tagBuffer.writeInt32LE(10, 8 + 5 * 4);    // Var 5 (Time Min) = 10
 
+    header[2] = computeChecksum(tagBuffer);
     const encrypted = testCrypt(tagBuffer, seeds);
     const mockSaveBuffer = Buffer.concat([header, encrypted]);
 
@@ -105,6 +113,7 @@ test('Wolf RPG Save Format - Decode & mutate segmented table matrix (500-table l
     }
 
     const unencrypted = Buffer.concat([delimiter, matrixHeader, matrixBody]);
+    header[2] = computeChecksum(unencrypted);
     const encrypted = testCrypt(unencrypted, seeds);
     const mockSaveBuffer = Buffer.concat([header, encrypted]);
 
@@ -152,6 +161,7 @@ test('Wolf RPG Save Format - Unified coexistence of System Variables (sys_X) and
     }
 
     const unencrypted = Buffer.concat([sysTagBuffer, delimiter, matrixHeader, matrixBody]);
+    header[2] = computeChecksum(unencrypted);
     const encrypted = testCrypt(unencrypted, seeds);
     const mockSaveBuffer = Buffer.concat([header, encrypted]);
 
@@ -206,4 +216,29 @@ test('Wolf RPG Save Format - Metadata cache extracts custom names and invalidate
 
     // Clean up
     fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+test('Wolf RPG Save Format - Rejects checksum mismatch with SaveCodecError(CHECKSUM_FAILED)', async () => {
+    const seeds = [0x11, 0x22, 0x33];
+    const header = Buffer.alloc(20);
+    header[0] = seeds[0];
+    header[3] = seeds[1];
+    header[9] = seeds[2];
+
+    const varCount = 50;
+    const tagBuffer = Buffer.alloc(8 + varCount * 4);
+    tagBuffer.writeInt32LE(10, 0);
+    tagBuffer.writeInt32LE(varCount, 4);
+    tagBuffer.writeInt32LE(12345, 8);
+
+    header[2] = (computeChecksum(tagBuffer) + 1) & 0xFF;
+    const encrypted = testCrypt(tagBuffer, seeds);
+    const corruptedBuffer = Buffer.concat([header, encrypted]);
+
+    await assert.rejects(
+        async () => {
+            await strategy.decode(corruptedBuffer, null, 'SaveData_Corrupt.sav');
+        },
+        (err) => err instanceof SaveCodecError && err.code === 'CHECKSUM_FAILED'
+    );
 });

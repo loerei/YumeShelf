@@ -252,9 +252,14 @@ describe('startMainRuntime', () => {
 });
 
 describe('createBeforeQuitFlushHandler', () => {
-  it('flushes caches and disposes addonHostService once while transitioning quitFlushState', async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('flushes caches and disposes iconPipeline and addonHostService once while transitioning quitFlushState', async () => {
     const app = { quit: vi.fn() };
-    const iconPipeline = { flushCache: vi.fn(async () => undefined) };
+    const iconPipeline = { dispose: vi.fn(async () => undefined) };
     const saveEditorTranslationOrchestrator = { flushCache: vi.fn(async () => undefined) };
     const bergamotWorkerHost = { dispose: vi.fn(async () => undefined) };
     const addonHostService = { dispose: vi.fn(async () => undefined) };
@@ -273,7 +278,7 @@ describe('createBeforeQuitFlushHandler', () => {
     await flush.handler({ preventDefault: preventDefault1 });
 
     expect(preventDefault1).toHaveBeenCalledTimes(1);
-    expect(iconPipeline.flushCache).toHaveBeenCalledTimes(1);
+    expect(iconPipeline.dispose).toHaveBeenCalledTimes(1);
     expect(saveEditorTranslationOrchestrator.flushCache).toHaveBeenCalledTimes(1);
     expect(bergamotWorkerHost.dispose).toHaveBeenCalledTimes(1);
     expect(addonHostService.dispose).toHaveBeenCalledTimes(1);
@@ -284,5 +289,104 @@ describe('createBeforeQuitFlushHandler', () => {
     await flush.handler({ preventDefault: preventDefault2 });
     expect(preventDefault2).not.toHaveBeenCalled();
     expect(addonHostService.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs sanitized warning when a teardown task rejects, completes remaining tasks, and calls app.quit()', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = { quit: vi.fn() };
+    const iconPipeline = {
+      dispose: vi.fn(async () => {
+        throw new Error('Failed flushing C:\\Users\\alice\\AppData\\index.json');
+      }),
+    };
+    const saveEditorTranslationOrchestrator = { flushCache: vi.fn(async () => undefined) };
+    const bergamotWorkerHost = { dispose: vi.fn(async () => undefined) };
+    const addonHostService = { dispose: vi.fn(async () => undefined) };
+
+    const flush = createBeforeQuitFlushHandler({
+      app,
+      iconPipeline,
+      saveEditorTranslationOrchestrator,
+      bergamotWorkerHost,
+      addonHostService,
+    });
+
+    await flush.handler({ preventDefault: vi.fn() });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toBe('[MAIN][LIFECYCLE] before-quit teardown task failed:');
+    const payload = warnSpy.mock.calls[0][1] as { task?: string; errorChain?: unknown };
+    expect(payload.task).toBe('iconPipeline.dispose');
+    const serialized = JSON.stringify(payload);
+    expect(serialized).toContain('<USER_DIR>');
+    expect(serialized).not.toContain('alice');
+    expect(saveEditorTranslationOrchestrator.flushCache).toHaveBeenCalledTimes(1);
+    expect(bergamotWorkerHost.dispose).toHaveBeenCalledTimes(1);
+    expect(addonHostService.dispose).toHaveBeenCalledTimes(1);
+    expect(app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs sanitized warning when a teardown task throws synchronously, completes remaining tasks, and calls app.quit()', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = { quit: vi.fn() };
+    const iconPipeline = {
+      dispose: vi.fn(() => {
+        throw new Error('Sync dispose boom at C:\\Users\\alice\\AppData\\index.json');
+      }),
+    };
+    const saveEditorTranslationOrchestrator = { flushCache: vi.fn(async () => undefined) };
+    const bergamotWorkerHost = { dispose: vi.fn(async () => undefined) };
+    const addonHostService = { dispose: vi.fn(async () => undefined) };
+
+    const flush = createBeforeQuitFlushHandler({
+      app,
+      iconPipeline,
+      saveEditorTranslationOrchestrator,
+      bergamotWorkerHost,
+      addonHostService,
+    });
+
+    await flush.handler({ preventDefault: vi.fn() });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0][0]).toBe('[MAIN][LIFECYCLE] before-quit teardown task failed:');
+    const payload = warnSpy.mock.calls[0][1] as { task?: string; errorChain?: unknown };
+    expect(payload.task).toBe('iconPipeline.dispose');
+    const serialized = JSON.stringify(payload);
+    expect(serialized).toContain('<USER_DIR>');
+    expect(serialized).not.toContain('alice');
+    expect(saveEditorTranslationOrchestrator.flushCache).toHaveBeenCalledTimes(1);
+    expect(bergamotWorkerHost.dispose).toHaveBeenCalledTimes(1);
+    expect(addonHostService.dispose).toHaveBeenCalledTimes(1);
+    expect(app.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs pendingTasks when teardown times out and calls app.quit()', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = { quit: vi.fn() };
+    const iconPipeline = {
+      dispose: vi.fn(() => new Promise<void>(() => {})),
+    };
+    const saveEditorTranslationOrchestrator = { flushCache: vi.fn(async () => undefined) };
+    const bergamotWorkerHost = { dispose: vi.fn(async () => undefined) };
+
+    const flush = createBeforeQuitFlushHandler({
+      app,
+      iconPipeline,
+      saveEditorTranslationOrchestrator,
+      bergamotWorkerHost,
+      timeoutMs: 100,
+    });
+
+    const flushPromise = flush.handler({ preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPromise;
+
+    expect(warnSpy).toHaveBeenCalledWith('[MAIN][LIFECYCLE] before-quit teardown timed out:', {
+      timeoutMs: 100,
+      pendingTasks: ['iconPipeline.dispose'],
+    });
+    expect(app.quit).toHaveBeenCalledTimes(1);
   });
 });

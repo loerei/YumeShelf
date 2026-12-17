@@ -509,7 +509,7 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
         }
     });
 
-    await t.test('convertIcoBufferToPng decodes via createFromBuffer when available', () => {
+    await t.test('convertIcoBufferToPng decodes via createFromBuffer when available', async () => {
         const mockImg = {
             isEmpty: () => false,
             toPNG: () => Buffer.from('mock-png-from-buffer')
@@ -518,11 +518,11 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
             createFromBuffer: () => mockImg,
             createFromPath: () => null
         };
-        const result = convertIcoBufferToPng(Buffer.from('mock-ico'), mockFactory);
+        const result = await convertIcoBufferToPng(Buffer.from('mock-ico'), mockFactory);
         assert.equal(result.toString(), 'mock-png-from-buffer');
     });
 
-    await t.test('convertIcoBufferToPng falls back to createFromPath when createFromBuffer returns empty', () => {
+    await t.test('convertIcoBufferToPng falls back to createFromPath when createFromBuffer returns empty', async () => {
         const emptyImg = {
             isEmpty: () => true
         };
@@ -538,13 +538,13 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
                 return validImg;
             }
         };
-        const result = convertIcoBufferToPng(Buffer.from('mock-ico-data'), mockFactory);
+        const result = await convertIcoBufferToPng(Buffer.from('mock-ico-data'), mockFactory);
         assert.equal(result.toString(), 'mock-png-from-path');
         assert.ok(createdPath, 'createFromPath must be called with temp file path');
         assert.ok(createdPath.endsWith('.ico'));
     });
 
-    await t.test('convertIcoBufferToPng returns null when factory returns empty or is absent', () => {
+    await t.test('convertIcoBufferToPng returns null when factory returns empty or is absent', async () => {
         const emptyImg = {
             isEmpty: () => true
         };
@@ -552,8 +552,8 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
             createFromBuffer: () => emptyImg,
             createFromPath: () => emptyImg
         };
-        assert.equal(convertIcoBufferToPng(Buffer.from('ico'), mockFactory), null);
-        assert.equal(convertIcoBufferToPng(Buffer.from('ico'), {}), null);
+        assert.equal(await convertIcoBufferToPng(Buffer.from('ico'), mockFactory), null);
+        assert.equal(await convertIcoBufferToPng(Buffer.from('ico'), {}), null);
     });
 
     await t.test('Protocol handler transcodes standard ICO PE icon to image/png when nativeImage is provided', async () => {
@@ -605,6 +605,55 @@ test('Group 4: Cache Version Invalidation & Transparent Border Cropping', async 
             const cached = await tryGetCachedIconBuffer(mockApp, icoPeExe);
             assert.ok(cached);
             assert.equal(cached.toString(), 'transcoded-png-bytes');
+        } finally {
+            Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+        }
+    });
+
+    await t.test('service.ts honors injected IconPipelineOptions.nativeImage with single createFromBuffer call per uncached PNG', async () => {
+        const originalPlatform = process.platform;
+        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+        try {
+            _resetIconCacheStateForTesting();
+            const pngPeExe = path.join(tmpDir, 'single-crop-png-game.exe');
+            const { peBuf } = buildMockPeBufferWithPadding(0, 0, false);
+            await fs.writeFile(pngPeExe, peBuf);
+
+            let registeredProtocolHandler = null;
+            const mockProtocol = {
+                handle: (_scheme, handler) => {
+                    registeredProtocolHandler = handler;
+                }
+            };
+
+            let createFromBufferCalls = 0;
+            const mockImg = {
+                isEmpty: () => false,
+                toPNG: () => Buffer.from('single-pass-png'),
+                getSize: () => ({ width: 256, height: 256 }),
+                toBitmap: () => Buffer.alloc(256 * 256 * 4, 255)
+            };
+            const mockNativeImage = {
+                createFromBuffer: () => {
+                    createFromBufferCalls += 1;
+                    return mockImg;
+                }
+            };
+
+            const pipeline = createIconPipeline({
+                app: mockApp,
+                protocol: mockProtocol,
+                ipcMain: { handle: () => {} },
+                sourceRootDir: path.resolve(__dirname, '..'),
+                nativeImage: mockNativeImage
+            });
+            pipeline.registerProtocolHandler();
+
+            const req = new Request(`game-icon://app?path=${encodeURIComponent(pngPeExe)}`);
+            const resp = await registeredProtocolHandler(req);
+            assert.equal(resp.status, 200);
+            await pipeline.flushCache();
+            assert.equal(createFromBufferCalls, 1, 'createFromBuffer should be invoked exactly once per uncached PNG extraction');
         } finally {
             Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
         }

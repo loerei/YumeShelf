@@ -1,15 +1,23 @@
 import * as path from 'node:path';
-import * as fsSync from 'node:fs';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
 import { nativeImage } from 'electron';
-import { cropTransparentPaddingFromBuffer } from './cropper';
 import {
-    tryGetCachedIconBuffer,
-    storeHighResIconInCache,
-    flushPendingIconCacheState
+    cropTransparentPaddingFromBuffer,
+    type NativeImageFactoryLike,
+    type NativeImageLike,
+    type NativeImageSummary
+} from './cropper';
+import {
+    createIconCacheStore,
+    type IconCacheStoreOptions
 } from './cache';
-import { createWorkerPool } from './worker-pool';
+import {
+    createWorkerPool,
+    type WorkerPoolOptions
+} from './worker-pool';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 import {
     YumeEngine,
     type ExtractIconOptions,
@@ -22,7 +30,10 @@ import {
 export interface IconPipelineAppInterface {
     getPath(name: string): string;
     getAppPath(): string;
-    getFileIcon(path: string, options?: { size: 'small' | 'normal' | 'large' }): Promise<any>;
+    getFileIcon(
+        path: string,
+        options?: { size: 'small' | 'normal' | 'large' }
+    ): Promise<NativeImageLike | null | undefined>;
 }
 
 export interface IconPipelineProtocolInterface {
@@ -30,7 +41,7 @@ export interface IconPipelineProtocolInterface {
 }
 
 export interface IconPipelineIpcMainInterface {
-    handle(channel: string, listener: (event: any, ...args: any[]) => any): void;
+    handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 export interface IconPipelineOptions {
@@ -38,16 +49,21 @@ export interface IconPipelineOptions {
     protocol: IconPipelineProtocolInterface;
     ipcMain: IconPipelineIpcMainInterface;
     sourceRootDir: string;
-    nativeImage?: any;
+    nativeImage?: NativeImageFactoryLike | null;
     extractIconOptions?: Partial<ExtractIconOptions>;
     targetPlatform?: NodeJS.Platform;
+    cacheStoreOptions?: IconCacheStoreOptions;
+    workerPoolOptions?: Pick<
+        WorkerPoolOptions,
+        'bootTimeoutMs' | 'extractTimeoutMs' | 'killTimeoutMs' | 'bootFailureCooldownMs' | 'forkImpl'
+    >;
 }
 
 export interface IconPayload {
     dataUrl: string;
     fit: 'cover' | 'contain';
     source: string;
-    debug: any;
+    debug: unknown;
 }
 
 export interface ProcessedIconResult {
@@ -65,8 +81,18 @@ export interface ProcessedIconResult {
         | 'app-file-icon-fallback';
     width?: number;
     height?: number;
-    crop?: any;
-    debug?: any;
+    crop?: NativeImageSummary | null;
+    debug?: Record<string, unknown> | null;
+}
+
+export interface ConvertIcoFileHandle {
+    writeFile(data: Uint8Array): Promise<void>;
+    close(): Promise<void>;
+}
+
+export interface ConvertIcoFs {
+    open(targetPath: string, flags: string, mode?: number): Promise<ConvertIcoFileHandle>;
+    unlink(targetPath: string): Promise<void>;
 }
 
 export function findLocalGameImage(targetPath: string): LocalGameImageResult | null {
@@ -112,9 +138,10 @@ export interface IconPipeline {
     registerIpcHandler(): void;
     registerProtocolHandler(): void;
     flushCache(): Promise<void>;
+    dispose(): Promise<void>;
 }
 
-function createIconPayload(dataUrl: string, fit = 'contain', source = 'unknown', debug: any = null): IconPayload {
+function createIconPayload(dataUrl: string, fit = 'contain', source = 'unknown', debug: unknown = null): IconPayload {
     return {
         dataUrl,
         fit: fit === 'cover' ? 'cover' : 'contain',
@@ -123,9 +150,13 @@ function createIconPayload(dataUrl: string, fit = 'contain', source = 'unknown',
     };
 }
 
-export function convertIcoBufferToPng(icoBuffer: Buffer, customNativeImage?: any): Buffer | null {
+export async function convertIcoBufferToPng(
+    icoBuffer: Buffer,
+    customNativeImage?: NativeImageFactoryLike | null,
+    fsOverride?: ConvertIcoFs
+): Promise<Buffer | null> {
     try {
-        const factory = customNativeImage ?? nativeImage ?? null;
+        const factory: NativeImageFactoryLike | null = customNativeImage ?? nativeImage ?? null;
         if (factory) {
             if (typeof factory.createFromBuffer === 'function') {
                 const img = factory.createFromBuffer(icoBuffer);
@@ -134,23 +165,51 @@ export function convertIcoBufferToPng(icoBuffer: Buffer, customNativeImage?: any
                 }
             }
             if (typeof factory.createFromPath === 'function') {
+                const fsImpl: ConvertIcoFs = fsOverride ?? fs.promises;
                 const tempIcoPath = path.join(
                     os.tmpdir(),
                     `yume-icon-${process.pid}-${Date.now()}-${crypto.randomUUID()}.ico`
                 );
+                let handle: ConvertIcoFileHandle | null = null;
+                let createdTempFile = false;
                 try {
-                    fsSync.writeFileSync(tempIcoPath, icoBuffer);
+                    handle = await fsImpl.open(tempIcoPath, 'wx', 0o600);
+                    createdTempFile = true;
+                    await handle.writeFile(icoBuffer);
+                    const openHandle = handle;
+                    handle = null;
+                    await openHandle.close();
                     const img = factory.createFromPath(tempIcoPath);
-                    if (img && typeof img.isEmpty === 'function' && !img.isEmpty() && typeof img.toPNG === 'function') {
+                    if (
+                        img &&
+                        typeof img.isEmpty === 'function' &&
+                        !img.isEmpty() &&
+                        typeof img.toPNG === 'function'
+                    ) {
                         return img.toPNG();
                     }
                 } finally {
-                    try { fsSync.unlinkSync(tempIcoPath); } catch {}
+                    if (handle !== null) {
+                        try {
+                            await handle.close();
+                        } catch {
+                            // Preserve primary failure and continue temp-file cleanup
+                        }
+                    }
+                    if (createdTempFile) {
+                        try {
+                            await fsImpl.unlink(tempIcoPath);
+                        } catch {
+                            // Best-effort temp file cleanup
+                        }
+                    }
                 }
             }
         }
-    } catch (err) {
-        console.warn('[MAIN][ICON] Failed to convert ICO buffer to PNG:', err);
+    } catch (err: unknown) {
+        console.warn('[MAIN][ICON] Failed to convert ICO buffer to PNG:', {
+            errorChain: extractSanitizedCauseChain(err)
+        });
     }
     return null;
 }
@@ -163,10 +222,37 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         sourceRootDir,
         nativeImage: customNativeImage,
         extractIconOptions,
-        targetPlatform
+        targetPlatform,
+        cacheStoreOptions,
+        workerPoolOptions
     } = pipelineOptions;
-    const pool = createWorkerPool({ app, sourceRootDir });
-    const nativeImageFactory = customNativeImage ?? nativeImage ?? null;
+
+    const cacheStore = createIconCacheStore(cacheStoreOptions);
+    const pool = createWorkerPool({
+        app,
+        sourceRootDir,
+        targetPlatform: extractIconOptions?.targetPlatform ?? targetPlatform,
+        ...workerPoolOptions
+    });
+    const nativeImageFactory: NativeImageFactoryLike | null = customNativeImage ?? nativeImage ?? null;
+    let disposed = false;
+
+    function persistIconToCache(
+        targetPath: string,
+        buffer: Buffer,
+        meta?: unknown
+    ): void {
+        void cacheStore.storeHighResIconInCache(app, targetPath, buffer, meta).catch((err: unknown) => {
+            try {
+                console.warn('[MAIN][CACHE] Failed to persist high-res icon to cache:', {
+                    targetPath: sanitizeUserPaths(targetPath),
+                    errorChain: extractSanitizedCauseChain(err),
+                });
+            } catch {
+                // Non-blocking diagnostic sink: never re-reject detached cache-write catch on EPIPE/logger throw
+            }
+        });
+    }
 
     async function processIconExtraction(
         targetPath: string,
@@ -176,12 +262,15 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         if (!targetPath || typeof targetPath !== 'string') {
             return null;
         }
-        if (signal?.aborted) {
+        if (disposed || signal?.aborted) {
             return null;
         }
 
         // Stage 1: Disk Cache Lookup
-        const cachedBuffer = await tryGetCachedIconBuffer(app, targetPath);
+        const cachedBuffer = await cacheStore.tryGetCachedIconBuffer(app, targetPath);
+        if (disposed || signal?.aborted) {
+            return null;
+        }
         if (cachedBuffer) {
             return {
                 buffer: cachedBuffer,
@@ -200,12 +289,15 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                 signal: signal ?? options?.signal ?? extractIconOptions?.signal
             };
             extracted = await YumeEngine.extractIcon(targetPath, extractOptions);
-        } catch (err) {
-            console.warn(`[MAIN][ICON] Engine extraction error for ${targetPath}:`, err);
+        } catch (err: unknown) {
+            console.warn('[MAIN][ICON] Engine extraction error:', {
+                targetPath: sanitizeUserPaths(targetPath),
+                errorChain: extractSanitizedCauseChain(err)
+            });
             extracted = null;
         }
 
-        if (signal?.aborted) {
+        if (disposed || signal?.aborted) {
             return null;
         }
 
@@ -225,11 +317,11 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                         extracted.buffer,
                         { nativeImage: nativeImageFactory }
                     );
-                    storeHighResIconInCache(app, targetPath, croppedBuffer, {
+                    persistIconToCache(targetPath, croppedBuffer, {
                         source: 'pe-rsrc',
                         width: extracted.width,
                         height: extracted.height
-                    }).catch(() => {});
+                    });
                     return {
                         buffer: croppedBuffer,
                         mimeType: 'image/png',
@@ -239,17 +331,20 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                         crop: cropSummary
                     };
                 } else {
-                    const pngBuf = convertIcoBufferToPng(extracted.buffer, nativeImageFactory);
+                    const pngBuf = await convertIcoBufferToPng(extracted.buffer, nativeImageFactory);
+                    if (disposed || signal?.aborted) {
+                        return null;
+                    }
                     if (pngBuf) {
                         const { buffer: croppedBuffer, summary: cropSummary } = cropTransparentPaddingFromBuffer(
                             pngBuf,
                             { nativeImage: nativeImageFactory }
                         );
-                        storeHighResIconInCache(app, targetPath, croppedBuffer, {
+                        persistIconToCache(targetPath, croppedBuffer, {
                             source: 'pe-rsrc-ico-converted',
                             width: extracted.width,
                             height: extracted.height
-                        }).catch(() => {});
+                        });
                         return {
                             buffer: croppedBuffer,
                             mimeType: 'image/png',
@@ -276,7 +371,7 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                         extracted.buffer,
                         { nativeImage: nativeImageFactory }
                     );
-                    storeHighResIconInCache(app, targetPath, croppedBuffer, { source: 'app-bundle' }).catch(() => {});
+                    persistIconToCache(targetPath, croppedBuffer, { source: 'app-bundle' });
                     return {
                         buffer: croppedBuffer,
                         mimeType: 'image/png',
@@ -292,7 +387,7 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                                 pngBuffer,
                                 { nativeImage: nativeImageFactory }
                             );
-                            storeHighResIconInCache(app, targetPath, croppedBuffer, { source: 'app-bundle' }).catch(() => {});
+                            persistIconToCache(targetPath, croppedBuffer, { source: 'app-bundle' });
                             return {
                                 buffer: croppedBuffer,
                                 mimeType: 'image/png',
@@ -300,8 +395,11 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                                 crop: cropSummary
                             };
                         }
-                    } catch {
-                        // Ignore error and fall through to Stage 5
+                    } catch (err: unknown) {
+                        console.warn('[MAIN][ICON] Failed to convert app-bundle icon buffer to PNG:', {
+                            targetPath: sanitizeUserPaths(targetPath),
+                            errorChain: extractSanitizedCauseChain(err)
+                        });
                     }
                     // Strict PNG egress: if nativeImageFactory is omitted, throws, or produces an empty/invalid image,
                     // DO NOT return raw .icns bytes; fall through to Stage 5 (app.getFileIcon).
@@ -314,16 +412,24 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         const currentPlatform =
             options?.targetPlatform ?? extractIconOptions?.targetPlatform ?? targetPlatform ?? process.platform;
 
-        if (currentPlatform === 'win32' && !isMacBundle && !signal?.aborted) {
+        if (currentPlatform === 'win32' && !isMacBundle && !disposed && !signal?.aborted) {
             try {
-                const result = await pool.enqueueExtraction(targetPath);
+                const result = await pool.enqueueExtraction(targetPath, signal);
+                if (
+                    disposed ||
+                    signal?.aborted ||
+                    result?.meta?.cause === 'pool_disposed' ||
+                    result?.meta?.cause === 'aborted'
+                ) {
+                    return null;
+                }
                 if (result?.base64) {
                     const rawBuffer = Buffer.from(result.base64, 'base64');
                     const { buffer: croppedBuffer, summary: cropSummary } = cropTransparentPaddingFromBuffer(
                         rawBuffer,
                         { nativeImage: nativeImageFactory }
                     );
-                    storeHighResIconInCache(app, targetPath, croppedBuffer, result.meta || null).catch(() => {});
+                    persistIconToCache(targetPath, croppedBuffer, result.meta || null);
                     return {
                         buffer: croppedBuffer,
                         mimeType: 'image/png',
@@ -332,34 +438,46 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                         debug: { extractor: result.meta || null }
                     };
                 }
-            } catch (error) {
-                console.error('[MAIN][IPC] extract-file-icon node-worker error:', error);
+            } catch (error: unknown) {
+                console.error('[MAIN][IPC] extract-file-icon node-worker error:', {
+                    targetPath: sanitizeUserPaths(targetPath),
+                    errorChain: extractSanitizedCauseChain(error)
+                });
             }
         }
 
         // Stage 5: App Native File Icon Fallback
-        if (signal?.aborted) {
+        if (disposed || signal?.aborted) {
             return null;
         }
 
         try {
             const icon = await app.getFileIcon(targetPath, { size: 'large' });
-            if (!icon || (typeof icon.isEmpty === 'function' && icon.isEmpty())) return null;
+            if (disposed || signal?.aborted) {
+                return null;
+            }
+            if (!icon || (typeof icon.isEmpty === 'function' && icon.isEmpty()) || typeof icon.toPNG !== 'function') {
+                return null;
+            }
             const fallbackBuffer = icon.toPNG();
             const { buffer: croppedFallback, summary: cropSummary } = cropTransparentPaddingFromBuffer(
                 fallbackBuffer,
                 { nativeImage: nativeImageFactory }
             );
-            storeHighResIconInCache(app, targetPath, croppedFallback, {
+            persistIconToCache(targetPath, croppedFallback, {
                 source: 'app-file-icon-fallback'
-            }).catch(() => {});
+            });
             return {
                 buffer: croppedFallback,
                 mimeType: 'image/png',
                 source: 'app-file-icon-fallback',
                 crop: cropSummary
             };
-        } catch {
+        } catch (err: unknown) {
+            console.warn('[MAIN][ICON] app.getFileIcon fallback failed:', {
+                targetPath: sanitizeUserPaths(targetPath),
+                errorChain: extractSanitizedCauseChain(err)
+            });
             return null;
         }
     }
@@ -379,8 +497,8 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         }
 
         const dataUrl = `data:${result.mimeType};base64,${result.buffer.toString('base64')}`;
-        let debug: any = result.debug ?? null;
-        if (!debug) {
+        let debug: unknown = result.debug ?? null;
+        if (!result.debug) {
             if (result.source === 'app-file-icon-fallback') {
                 debug = result.crop || null;
             } else if (result.source === 'pe-rsrc-ico') {
@@ -395,21 +513,26 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                     crop: result.crop || null
                 };
             }
-        } else if (result.source === 'extracted-high-res' && result.crop && !debug.crop) {
-            debug = { ...debug, crop: result.crop || null };
+        } else if (
+            result.source === 'extracted-high-res' &&
+            result.crop &&
+            !('crop' in result.debug)
+        ) {
+            debug = { ...result.debug, crop: result.crop || null };
         }
 
         return createIconPayload(dataUrl, 'contain', result.source, debug);
     }
 
     async function handleProtocolRequest(request: Request): Promise<Response> {
+        let targetPath: string | null = null;
         try {
             if (request.signal?.aborted) {
                 return new Response(null, { status: 499, headers: defensiveHeaders });
             }
 
             const urlObj = new URL(request.url);
-            const targetPath = urlObj.searchParams.get('path');
+            targetPath = urlObj.searchParams.get('path');
             if (!targetPath || !isValidIconTargetPath(targetPath)) {
                 return new Response('Invalid or forbidden path', {
                     status: 400,
@@ -433,18 +556,25 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                 });
             }
 
-            return new Response(result.buffer as any, {
+            const responseBody: Uint8Array<ArrayBuffer> =
+                result.buffer.buffer instanceof ArrayBuffer
+                    ? new Uint8Array(result.buffer.buffer, result.buffer.byteOffset, result.buffer.byteLength)
+                    : Uint8Array.from(result.buffer);
+            return new Response(responseBody, {
                 status: 200,
                 headers: {
                     'Content-Type': result.mimeType || 'image/png',
                     ...defensiveHeaders
                 }
             });
-        } catch (error) {
+        } catch (error: unknown) {
             if (request.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
                 return new Response(null, { status: 499, headers: defensiveHeaders });
             }
-            console.error('[MAIN][PROTOCOL] game-icon error:', error);
+            console.error('[MAIN][PROTOCOL] game-icon error:', {
+                ...(targetPath ? { targetPath: sanitizeUserPaths(targetPath) } : {}),
+                errorChain: extractSanitizedCauseChain(error)
+            });
             return new Response('Internal error', {
                 status: 500,
                 headers: defensiveHeaders
@@ -459,17 +589,40 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
     function registerIpcHandler(): void {
         ipcMain.handle('get-icon', async (_event, targetPath) => {
             try {
+                if (typeof targetPath !== 'string') {
+                    return null;
+                }
                 return await resolveIconDataUrl(targetPath);
-            } catch (error) {
-                console.error(`[MAIN][IPC] get-icon top-level error for ${targetPath}:`, error);
+            } catch (error: unknown) {
+                console.error('[MAIN][IPC] get-icon top-level error:', {
+                    targetPath: sanitizeUserPaths(targetPath),
+                    errorChain: extractSanitizedCauseChain(error)
+                });
                 return null;
             }
         });
     }
 
+    async function dispose(): Promise<void> {
+        disposed = true;
+        const results = await Promise.allSettled([cacheStore.dispose(app), pool.dispose()]);
+        for (const outcome of results) {
+            if (outcome.status === 'rejected') {
+                try {
+                    console.warn('[MAIN][ICON] Pipeline teardown task failed:', {
+                        errorChain: extractSanitizedCauseChain(outcome.reason),
+                    });
+                } catch {
+                    // Non-blocking diagnostic sink
+                }
+            }
+        }
+    }
+
     return {
         registerIpcHandler,
         registerProtocolHandler,
-        flushCache: () => flushPendingIconCacheState(app)
+        flushCache: () => cacheStore.flush(app),
+        dispose
     };
 }

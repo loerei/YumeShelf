@@ -1,7 +1,7 @@
 import type { BergamotModelManager, BergamotWorkerHost } from '@yumeshelf/translator/bergamot';
 import type { AddonHostService } from '../addons/addon-host-service';
 import type { SaveEditorTranslationOrchestrator } from '../save-editor/translation-orchestrator';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
 
 export function attachProcessDiagnostics(app: any): void {
     app.on('ready', () => {
@@ -114,7 +114,7 @@ export async function startMainRuntime({
 
 export interface BeforeQuitFlushDeps {
     readonly app: { quit(): void };
-    readonly iconPipeline: { flushCache(): Promise<unknown> };
+    readonly iconPipeline: { dispose(): Promise<unknown> };
     readonly saveEditorTranslationOrchestrator: { flushCache(): Promise<unknown> };
     readonly bergamotWorkerHost: { dispose(): Promise<unknown> };
     readonly addonHostService?: { dispose(): Promise<unknown> };
@@ -137,22 +137,66 @@ export function createBeforeQuitFlushHandler(deps: BeforeQuitFlushDeps) {
         event.preventDefault();
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
         try {
-            const flushTasks: Promise<unknown>[] = [
-                deps.iconPipeline.flushCache(),
-                deps.saveEditorTranslationOrchestrator.flushCache(),
-                deps.bergamotWorkerHost.dispose(),
+            const timeoutMs = deps.timeoutMs ?? 3000;
+            const namedTasks: Array<{ readonly name: string; readonly run: () => Promise<unknown> }> = [
+                { name: 'iconPipeline.dispose', run: () => deps.iconPipeline.dispose() },
+                {
+                    name: 'saveEditorTranslationOrchestrator.flushCache',
+                    run: () => deps.saveEditorTranslationOrchestrator.flushCache(),
+                },
+                { name: 'bergamotWorkerHost.dispose', run: () => deps.bergamotWorkerHost.dispose() },
+                ...(deps.addonHostService
+                    ? [{ name: 'addonHostService.dispose', run: () => deps.addonHostService!.dispose() }]
+                    : []),
             ];
-            if (deps.addonHostService) {
-                flushTasks.push(deps.addonHostService.dispose());
-            }
+            const pendingTasks = new Set(namedTasks.map((task) => task.name));
+            const trackedTasks = namedTasks.map((task) => {
+                let taskPromise: Promise<unknown>;
+                try {
+                    taskPromise = Promise.resolve(task.run());
+                } catch (syncError: unknown) {
+                    taskPromise = Promise.reject(syncError);
+                }
+                return taskPromise.then(
+                    () => {
+                        pendingTasks.delete(task.name);
+                    },
+                    (reason: unknown) => {
+                        pendingTasks.delete(task.name);
+                        try {
+                            console.warn('[MAIN][LIFECYCLE] before-quit teardown task failed:', {
+                                task: task.name,
+                                errorChain: extractSanitizedCauseChain(reason),
+                            });
+                        } catch {
+                            // Non-blocking diagnostic sink
+                        }
+                    }
+                );
+            });
 
+            let timedOut = false;
             await Promise.race([
-                Promise.allSettled(flushTasks),
+                Promise.all(trackedTasks),
                 new Promise<void>((resolve) => {
-                    timeoutHandle = setTimeout(resolve, deps.timeoutMs ?? 3000);
+                    timeoutHandle = setTimeout(() => {
+                        timedOut = true;
+                        resolve();
+                    }, timeoutMs);
                     timeoutHandle.unref?.();
                 }),
             ]);
+
+            if (timedOut && pendingTasks.size > 0) {
+                try {
+                    console.warn('[MAIN][LIFECYCLE] before-quit teardown timed out:', {
+                        timeoutMs,
+                        pendingTasks: [...pendingTasks],
+                    });
+                } catch {
+                    // Non-blocking diagnostic sink
+                }
+            }
         } finally {
             if (timeoutHandle !== undefined) {
                 clearTimeout(timeoutHandle);

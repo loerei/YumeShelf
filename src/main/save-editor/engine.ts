@@ -388,7 +388,7 @@ export class SaveDataEngine {
 
       const { safePaths } = normalizeGamePathsForContext(paths);
       const decodeContext = { ...codecOptions, ...safePaths };
-      const { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
+      let { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
         fileName,
         rawData,
         undefined,
@@ -399,15 +399,33 @@ export class SaveDataEngine {
       try {
         decodedData = await activeFormat.decode(rawData, decodeContext, fileName);
       } catch (initialErr: unknown) {
-        decodedData = await recoverFromEs3KeyFailure({
+        const recovered = await recoverFromEs3KeyFailure({
+          operation: 'loadSave',
+          gameKey,
+          fileName,
+          rawBuffer: rawData,
+          activeStrategy: activeFormat.strategy || activeStrategy,
           initialErr,
           resolveEs3Candidates,
           onEs3CandidateMatched,
           signal,
           shouldCancel: codecOptions.shouldCancel,
+          logger: codecOptions.logger,
+          aesFallbackOptions: {
+            ...decodeContext,
+            langDataDir: paths.langDataDir ?? undefined,
+            engine: 'unity',
+          },
           retryEs3WithPassword: (candidate) =>
             activeFormat.decode(rawData, { ...decodeContext, password: candidate }, fileName),
+          tryUnityAesFallback: (aesOpts) =>
+            YumeEngine.decodeSaveFile('unity-aes-json', rawData, { fileName, options: aesOpts }),
         });
+        decodedData = recovered.value;
+        if (recovered.recoveredAs === 'unity-aes-json') {
+          activeFormat = unityAesJson;
+          activeStrategy = 'unity-aes-json';
+        }
       }
 
       // Inject user variable mappings without leaking host OS disk I/O
@@ -562,14 +580,14 @@ export class SaveDataEngine {
           throw new Error(`Target save file on disk is empty (0 bytes): ${fileName}`);
         }
         const encodeContext = { ...codecInputOptions, ...safePaths };
-        const { format, strategy: activeStrategy } = this.findFormatWithStrategy(
+        const { format: activeFormat, strategy: activeStrategy } = this.findFormatWithStrategy(
           fileName,
           rawBuffer,
           undefined,
           encodeContext
         );
         const detectedStrategy =
-          format.strategy ||
+          activeFormat.strategy ||
           activeStrategy ||
           YumeEngine.detectSaveStrategy(fileName, rawBuffer, undefined, encodeContext) ||
           fileName;
@@ -593,12 +611,22 @@ export class SaveDataEngine {
             codecOptions
           );
         } catch (initialErr: unknown) {
-          outputBuffer = await recoverFromEs3KeyFailure({
+          const recovered = await recoverFromEs3KeyFailure({
+            operation: 'writeSave',
+            gameKey,
+            fileName,
+            rawBuffer,
+            activeStrategy: activeFormat.strategy || activeStrategy,
             initialErr,
             resolveEs3Candidates,
             onEs3CandidateMatched,
             signal,
             shouldCancel: codecInputOptions.shouldCancel,
+            logger: codecInputOptions.logger,
+            aesFallbackOptions: {
+              ...codecOptions,
+              engine: 'unity',
+            },
             retryEs3WithPassword: (candidate) =>
               YumeEngine.applySaveUpdates(
                 resolvedStrategy,
@@ -606,7 +634,15 @@ export class SaveDataEngine {
                 updatesOrData as Record<string, any>,
                 { ...codecOptions, password: candidate }
               ),
+            tryUnityAesFallback: (aesOpts) =>
+              YumeEngine.applySaveUpdates(
+                'unity-aes-json',
+                rawBuffer,
+                updatesOrData as Record<string, any>,
+                aesOpts
+              ),
           });
+          outputBuffer = recovered.value;
         }
       } else {
         const encodeContext = { ...codecInputOptions, ...safePaths };

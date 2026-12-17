@@ -478,7 +478,7 @@ export function createSaveEditorService(config: SaveEditorServiceConfig): SaveEd
         if (manualPassword !== undefined) {
           staleManualGames.add(gameKey);
         }
-      } else if (hasExplicitPassword) {
+      } else if (hasExplicitPassword && result.strategy === 'unity-es3') {
         await libraryState.setGameEs3Password(gameKey, options!.password);
         staleManualGames.delete(gameKey);
       }

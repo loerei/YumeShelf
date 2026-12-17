@@ -97,6 +97,9 @@ import {
   decodeFungusVariableKey,
   type FungusVariableSlot,
   type FungusDecodedVariableKey,
+  parseUnityJsonWithNonFinite,
+  stringifyUnityJsonWithNonFinite,
+  type UnityNonFiniteJsonOptions,
 } from './save-codecs/index.js';
 import {
   StalenessTracker,
@@ -140,6 +143,7 @@ export type {
   GenericJsonDeltaOptions,
   FungusVariableSlot,
   FungusDecodedVariableKey,
+  UnityNonFiniteJsonOptions,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
@@ -158,6 +162,8 @@ export {
   toFungusFlowchartTabId,
   encodeFungusVariableKey,
   decodeFungusVariableKey,
+  parseUnityJsonWithNonFinite,
+  stringifyUnityJsonWithNonFinite,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';

@@ -68,6 +68,11 @@ export * from './tinc-double-aes-json.js';
 export * from './flash-sol.js';
 export * from './unity-es3.js';
 export * from './unity-aes-json.js';
+export {
+  parseUnityJsonWithNonFinite,
+  stringifyUnityJsonWithNonFinite,
+  type UnityNonFiniteJsonOptions,
+} from './unity-json-nonfinite.js';
 export * from './unity-string-extractor.js';
 export * from './es3-key-extractor.js';
 export { RpgMakerRgssSaveCodec, RGSS_WIRE_META, type RpgMakerRgssWireMeta } from './rpg-maker-rgss.js';

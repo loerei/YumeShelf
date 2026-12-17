@@ -23,7 +23,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'main',
-          include: ['src/main/**/*.{test,spec}.{ts,tsx}', 'src/shared/**/*.{test,spec}.{ts,tsx}'],
+          include: [
+            'src/main/**/*.{test,spec}.{ts,tsx}',
+            'src/shared/**/*.{test,spec}.{ts,tsx}',
+            'src/installer-shell/**/*.{test,spec}.{ts,tsx}',
+          ],
           environment: 'node',
           setupFiles: [path.resolve(__dirname, 'vitest.setup.node.ts')],
           globals: true,

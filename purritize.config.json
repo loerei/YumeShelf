@@ -11,7 +11,7 @@
         "src/main.ts",
         "src/renderer.ts",
         "src/preload.ts",
-        "src/installer-shell/main.js"
+        "src/installer-shell/main.ts"
       ],
       "html": [
         "src/index.html",

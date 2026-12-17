@@ -198,7 +198,62 @@ const _assertDialectContracts = (
   ];
 };
 void _assertDialectContracts;
-void [extractSaveSchema, applySaveUpdates, encodeSaveFile, decodeSaveFile, UNITY_AES_JSON_WIRE_META];
+
+interface LogCall {
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
+  context?: Record<string, unknown>;
+}
+
+function createSpyLogger(): {
+  logger: EngineLogger;
+  debugCalls: LogCall[];
+  infoCalls: LogCall[];
+  warnCalls: LogCall[];
+  errorCalls: LogCall[];
+  reset: () => void;
+} {
+  const debugCalls: LogCall[] = [];
+  const infoCalls: LogCall[] = [];
+  const warnCalls: LogCall[] = [];
+  const errorCalls: LogCall[] = [];
+  const logger: EngineLogger = {
+    debug(message, context) {
+      debugCalls.push({ level: 'debug', message, context });
+    },
+    info(message, context) {
+      infoCalls.push({ level: 'info', message, context });
+    },
+    warn(message, context) {
+      warnCalls.push({ level: 'warn', message, context });
+    },
+    error(message, context) {
+      errorCalls.push({ level: 'error', message, context });
+    },
+  };
+  return {
+    logger,
+    debugCalls,
+    infoCalls,
+    warnCalls,
+    errorCalls,
+    reset() {
+      debugCalls.length = 0;
+      infoCalls.length = 0;
+      warnCalls.length = 0;
+      errorCalls.length = 0;
+    },
+  };
+}
+
+function assertNoSecretLeak(calls: readonly LogCall[], secrets: readonly string[]): void {
+  const serialized = JSON.stringify(calls, (_k, v) => (typeof v === 'symbol' ? String(v) : v));
+  for (const secret of secrets) {
+    assert.equal(serialized.includes(secret), false, `Log unexpectedly leaked "${secret}"`);
+  }
+}
+
+void [encodeSaveFile];
 type _UnusedUnityAesKeyDescriptor = UnityAesKeyDescriptor;
 void (undefined as unknown as _UnusedUnityAesKeyDescriptor);
 
@@ -254,6 +309,518 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
         },
         (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
       );
+    });
+  });
+
+  describe('Brownfield Parity, Six-Label Routing, Priority & Malformed/Non-Plain/Non-String Ingress Guards', () => {
+    it('preserves 100% brownfield GenericJsonDialect parity across pure-json, keyed-json, unity-aes-json, and generic', () => {
+      const payload = {
+        hp: 100,
+        name: 'Hero',
+        bool_map: { cleared: true },
+        player: { level: 5 },
+      };
+
+      const strategies = ['pure-json', 'keyed-json', 'unity-aes-json', 'generic'] as const;
+      const baseline = extractSaveSchema('pure-json', payload);
+      assert.deepEqual(
+        baseline.tabs.map((t) => ({ id: t.id, label: t.label, count: t.count })),
+        [
+          { id: 'switches', label: 'Switches', count: 1 },
+          { id: 'variables', label: 'Variables', count: 2 },
+          { id: 'player', label: 'player', count: 1 },
+        ]
+      );
+      assert.deepEqual(
+        baseline.fields.map((f) => ({ id: f.id, value: f.value, type: f.type })),
+        [
+          { id: 'switches:cleared', value: true, type: 'boolean' },
+          { id: 'variables:hp', value: 100, type: 'number' },
+          { id: 'variables:name', value: 'Hero', type: 'string' },
+          { id: 'player:level', value: 5, type: 'number' },
+        ]
+      );
+
+      for (const strategy of strategies) {
+        const dto = extractSaveSchema(strategy, payload);
+        assert.deepEqual(dto.tabs, baseline.tabs, `Tabs mismatch for ${strategy}`);
+        assert.deepEqual(dto.fields, baseline.fields, `Fields mismatch for ${strategy}`);
+      }
+    });
+
+    it('routes all six JSON-routing switch labels through injected dialects', () => {
+      const sentinelDialect: JsonSchemaDialect = {
+        id: 'sentinel-dialect',
+        match: () => true,
+        extract(_root, ctx) {
+          ctx.setTabLabel('sentinel_tab', 'Sentinel Tab');
+          ctx.addField('sentinel_tab', 'marker', 'OK', '', 'string', 'Sentinel Marker');
+        },
+        applyDelta() {},
+      };
+
+      const sixLabels = [
+        'pure-json',
+        'keyed-json',
+        'unity-aes-json',
+        'unity-binary-formatter',
+        'generic',
+        'unknown-strategy',
+      ] as const;
+
+      for (const strategy of sixLabels) {
+        const dto = extractSaveSchema(
+          strategy,
+          { hp: 10 },
+          { dialects: [sentinelDialect] }
+        );
+        assert.deepEqual(dto.tabs, [{ id: 'sentinel_tab', label: 'Sentinel Tab', count: 1 }]);
+        assert.equal(dto.fields.length, 1);
+        assert.equal(dto.fields[0].id, 'sentinel_tab:marker');
+        assert.equal(dto.fields[0].value, 'OK');
+        assert.equal(dto.fields[0].label, 'Sentinel Marker');
+      }
+    });
+
+    it('enforces first-match priority short-circuit in resolveJsonSchemaDialect', () => {
+      let secondMatchCalls = 0;
+      const nonMatching: JsonSchemaDialect = {
+        id: 'non-matching',
+        match: () => false,
+        extract() {},
+        applyDelta() {},
+      };
+      const firstMatch: JsonSchemaDialect = {
+        id: 'first-match',
+        match: () => true,
+        extract() {},
+        applyDelta() {},
+      };
+      const secondMatch: JsonSchemaDialect = {
+        id: 'second-match',
+        match: () => {
+          secondMatchCalls += 1;
+          return true;
+        },
+        extract() {},
+        applyDelta() {},
+      };
+
+      const resolved = resolveJsonSchemaDialect({ hp: 1 }, [nonMatching, firstMatch, secondMatch]);
+      assert.equal(resolved, firstMatch);
+      assert.equal(secondMatchCalls, 0);
+    });
+
+    it('guards non-plain roots, empty/non-matching dialects, and emits single value-free BYOL warnings for non-array dialects', () => {
+      const nonMatching: JsonSchemaDialect = {
+        id: 'non-matching',
+        match: () => false,
+        extract() {},
+        applyDelta() {},
+      };
+
+      assert.equal(resolveJsonSchemaDialect(null), GenericJsonDialect);
+      assert.equal(resolveJsonSchemaDialect([]), GenericJsonDialect);
+      assert.equal(resolveJsonSchemaDialect('str'), GenericJsonDialect);
+      assert.equal(resolveJsonSchemaDialect({}, []), GenericJsonDialect);
+      assert.equal(resolveJsonSchemaDialect({}, [nonMatching]), GenericJsonDialect);
+      assert.equal(
+        resolveJsonSchemaDialect({}, {} as unknown as readonly JsonSchemaDialect[]),
+        GenericJsonDialect
+      );
+
+      const spy = createSpyLogger();
+
+      spy.reset();
+      const res1 = resolveJsonSchemaDialect(
+        {},
+        { secret: 'SECRET_SENTINEL' } as unknown as readonly JsonSchemaDialect[],
+        spy.logger
+      );
+      assert.equal(res1, GenericJsonDialect);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[resolveJsonSchemaDialect] Ignoring non-array dialects; falling back to default dialects'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: 'object' });
+      assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+      spy.reset();
+      const res2 = YumeEngine.resolveJsonSchemaDialect(
+        {},
+        null as unknown as readonly JsonSchemaDialect[],
+        spy.logger
+      );
+      assert.equal(res2, GenericJsonDialect);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[resolveJsonSchemaDialect] Ignoring non-array dialects; falling back to default dialects'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: 'null' });
+      assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+      // Valid resolution emits zero warnings
+      spy.reset();
+      assert.equal(resolveJsonSchemaDialect({ hp: 1 }, [GenericJsonDialect], spy.logger), GenericJsonDialect);
+      assert.equal(spy.warnCalls.length, 0);
+    });
+
+    it('skips sparse holes and malformed/partial dialect candidates uniformly with lazy id-getter short-circuit across all four entrypoints', async () => {
+      let idReads = 0;
+
+      const spyCandidate = {
+        get id(): string {
+          idReads += 1;
+          return 'spy-id';
+        },
+        match: () => true,
+      };
+
+      const throwingIdCandidate = {
+        get id(): string {
+          throw new Error('boom');
+        },
+        match: () => true,
+      };
+
+      const malformed = new Array<unknown>(13);
+      malformed[0] = { id: 'match-only', match: () => true };
+      malformed[1] = { id: 'no-extract', match: () => true, applyDelta: () => {} };
+      malformed[2] = { id: 'no-apply', match: () => true, extract: () => {} };
+      malformed[3] = { id: 'no-match', extract: () => {}, applyDelta: () => {} };
+      // index 4 intentionally left as a true sparse hole
+      malformed[5] = undefined;
+      malformed[6] = null;
+      malformed[7] = [];
+      malformed[8] = {};
+      malformed[9] = { id: '', match: () => true };
+      malformed[10] = { id: Symbol('secret_dialect_id') as unknown as string, match: () => true };
+      malformed[11] = throwingIdCandidate;
+      malformed[12] = spyCandidate;
+
+      const malformedDialects = malformed as unknown as readonly JsonSchemaDialect[];
+
+      const expectedWarnContexts: Array<Record<string, unknown>> = [
+        { index: 0, candidateType: 'object', dialectId: 'match-only', hasMatch: true, hasExtract: false, hasApplyDelta: false },
+        { index: 1, candidateType: 'object', dialectId: 'no-extract', hasMatch: true, hasExtract: false, hasApplyDelta: true },
+        { index: 2, candidateType: 'object', dialectId: 'no-apply', hasMatch: true, hasExtract: true, hasApplyDelta: false },
+        { index: 3, candidateType: 'object', dialectId: 'no-match', hasMatch: false, hasExtract: true, hasApplyDelta: true },
+        { index: 4, candidateType: 'hole', hasMatch: false, hasExtract: false, hasApplyDelta: false },
+        { index: 5, candidateType: 'undefined', hasMatch: false, hasExtract: false, hasApplyDelta: false },
+        { index: 6, candidateType: 'null', hasMatch: false, hasExtract: false, hasApplyDelta: false },
+        { index: 7, candidateType: 'array', hasMatch: false, hasExtract: false, hasApplyDelta: false },
+        { index: 8, candidateType: 'object', hasMatch: false, hasExtract: false, hasApplyDelta: false },
+        { index: 9, candidateType: 'object', hasMatch: true, hasExtract: false, hasApplyDelta: false },
+        { index: 10, candidateType: 'object', hasMatch: true, hasExtract: false, hasApplyDelta: false },
+        { index: 11, candidateType: 'object', hasMatch: true, hasExtract: false, hasApplyDelta: false },
+        { index: 12, candidateType: 'object', dialectId: 'spy-id', hasMatch: true, hasExtract: false, hasApplyDelta: false },
+      ];
+
+      const assertMalformedWarnings = (warnCalls: readonly LogCall[]): void => {
+        assert.equal(warnCalls.length, expectedWarnContexts.length);
+        for (let i = 0; i < expectedWarnContexts.length; i += 1) {
+          assert.equal(
+            warnCalls[i].message,
+            '[resolveJsonSchemaDialect] Skipping malformed dialect candidate'
+          );
+          assert.deepEqual(warnCalls[i].context, expectedWarnContexts[i]);
+        }
+        assert.equal(Object.hasOwn(warnCalls[9].context ?? {}, 'dialectId'), false);
+        assert.equal(Object.hasOwn(warnCalls[10].context ?? {}, 'dialectId'), false);
+        assert.equal(Object.hasOwn(warnCalls[11].context ?? {}, 'dialectId'), false);
+        assertNoSecretLeak(warnCalls, ['secret_dialect_id']);
+      };
+
+      const spy = createSpyLogger();
+
+      // 1. resolveJsonSchemaDialect
+      idReads = 0;
+      assert.equal(resolveJsonSchemaDialect({ hp: 42 }, malformedDialects), GenericJsonDialect);
+      assert.equal(idReads, 0);
+
+      idReads = 0;
+      spy.reset();
+      assert.equal(
+        resolveJsonSchemaDialect({ hp: 42 }, malformedDialects, spy.logger),
+        GenericJsonDialect
+      );
+      assert.equal(idReads, 1);
+      assertMalformedWarnings(spy.warnCalls);
+
+      // 2. YumeEngine.resolveJsonSchemaDialect
+      idReads = 0;
+      assert.equal(
+        YumeEngine.resolveJsonSchemaDialect({ hp: 42 }, malformedDialects),
+        GenericJsonDialect
+      );
+      assert.equal(idReads, 0);
+
+      idReads = 0;
+      spy.reset();
+      assert.equal(
+        YumeEngine.resolveJsonSchemaDialect({ hp: 42 }, malformedDialects, spy.logger),
+        GenericJsonDialect
+      );
+      assert.equal(idReads, 1);
+      assertMalformedWarnings(spy.warnCalls);
+
+      // 3. extractSaveSchema
+      idReads = 0;
+      const dtoNoLog = extractSaveSchema('pure-json', { hp: 42 }, { dialects: malformedDialects });
+      assert.equal(idReads, 0);
+      assert.equal(dtoNoLog.fields.find((f) => f.id === 'variables:hp')?.value, 42);
+
+      idReads = 0;
+      spy.reset();
+      const dtoWithLog = extractSaveSchema(
+        'pure-json',
+        { hp: 42 },
+        { dialects: malformedDialects, logger: spy.logger }
+      );
+      assert.equal(idReads, 1);
+      assert.equal(dtoWithLog.fields.find((f) => f.id === 'variables:hp')?.value, 42);
+      assertMalformedWarnings(spy.warnCalls);
+
+      // 4. applySaveUpdates
+      const buf = Buffer.from(JSON.stringify({ hp: 42 }), 'utf8');
+      idReads = 0;
+      const updatedNoLog = await applySaveUpdates(
+        'pure-json',
+        buf,
+        { 'variables:hp': 99 },
+        { dialects: malformedDialects }
+      );
+      assert.equal(idReads, 0);
+      assert.equal((await decodeSaveFile('pure-json', updatedNoLog)).hp, 99);
+
+      idReads = 0;
+      spy.reset();
+      const updatedWithLog = await applySaveUpdates(
+        'pure-json',
+        buf,
+        { 'variables:hp': 123 },
+        { dialects: malformedDialects, logger: spy.logger }
+      );
+      assert.equal(idReads, 1);
+      assert.equal((await decodeSaveFile('pure-json', updatedWithLog)).hp, 123);
+      assertMalformedWarnings(spy.warnCalls);
+    });
+
+    it('guards non-plain-object payloads across extractGenericJsonSchema, applyGenericJsonDelta, and GenericJsonDialect', () => {
+      const emitted: unknown[] = [];
+      const addField: AddSaveFieldFn = (tabId, key, rawVal) => {
+        emitted.push({ tabId, key, rawVal });
+      };
+      const ctx: JsonDialectExtractContext = {
+        addField,
+        setTabLabel: () => {},
+      };
+
+      const arr = ['a', 'b'];
+      const nonPlain = Object.assign(new Map<string, number>(), { hp: 1 });
+      const nonPlainInputs: unknown[] = [null, undefined, 'str', 123, arr, nonPlain];
+
+      for (const input of nonPlainInputs) {
+        extractGenericJsonSchema(input as Record<string, unknown>, addField);
+        GenericJsonDialect.extract(input as Record<string, unknown>, ctx);
+      }
+      assert.equal(emitted.length, 0);
+
+      const spy = createSpyLogger();
+      for (const fn of [applyGenericJsonDelta, GenericJsonDialect.applyDelta]) {
+        spy.reset();
+        fn(null as unknown as Record<string, unknown>, 'variables', 'hp', 99, spy.logger);
+        fn(undefined as unknown as Record<string, unknown>, 'variables', 'hp', 99, spy.logger);
+        fn('str' as unknown as Record<string, unknown>, 'variables', '0', 'MUTATED', spy.logger);
+        fn(123 as unknown as Record<string, unknown>, 'variables', 'hp', 99, spy.logger);
+        fn(arr as unknown as Record<string, unknown>, 'variables', '0', 'MUTATED', spy.logger);
+        fn(nonPlain as unknown as Record<string, unknown>, 'variables', 'hp', 99, spy.logger);
+
+        assert.deepEqual(arr, ['a', 'b']);
+        assert.equal((nonPlain as unknown as { hp: number }).hp, 1);
+        assert.equal(spy.warnCalls.length, 6);
+        assert.deepEqual(
+          spy.warnCalls.map((c) => c.context?.rawType),
+          ['null', 'undefined', 'string', 'number', 'array', 'object']
+        );
+        for (const call of spy.warnCalls) {
+          assert.equal(
+            call.message,
+            '[applyGenericJsonDelta] Non-plain-object decoded payload passed to applyGenericJsonDelta'
+          );
+        }
+      }
+    });
+
+    it('guards non-string tabId/key and compound non-plain payloads without coercion errors or secret/Symbol leakage', () => {
+      const spy = createSpyLogger();
+      const throwingToString = {
+        toString(): string {
+          throw new Error('boom');
+        },
+      };
+
+      for (const fn of [applyGenericJsonDelta, GenericJsonDialect.applyDelta]) {
+        // 1. UNITY_AES_JSON_WIRE_META Symbol tabId
+        const wireMeta = { keyHex: 'deadbeef' };
+        const aesPayload: Record<string, unknown> = { hp: 10 };
+        Object.defineProperty(aesPayload, UNITY_AES_JSON_WIRE_META, {
+          value: wireMeta,
+          enumerable: false,
+        });
+        spy.reset();
+        fn(
+          aesPayload,
+          UNITY_AES_JSON_WIRE_META as unknown as string,
+          'keyHex',
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(wireMeta.keyHex, 'deadbeef');
+        assert.equal(spy.warnCalls.length, 1);
+        assert.equal(
+          spy.warnCalls[0].message,
+          '[applyGenericJsonDelta] Rejected dangerous or reserved tab'
+        );
+        assert.deepEqual(spy.warnCalls[0].context, { tabIdType: 'symbol', key: 'keyHex' });
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'tabId'), false);
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL', 'unityAesJson.wireMeta']);
+
+        // 2. Array key
+        const arrKeyPayload: Record<string, unknown> = { ab: 1 };
+        spy.reset();
+        fn(
+          arrKeyPayload,
+          'variables',
+          ['a', 'b'] as unknown as string,
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(arrKeyPayload.ab, 1);
+        assert.equal(spy.warnCalls.length, 1);
+        assert.equal(
+          spy.warnCalls[0].message,
+          '[applyGenericJsonDelta] Rejected dangerous or reserved tab'
+        );
+        assert.deepEqual(spy.warnCalls[0].context, { tabId: 'variables', keyType: 'object' });
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'key'), false);
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+        // 3. Plain object tabId
+        const objTabPayload: Record<string, unknown> = { '[object Object]': { x: 1 } };
+        spy.reset();
+        fn(objTabPayload, {} as unknown as string, 'x', 'SECRET_SENTINEL', spy.logger);
+        assert.equal((objTabPayload['[object Object]'] as { x: number }).x, 1);
+        assert.equal(spy.warnCalls.length, 1);
+        assert.deepEqual(spy.warnCalls[0].context, { tabIdType: 'object', key: 'x' });
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'tabId'), false);
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+        // 4. Non-coercible tabId (Object.create(null) and throwing toString) and non-coercible key
+        spy.reset();
+        fn(
+          { hp: 1 },
+          Object.create(null) as unknown as string,
+          'x',
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(spy.warnCalls.length, 1);
+        assert.deepEqual(spy.warnCalls[0].context, { tabIdType: 'object', key: 'x' });
+
+        spy.reset();
+        fn(
+          { hp: 1 },
+          throwingToString as unknown as string,
+          'x',
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(spy.warnCalls.length, 1);
+        assert.deepEqual(spy.warnCalls[0].context, { tabIdType: 'object', key: 'x' });
+
+        spy.reset();
+        fn(
+          { hp: 1 },
+          'variables',
+          throwingToString as unknown as string,
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(spy.warnCalls.length, 1);
+        assert.deepEqual(spy.warnCalls[0].context, { tabId: 'variables', keyType: 'object' });
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+        // 5. Symbol key on 'variables' and 'switches'
+        const secretSym = Symbol('secret');
+        const symPayload: Record<PropertyKey, unknown> = {
+          [secretSym]: 'orig',
+          bool_map: { [secretSym]: false },
+        };
+        for (const tabId of ['variables', 'switches'] as const) {
+          spy.reset();
+          fn(
+            symPayload as Record<string, unknown>,
+            tabId,
+            secretSym as unknown as string,
+            'SECRET_SENTINEL',
+            spy.logger
+          );
+          assert.equal(symPayload[secretSym], 'orig');
+          assert.equal((symPayload.bool_map as Record<PropertyKey, unknown>)[secretSym], false);
+          assert.equal(spy.warnCalls.length, 1);
+          assert.deepEqual(spy.warnCalls[0].context, { tabId, keyType: 'symbol' });
+          assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'key'), false);
+          assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL', 'secret']);
+        }
+
+        // 6. Compound non-plain decoded + non-string tabId/key
+        spy.reset();
+        fn(
+          null as unknown as Record<string, unknown>,
+          UNITY_AES_JSON_WIRE_META as unknown as string,
+          throwingToString as unknown as string,
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(spy.warnCalls.length, 1);
+        assert.equal(
+          spy.warnCalls[0].message,
+          '[applyGenericJsonDelta] Non-plain-object decoded payload passed to applyGenericJsonDelta'
+        );
+        assert.deepEqual(spy.warnCalls[0].context, {
+          rawType: 'null',
+          tabIdType: 'symbol',
+          keyType: 'object',
+        });
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'tabId'), false);
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'key'), false);
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL', 'unityAesJson.wireMeta']);
+
+        spy.reset();
+        fn(
+          null as unknown as Record<string, unknown>,
+          Symbol('secret_tab') as unknown as string,
+          null as unknown as string,
+          'SECRET_SENTINEL',
+          spy.logger
+        );
+        assert.equal(spy.warnCalls.length, 1);
+        assert.equal(
+          spy.warnCalls[0].message,
+          '[applyGenericJsonDelta] Non-plain-object decoded payload passed to applyGenericJsonDelta'
+        );
+        assert.deepEqual(spy.warnCalls[0].context, {
+          rawType: 'null',
+          tabIdType: 'symbol',
+          keyType: 'null',
+        });
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'tabId'), false);
+        assert.equal(Object.hasOwn(spy.warnCalls[0].context ?? {}, 'key'), false);
+        assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL', 'secret_tab']);
+      }
     });
   });
 });

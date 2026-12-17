@@ -15,4 +15,6 @@ export interface SecretStoreFsPromises {
   unlink: typeof fs.promises.unlink;
   mkdir: typeof fs.promises.mkdir;
   copyFile?: typeof fs.promises.copyFile;
+  stat?: (targetPath: string) => Promise<{ mode?: number }>;
+  chmod?: (targetPath: string, mode: number) => Promise<void>;
 }

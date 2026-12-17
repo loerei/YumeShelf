@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   DEFAULT_MAX_DECOMPRESSED_BYTES,
-  SaveCodecError,
   YumeEngine,
   normalizeSaveEngineFamily,
   normalizeSaveStrategy,
@@ -17,6 +16,7 @@ import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import { formatSaveTooLargeError } from '../../shared/save-size-limit';
 import SaveMappingManager from './mapping-manager';
 import { resilientRename, sweepOrphanedSaveTmpFiles } from './fs-utils';
+import { recoverFromEs3KeyFailure } from './es3-recovery';
 
 // Import all format strategies
 import rpgMakerMz from './formats/rpg-maker-mz';
@@ -79,12 +79,6 @@ export type WriteSaveOptions = SaveCodecOptions & {
   signal?: AbortSignal;
   shouldCancel?: () => boolean;
 };
-
-function createAbortError(message = 'Operation aborted'): Error {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
-}
 
 export interface SaveFormatStrategy {
   strategy?: string;
@@ -405,64 +399,15 @@ export class SaveDataEngine {
       try {
         decodedData = await activeFormat.decode(rawData, decodeContext, fileName);
       } catch (initialErr: unknown) {
-        if (
-          initialErr instanceof SaveCodecError &&
-          (initialErr.code === 'ES3_KEY_REQUIRED' || initialErr.code === 'ES3_KEY_INVALID') &&
-          resolveEs3Candidates
-        ) {
-          if (codecOptions.shouldCancel?.() || signal?.aborted) {
-            throw createAbortError();
-          }
-          const localController = signal ? null : new AbortController();
-          const effectiveSignal = signal ?? localController!.signal;
-          let candidates: string[];
-          try {
-            candidates = await resolveEs3Candidates(effectiveSignal);
-          } catch (extractErr: unknown) {
-            if (extractErr instanceof Error && extractErr.name === 'AbortError') {
-              throw extractErr;
-            }
-            throw initialErr;
-          }
-
-          if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
-            throw createAbortError();
-          }
-
-          let matched = false;
-          for (const candidate of candidates) {
-            if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
-              throw createAbortError();
-            }
-            try {
-              decodedData = await activeFormat.decode(
-                rawData,
-                { ...decodeContext, password: candidate },
-                fileName
-              );
-              if (codecOptions.shouldCancel?.() || effectiveSignal.aborted) {
-                throw createAbortError();
-              }
-              onEs3CandidateMatched?.(candidate);
-              matched = true;
-              break;
-            } catch (err: unknown) {
-              if (
-                err instanceof SaveCodecError &&
-                (err.code === 'ES3_KEY_INVALID' || err.code === 'ES3_KEY_REQUIRED')
-              ) {
-                continue;
-              }
-              throw err;
-            }
-          }
-
-          if (!matched) {
-            throw initialErr;
-          }
-        } else {
-          throw initialErr;
-        }
+        decodedData = await recoverFromEs3KeyFailure({
+          initialErr,
+          resolveEs3Candidates,
+          onEs3CandidateMatched,
+          signal,
+          shouldCancel: codecOptions.shouldCancel,
+          retryEs3WithPassword: (candidate) =>
+            activeFormat.decode(rawData, { ...decodeContext, password: candidate }, fileName),
+        });
       }
 
       // Inject user variable mappings without leaking host OS disk I/O
@@ -648,69 +593,20 @@ export class SaveDataEngine {
             codecOptions
           );
         } catch (initialErr: unknown) {
-          if (
-            initialErr instanceof SaveCodecError &&
-            (initialErr.code === 'ES3_KEY_REQUIRED' || initialErr.code === 'ES3_KEY_INVALID') &&
-            resolveEs3Candidates
-          ) {
-            signal?.throwIfAborted();
-            if (codecInputOptions.shouldCancel?.()) {
-              throw createAbortError();
-            }
-            const localController = signal ? null : new AbortController();
-            const effectiveSignal = signal ?? localController!.signal;
-            let candidates: string[];
-            try {
-              candidates = await resolveEs3Candidates(effectiveSignal);
-            } catch (extractErr: unknown) {
-              if (extractErr instanceof Error && extractErr.name === 'AbortError') {
-                throw extractErr;
-              }
-              throw initialErr;
-            }
-
-            effectiveSignal.throwIfAborted();
-            if (codecInputOptions.shouldCancel?.()) {
-              throw createAbortError();
-            }
-
-            let matched = false;
-            for (const candidate of candidates) {
-              effectiveSignal.throwIfAborted();
-              if (codecInputOptions.shouldCancel?.()) {
-                throw createAbortError();
-              }
-              try {
-                outputBuffer = await YumeEngine.applySaveUpdates(
-                  resolvedStrategy,
-                  rawBuffer,
-                  updatesOrData as Record<string, any>,
-                  { ...codecOptions, password: candidate }
-                );
-                effectiveSignal.throwIfAborted();
-                if (codecInputOptions.shouldCancel?.()) {
-                  throw createAbortError();
-                }
-                onEs3CandidateMatched?.(candidate);
-                matched = true;
-                break;
-              } catch (err: unknown) {
-                if (
-                  err instanceof SaveCodecError &&
-                  (err.code === 'ES3_KEY_INVALID' || err.code === 'ES3_KEY_REQUIRED')
-                ) {
-                  continue;
-                }
-                throw err;
-              }
-            }
-
-            if (!matched) {
-              throw initialErr;
-            }
-          } else {
-            throw initialErr;
-          }
+          outputBuffer = await recoverFromEs3KeyFailure({
+            initialErr,
+            resolveEs3Candidates,
+            onEs3CandidateMatched,
+            signal,
+            shouldCancel: codecInputOptions.shouldCancel,
+            retryEs3WithPassword: (candidate) =>
+              YumeEngine.applySaveUpdates(
+                resolvedStrategy,
+                rawBuffer,
+                updatesOrData as Record<string, any>,
+                { ...codecOptions, password: candidate }
+              ),
+          });
         }
       } else {
         const encodeContext = { ...codecInputOptions, ...safePaths };

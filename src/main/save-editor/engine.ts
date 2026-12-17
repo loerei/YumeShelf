@@ -6,6 +6,8 @@ import {
   SaveCodecError,
   YumeEngine,
   normalizeSaveStrategy,
+  safeLog,
+  type JsonSchemaDialect,
   type SaveCodecOptions,
   type SaveSchemaOptions,
 } from '@yumeshelf/engine';
@@ -102,6 +104,19 @@ function resolveMaxBufferSizeBytes(raw?: unknown, allowLargeSaves?: boolean): nu
 
 function isUnityEngine(engine?: string | null): boolean {
   return typeof engine === 'string' && engine.trim().toLowerCase() === 'unity';
+}
+
+function snapshotDialectArray(
+  raw: readonly JsonSchemaDialect[]
+): readonly JsonSchemaDialect[] {
+  const len = raw.length;
+  const copy = new Array<JsonSchemaDialect>(len);
+  for (let i = 0; i < len; i += 1) {
+    if (Object.hasOwn(raw, i)) {
+      copy[i] = raw[i];
+    }
+  }
+  return copy;
 }
 
 export class SaveDataEngine {
@@ -270,13 +285,27 @@ export class SaveDataEngine {
   }
 
   async loadSave(gameKey: string, fileName: string, options?: LoadSaveOptions) {
+    const rawDialects = options?.dialects;
+    const snapshotDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
+      ? snapshotDialectArray(rawDialects)
+      : undefined;
+    if (rawDialects !== undefined && !Array.isArray(rawDialects) && options?.logger) {
+      safeLog(
+        options.logger,
+        'warn',
+        '[SaveDataEngine] Ignoring non-array options.dialects; falling back to default dialects',
+        { rawType: rawDialects === null ? 'null' : typeof rawDialects }
+      );
+    }
+
     const paths = await this.config.getGamePaths(gameKey);
     if (!paths) throw new Error('Could not resolve game paths');
 
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
-      const { resolveEs3Candidates, onEs3CandidateMatched, ...restOptions } = options ?? {};
+      const { resolveEs3Candidates, onEs3CandidateMatched, dialects: _rawDialects, ...restOptions } =
+        options ?? {};
       const signal = restOptions.signal;
       const codecOptions = restOptions;
       const fsImpl = this.resolveFsPromises(codecOptions.fsPromises);
@@ -415,6 +444,7 @@ export class SaveDataEngine {
         ...(codecOptions.allowLargeSaves !== undefined
           ? { allowLargeSaves: codecOptions.allowLargeSaves }
           : {}),
+        ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
         gameKey,
         fileName,
         metadata,
@@ -457,13 +487,31 @@ export class SaveDataEngine {
       return { ok: true };
     }
 
+    const rawDialects = options?.dialects;
+    const snapshotDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
+      ? snapshotDialectArray(rawDialects)
+      : undefined;
+    if (rawDialects !== undefined && !Array.isArray(rawDialects) && options?.logger) {
+      safeLog(
+        options.logger,
+        'warn',
+        '[SaveDataEngine] Ignoring non-array options.dialects; falling back to default dialects',
+        { rawType: rawDialects === null ? 'null' : typeof rawDialects }
+      );
+    }
+
     const paths = await this.config.getGamePaths(gameKey);
     if (!paths) throw new Error('Could not resolve game paths');
     const savePath = this.resolveSafePath(paths.saveDir, fileName);
 
     return this.queueWrite(savePath, async () => {
       let outputBuffer!: Buffer;
-      const { resolveEs3Candidates, onEs3CandidateMatched, ...restWriteOptions } = options ?? {};
+      const {
+        resolveEs3Candidates,
+        onEs3CandidateMatched,
+        dialects: _rawDialects,
+        ...restWriteOptions
+      } = options ?? {};
       const signal = restWriteOptions.signal;
       const codecInputOptions = restWriteOptions;
       const fsImpl = this.resolveFsPromises(codecInputOptions.fsPromises);
@@ -502,6 +550,7 @@ export class SaveDataEngine {
 
         const codecOptions: SaveCodecOptions = {
           ...codecInputOptions,
+          ...(snapshotDialects !== undefined ? { dialects: snapshotDialects } : {}),
           ...paths,
           langDataDir: paths.langDataDir ?? undefined,
           paths: {

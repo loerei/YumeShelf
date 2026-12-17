@@ -757,6 +757,56 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             expect(sanitizedOpts.maxBufferSizeBytes).toBe(1024 * 1024);
             expect(sanitizedOpts.unknownOpt).toBeUndefined();
         });
+
+        it('strips untrusted renderer-supplied options.dialects on save-editor:load-data and save-editor:write-data', async () => {
+            const mockSaveEditorService = {
+                loadSaveData: vi.fn(
+                    async (_gameKey: string, _fileName: string, _options?: Record<string, unknown>) => ({
+                        gameKey: 'valid-game',
+                        fileName: 'save01.json',
+                        strategy: 'pure-json',
+                        tabs: [],
+                        fields: [],
+                    })
+                ),
+                writeSaveData: vi.fn(
+                    async (
+                        _gameKey: string,
+                        _fileName: string,
+                        _updates: Record<string, unknown>,
+                        _options?: Record<string, unknown>
+                    ) => ({ ok: true })
+                ),
+            };
+            const { handlers } = createIpcHarness({ saveEditorService: mockSaveEditorService });
+            const untrustedDialects = [{ id: 'untrusted-renderer-dialect' }];
+
+            await handlers.get('save-editor:load-data')!(
+                {},
+                { gameKey: 'valid-game', fileName: 'save01.json', options: { allowLargeSaves: false, dialects: untrustedDialects } }
+            );
+            expect(mockSaveEditorService.loadSaveData).toHaveBeenCalledTimes(1);
+            const [, , loadOpts] = mockSaveEditorService.loadSaveData.mock.calls[0];
+            expect(loadOpts).toBeDefined();
+            expect(Object.hasOwn(loadOpts!, 'dialects')).toBe(false);
+            expect(loadOpts!.dialects).toBeUndefined();
+
+            const writeRes = await handlers.get('save-editor:write-data')!(
+                {},
+                {
+                    gameKey: 'valid-game',
+                    fileName: 'save01.json',
+                    updates: { 'variables:1': 42 },
+                    options: { isUpdates: true, createBackup: true, dialects: untrustedDialects },
+                }
+            );
+            expect(writeRes).toEqual({ ok: true });
+            expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
+            const [, , , writeOpts] = mockSaveEditorService.writeSaveData.mock.calls[0];
+            expect(writeOpts).toBeDefined();
+            expect(Object.hasOwn(writeOpts!, 'dialects')).toBe(false);
+            expect(writeOpts!.dialects).toBeUndefined();
+        });
     });
 
     describe('Channel-differentiated ingress validation, dual-envelope bridge, and error sanitization', () => {

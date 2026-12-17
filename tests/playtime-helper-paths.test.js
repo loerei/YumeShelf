@@ -5,13 +5,15 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 
 const {
+    assertPlaytimeHelperExists,
     getHelperExeName,
+    getPackagedHelperRelativePath,
+    resolvePackagedHelperPath
+} = require('@yumeshelf/playtime');
+const {
     getNativeHelperProjectDir,
     getNativeHelperReleasePath,
-    getPackagedHelperRelativePath,
-    resolvePackagedHelperPath,
-    resolvePlaytimeHelperPath,
-    assertPlaytimeHelperExists
+    resolvePlaytimeHelperPath
 } = require('../dist/main/playtime-helper-paths');
 
 test('getHelperExeName returns platform-specific binary name', () => {

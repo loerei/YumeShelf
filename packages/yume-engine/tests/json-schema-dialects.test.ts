@@ -2388,3 +2388,650 @@ describe('Pure Bijective Fungus Key & Flowchart Tab-ID Codecs (Ticket 02.1)', ()
     assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[1], cjsEngine.GenericJsonDialect);
   });
 });
+
+describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (Ticket 02.2)', () => {
+  it('round-trips multi-flowchart Fungus saves across all 5 declared JSON strategies, rejects near-miss/sparse arrays, and guards non-plain/malformed/sparse-batch/getter-snapshot ingress', async () => {
+    const createMultiFlowchartPayload = (): Record<string, unknown> => ({
+      saveDate: '2026-01-01',
+      savedVariables: [
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 100, floatValue: 9.5 },
+        { flowchartName: 'Opening & Dialogue', key: 'Love', variableType: 'Float', floatValue: 1.5 },
+        { flowchartName: 'Chapter 1: Prologue', key: 'IntroDone', variableType: 'Boolean', boolValue: false },
+        { flowchartName: 'all', key: 'Rank', variableType: 'String', stringValue: 'Bronze' },
+        { flowchartName: 'switches', key: 'FlagA', variableType: 'Boolean', boolValue: true },
+        { flowchartName: '', key: 'DefaultVar', variableType: 'Integer', intValue: 7 },
+      ],
+    });
+
+    // 1. Wire round-trips across pure-json, keyed-json, and unity-aes-json
+    const unityAesKey: UnityAesKeyDescriptor = {
+      keyHex: '00112233445566778899aabbccddeeff',
+      algorithm: 'aes-128-cbc',
+      ivMode: 'prepended-iv',
+      encoding: 'base64',
+    };
+    const wireConfigs = [
+      { strategy: 'pure-json' as const, opts: undefined },
+      { strategy: 'keyed-json' as const, opts: undefined },
+      { strategy: 'unity-aes-json' as const, opts: { unityAesKey } },
+    ];
+
+    for (const cfg of wireConfigs) {
+      const payload = createMultiFlowchartPayload();
+      assert.equal(resolveJsonSchemaDialect(payload), FungusTypedVariablesDialect);
+      const rawBuf = await encodeSaveFile(
+        cfg.strategy,
+        payload,
+        cfg.opts ? { options: cfg.opts } : undefined
+      );
+      const decodedBefore = await decodeSaveFile(
+        cfg.strategy,
+        rawBuf,
+        cfg.opts ? { options: cfg.opts } : undefined
+      );
+      const dto = extractSaveSchema(cfg.strategy, decodedBefore);
+
+      const tabLabels = new Map(dto.tabs.map((t) => [t.id, t.label]));
+      assert.equal(tabLabels.get('save-info'), 'Save Info');
+      assert.equal(tabLabels.get('flow_Main'), 'Main');
+      assert.equal(tabLabels.get('flow_Opening_20_26_20Dialogue'), 'Opening & Dialogue');
+      assert.equal(tabLabels.get('flow_Chapter_201_3A_20Prologue'), 'Chapter 1: Prologue');
+      assert.equal(tabLabels.get('flow_all'), 'all');
+      assert.equal(tabLabels.get('flow_switches'), 'switches');
+      assert.equal(tabLabels.get('flow_Variables'), 'Variables');
+
+      const updatedBuf = await applySaveUpdates(
+        cfg.strategy,
+        rawBuf,
+        {
+          'save-info:meta~saveDate': '2026-04-01',
+          'flow_Main:fv~savedVariables~Main~HP~0~intValue': 250,
+          'flow_Opening_20_26_20Dialogue:fv~savedVariables~Opening%20%26%20Dialogue~Love~0~floatValue': 4.25,
+          'flow_Chapter_201_3A_20Prologue:fv~savedVariables~Chapter%201%3A%20Prologue~IntroDone~0~boolValue': true,
+          'flow_all:fv~savedVariables~all~Rank~0~stringValue': 'Gold',
+          'flow_switches:fv~savedVariables~switches~FlagA~0~boolValue': false,
+          'flow_Variables:fv~savedVariables~Variables~DefaultVar~0~intValue': 42,
+        },
+        cfg.opts
+      );
+      const decodedAfter = await decodeSaveFile(
+        cfg.strategy,
+        updatedBuf,
+        cfg.opts ? { options: cfg.opts } : undefined
+      );
+      assert.equal(decodedAfter.saveDate, '2026-04-01');
+      assert.equal(decodedAfter.savedVariables[0].intValue, 250);
+      assert.equal(decodedAfter.savedVariables[0].floatValue, 9.5); // inactive union slot preserved
+      assert.equal(decodedAfter.savedVariables[1].floatValue, 4.25);
+      assert.equal(decodedAfter.savedVariables[2].boolValue, true);
+      assert.equal(decodedAfter.savedVariables[3].stringValue, 'Gold');
+      assert.equal(decodedAfter.savedVariables[4].boolValue, false);
+      assert.equal(decodedAfter.savedVariables[5].intValue, 42);
+    }
+
+    // 2. In-memory extraction parity for unity-binary-formatter and generic (all 5 PRD strategies)
+    const pureBaseline = extractSaveSchema('pure-json', createMultiFlowchartPayload());
+    for (const memStrategy of ['unity-binary-formatter', 'generic'] as const) {
+      const memDto = extractSaveSchema(memStrategy, createMultiFlowchartPayload());
+      assert.deepEqual(memDto.tabs, pureBaseline.tabs);
+      assert.deepEqual(memDto.fields, pureBaseline.fields);
+    }
+
+    // 3. Near-miss and sparse-array structural rejections fall back to GenericJsonDialect with zero TypeError
+    const validRecord = { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 1 };
+    const sparseAllHoles = new Array<unknown>(3);
+    const sparseWithHole = new Array<unknown>(2);
+    sparseWithHole[0] = validRecord;
+
+    const nearMissPayloads: Record<string, unknown>[] = [
+      { savedVariables: [] },
+      { savedVariables: sparseAllHoles },
+      { savedVariables: sparseWithHole },
+      { savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', customSlot: 1 }] },
+      { savedVariables: [{ flowchartName: 'Main', key: '   ', variableType: 'Integer', intValue: 1 }] },
+      {
+        savedVariables: [
+          validRecord,
+          { flowchartName: 'Main', key: 'Bad', variableType: 123, intValue: 1 },
+        ],
+      },
+      { savedVariables: [validRecord, 'primitive'] },
+    ];
+
+    for (const payload of nearMissPayloads) {
+      assert.equal(FungusTypedVariablesDialect.match(payload), false);
+      assert.equal(resolveJsonSchemaDialect(payload), GenericJsonDialect);
+    }
+
+    // 4. Direct non-plain-object ingress guards on match, extract, applyDeltas, and applyDelta
+    assert.equal(FungusTypedVariablesDialect.match(null as unknown as Record<string, unknown>), false);
+    assert.equal(FungusTypedVariablesDialect.match([] as unknown as Record<string, unknown>), false);
+    assert.equal(FungusTypedVariablesDialect.match('str' as unknown as Record<string, unknown>), false);
+
+    const emitted: unknown[] = [];
+    const safeCtx: JsonDialectExtractContext = {
+      addField: (tabId, key, rawVal) => {
+        emitted.push({ tabId, key, rawVal });
+      },
+      setTabLabel: () => {},
+    };
+    for (const badRoot of [null, [], 'str']) {
+      FungusTypedVariablesDialect.extract(badRoot as unknown as Record<string, unknown>, safeCtx);
+    }
+    assert.equal(emitted.length, 0);
+
+    assert.ok(FungusTypedVariablesDialect.applyDeltas);
+    const applyDeltasFn = FungusTypedVariablesDialect.applyDeltas;
+    const spy = createSpyLogger();
+
+    const arrTarget = ['a', 'b'];
+    const nonPlainTarget = Object.assign(new Map<string, number>(), { hp: 1 });
+    const nonPlainCases: Array<{
+      root: unknown;
+      tabId: string;
+      key: string;
+      expectedRawType: string;
+    }> = [
+      { root: null, tabId: 'variables', key: 'hp', expectedRawType: 'null' },
+      { root: arrTarget, tabId: 'variables', key: '0', expectedRawType: 'array' },
+      { root: 'str', tabId: 'variables', key: '0', expectedRawType: 'string' },
+      { root: nonPlainTarget, tabId: 'save-info', key: 'meta~hp', expectedRawType: 'object' },
+    ];
+
+    for (const tc of nonPlainCases) {
+      // Narrowed applyDeltas
+      spy.reset();
+      applyDeltasFn(
+        tc.root as Record<string, unknown>,
+        [{ tabId: tc.tabId, key: tc.key, rawVal: 'SECRET_SENTINEL' }],
+        spy.logger
+      );
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[FungusTypedVariablesDialect] Non-plain-object root payload passed to applyDeltas'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: tc.expectedRawType });
+      assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+      // applyDelta symmetry
+      spy.reset();
+      FungusTypedVariablesDialect.applyDelta(
+        tc.root as Record<string, unknown>,
+        tc.tabId,
+        tc.key,
+        'SECRET_SENTINEL',
+        spy.logger
+      );
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[FungusTypedVariablesDialect] Non-plain-object root payload passed to applyDeltas'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType: tc.expectedRawType });
+      assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+    }
+    assert.deepEqual(arrTarget, ['a', 'b']);
+    assert.equal((nonPlainTarget as unknown as { hp: number }).hp, 1);
+
+    // 5. Direct applyDeltas/applyDelta ingress: (a) non-array entries, (b) malformed applyDelta, (c) sparse mixed batch + single-read getter snapshot
+    const ingressRoot: Record<string, unknown> = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 },
+        { flowchartName: 'Main', key: 'MP', variableType: 'Integer', intValue: 20 },
+      ],
+    };
+
+    // (a) Non-array entries
+    for (const [badEntries, rawType] of [
+      [null, 'null'],
+      [{}, 'object'],
+    ] as const) {
+      spy.reset();
+      applyDeltasFn(
+        ingressRoot,
+        badEntries as unknown as readonly JsonSchemaDeltaEntry[],
+        spy.logger
+      );
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[FungusTypedVariablesDialect] Ignoring non-array entries passed to applyDeltas'
+      );
+      assert.deepEqual(spy.warnCalls[0].context, { rawType });
+    }
+    assert.equal((ingressRoot.savedVariables as Array<{ intValue: number }>)[0].intValue, 10);
+
+    // (b) Malformed applyDelta calls
+    spy.reset();
+    FungusTypedVariablesDialect.applyDelta(
+      ingressRoot,
+      null as unknown as string,
+      'fv~savedVariables~Main~HP~0~intValue',
+      'SECRET_SENTINEL',
+      spy.logger
+    );
+    FungusTypedVariablesDialect.applyDelta(
+      ingressRoot,
+      'flow_Main',
+      null as unknown as string,
+      'SECRET_SENTINEL',
+      spy.logger
+    );
+    assert.equal(spy.warnCalls.length, 2);
+    for (const c of spy.warnCalls) {
+      assert.equal(c.message, '[FungusTypedVariablesDialect] Skipping malformed delta entry');
+    }
+    assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+    assert.equal((ingressRoot.savedVariables as Array<{ intValue: number }>)[0].intValue, 10);
+
+    // (c) True sparse mixed batch + single-read getter-backed snapshot entry
+    let tabIdReads = 0;
+    let keyReads = 0;
+    let rawValReads = 0;
+    const getterBackedEntry = {
+      get tabId(): string {
+        tabIdReads += 1;
+        return tabIdReads === 1 ? 'flow_Main' : '__proto__';
+      },
+      get key(): string {
+        keyReads += 1;
+        return keyReads === 1 ? 'fv~savedVariables~Main~MP~0~intValue' : 'corrupted';
+      },
+      get rawVal(): unknown {
+        rawValReads += 1;
+        return rawValReads === 1 ? 88 : 999999;
+      },
+    };
+
+    const mixedBatch: unknown[] = new Array(8);
+    mixedBatch[0] = null;
+    // index 1 intentionally left as sparse hole
+    mixedBatch[2] = 'not-an-object';
+    mixedBatch[3] = { tabId: 123, key: 'k', rawVal: 'SECRET_SENTINEL' };
+    mixedBatch[4] = { tabId: '', key: 'k', rawVal: 'SECRET_SENTINEL' };
+    mixedBatch[5] = { tabId: 'flow_Main', key: '', rawVal: 'SECRET_SENTINEL' };
+    mixedBatch[6] = {
+      tabId: 'flow_Main',
+      key: 'fv~savedVariables~Main~HP~0~intValue',
+      rawVal: 77,
+    };
+    mixedBatch[7] = getterBackedEntry;
+
+    spy.reset();
+    applyDeltasFn(
+      ingressRoot,
+      mixedBatch as unknown as readonly JsonSchemaDeltaEntry[],
+      spy.logger
+    );
+
+    assert.equal(spy.warnCalls.length, 5);
+    for (const call of spy.warnCalls) {
+      assert.equal(call.message, '[FungusTypedVariablesDialect] Skipping malformed delta entry');
+    }
+    const idx4Ctx = spy.warnCalls.find((c) => c.context?.entryIndex === 4)?.context;
+    const idx5Ctx = spy.warnCalls.find((c) => c.context?.entryIndex === 5)?.context;
+    assert.ok(idx4Ctx);
+    assert.equal(idx4Ctx.emptyTabId, true);
+    assert.equal(Object.hasOwn(idx4Ctx, 'emptyKey'), false);
+    assert.ok(idx5Ctx);
+    assert.equal(idx5Ctx.emptyKey, true);
+    assert.equal(Object.hasOwn(idx5Ctx, 'emptyTabId'), false);
+    assertNoSecretLeak(spy.warnCalls, ['SECRET_SENTINEL']);
+
+    assert.equal(tabIdReads, 1);
+    assert.equal(keyReads, 1);
+    assert.equal(rawValReads, 1);
+    assert.equal((ingressRoot.savedVariables as Array<{ intValue: number }>)[0].intValue, 77);
+    assert.equal((ingressRoot.savedVariables as Array<{ intValue: number }>)[1].intValue, 88);
+  });
+
+  it('handles active slots, variableType aliases, inactive/malformed Vector2 parity, duplicate/multi-table disambiguation, IPC regex conformance, and special-character/flowchartName round-trips', async () => {
+    // 1. All 7 types + shorthand/case/whitespace variableType aliases across fvCount === 1 and fvCount >= 2
+    const aliasPayload = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'B', variableType: 'bool', boolValue: false, intValue: 99 },
+        { flowchartName: 'Main', key: 'I', variableType: '  int  ', intValue: 1 },
+        { flowchartName: 'Main', key: 'D', variableType: '  DOUBLE  ', floatValue: 1.25 },
+        { flowchartName: 'Main', key: 'N', variableType: 'number', floatValue: 2.5 },
+        { flowchartName: 'Main', key: 'S', variableType: 'String', stringValue: 'hi' },
+        { flowchartName: 'Main', key: 'V2', variableType: 'VECTOR2', vector2Value: { x: 1, y: 2 } },
+        { flowchartName: 'Main', key: 'V3', variableType: 'Vector3', vector3Value: { x: 1, y: 2, z: 3 } },
+        { flowchartName: 'Main', key: 'C', variableType: ' color ', colorValue: { r: 0.1, g: 0.2, b: 0.3, a: 1 } },
+        { flowchartName: 'Main', key: 'UnknownRef', variableType: 'GameObject', stringValue: 'keep-unknown' },
+      ],
+    };
+
+    const aliasDto = extractSaveSchema('pure-json', aliasPayload);
+    const aliasMap = new Map(aliasDto.fields.map((f) => [f.id, f]));
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~B~0~boolValue')?.type, 'boolean');
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~B~0~boolValue')?.value, false);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~I~0~intValue')?.type, 'number');
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~D~0~floatValue')?.value, 1.25);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~N~0~floatValue')?.value, 2.5);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~S~0~stringValue')?.value, 'hi');
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~V2~0~vector2Value~x')?.value, 1);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~V2~0~vector2Value~y')?.value, 2);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~V3~0~vector3Value~z')?.value, 3);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~C~0~colorValue~r')?.value, 0.1);
+    assert.equal(aliasMap.get('flow_Main:fv~savedVariables~Main~C~0~colorValue~a')?.value, 1);
+    assert.equal(aliasDto.fields.some((f) => f.key.includes('UnknownRef')), false);
+
+    // fvCount === 1 per-alias single-update round-trips
+    const aliasBuf = Buffer.from(JSON.stringify(aliasPayload), 'utf8');
+    const singleAliasCases: Array<{
+      id: string;
+      val: number | string | boolean;
+      check: (d: typeof aliasPayload) => void;
+    }> = [
+      {
+        id: 'flow_Main:fv~savedVariables~Main~B~0~boolValue',
+        val: true,
+        check: (d) => {
+          assert.equal(d.savedVariables[0].boolValue, true);
+          assert.equal(d.savedVariables[0].intValue, 99);
+          assert.equal(d.savedVariables[0].variableType, 'bool');
+        },
+      },
+      {
+        id: 'flow_Main:fv~savedVariables~Main~I~0~intValue',
+        val: '9.8',
+        check: (d) => {
+          assert.equal(d.savedVariables[1].intValue, 9);
+          assert.equal(d.savedVariables[1].variableType, '  int  ');
+        },
+      },
+      {
+        id: 'flow_Main:fv~savedVariables~Main~D~0~floatValue',
+        val: 7.75,
+        check: (d) => {
+          assert.equal(d.savedVariables[2].floatValue, 7.75);
+          assert.equal(d.savedVariables[2].variableType, '  DOUBLE  ');
+        },
+      },
+      {
+        id: 'flow_Main:fv~savedVariables~Main~N~0~floatValue',
+        val: 8.5,
+        check: (d) => {
+          assert.equal(d.savedVariables[3].floatValue, 8.5);
+          assert.equal(d.savedVariables[3].variableType, 'number');
+        },
+      },
+      {
+        id: 'flow_Main:fv~savedVariables~Main~V2~0~vector2Value~x',
+        val: 11.5,
+        check: (d) => {
+          assert.equal(d.savedVariables[5].vector2Value?.x, 11.5);
+          assert.equal(d.savedVariables[5].vector2Value?.y, 2);
+          assert.equal(d.savedVariables[5].variableType, 'VECTOR2');
+        },
+      },
+      {
+        id: 'flow_Main:fv~savedVariables~Main~C~0~colorValue~g',
+        val: 0.9,
+        check: (d) => {
+          assert.equal(d.savedVariables[7].colorValue?.g, 0.9);
+          assert.equal(d.savedVariables[7].variableType, ' color ');
+        },
+      },
+    ];
+    for (const sc of singleAliasCases) {
+      const updated = await applySaveUpdates('pure-json', aliasBuf, { [sc.id]: sc.val });
+      const redecoded = (await decodeSaveFile('pure-json', updated)) as typeof aliasPayload;
+      sc.check(redecoded);
+      assert.equal(redecoded.savedVariables[8].stringValue, 'keep-unknown');
+    }
+
+    // fvCount >= 2 batch update across all aliases preserving raw variableType strings
+    const batchUpdatedAlias = await applySaveUpdates('pure-json', aliasBuf, {
+      'flow_Main:fv~savedVariables~Main~B~0~boolValue': 'TRUE',
+      'flow_Main:fv~savedVariables~Main~I~0~intValue': '9.8',
+      'flow_Main:fv~savedVariables~Main~D~0~floatValue': 3.5,
+      'flow_Main:fv~savedVariables~Main~N~0~floatValue': 4.5,
+      'flow_Main:fv~savedVariables~Main~S~0~stringValue': 'world',
+      'flow_Main:fv~savedVariables~Main~V2~0~vector2Value~y': 22.5,
+      'flow_Main:fv~savedVariables~Main~V3~0~vector3Value~z': 33.5,
+      'flow_Main:fv~savedVariables~Main~C~0~colorValue~a': 0.5,
+    });
+    const batchDecodedAlias = (await decodeSaveFile('pure-json', batchUpdatedAlias)) as typeof aliasPayload;
+    assert.equal(batchDecodedAlias.savedVariables[0].boolValue, true);
+    assert.equal(batchDecodedAlias.savedVariables[0].variableType, 'bool');
+    assert.equal(batchDecodedAlias.savedVariables[1].intValue, 9);
+    assert.equal(batchDecodedAlias.savedVariables[1].variableType, '  int  ');
+    assert.equal(batchDecodedAlias.savedVariables[2].floatValue, 3.5);
+    assert.equal(batchDecodedAlias.savedVariables[2].variableType, '  DOUBLE  ');
+    assert.equal(batchDecodedAlias.savedVariables[3].floatValue, 4.5);
+    assert.equal(batchDecodedAlias.savedVariables[3].variableType, 'number');
+    assert.equal(batchDecodedAlias.savedVariables[4].stringValue, 'world');
+    assert.equal(batchDecodedAlias.savedVariables[5].vector2Value?.y, 22.5);
+    assert.equal(batchDecodedAlias.savedVariables[5].variableType, 'VECTOR2');
+    assert.equal(batchDecodedAlias.savedVariables[6].vector3Value?.z, 33.5);
+    assert.equal(batchDecodedAlias.savedVariables[7].colorValue?.a, 0.5);
+    assert.equal(batchDecodedAlias.savedVariables[7].variableType, ' color ');
+    assert.equal(batchDecodedAlias.savedVariables[8].stringValue, 'keep-unknown');
+
+    // 2. Inactive/unknown & malformed Vector2 preceding active record + non-reserved tab for malformed-only flowchart
+    const inactiveParityPayload = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'Pos', variableType: 'Vector2', vector2Value: null },
+        { flowchartName: 'Main', key: 'Pos', variableType: 'Float', floatValue: 3.5 },
+        { flowchartName: 'Main', key: 'Tag', variableType: 'GameObject', stringValue: 'obj' },
+        { flowchartName: 'Main', key: 'Tag', variableType: 'String', stringValue: 'real' },
+        { flowchartName: 'OnlyBad', key: 'BrokenVec', variableType: 'Vector2', vector2Value: null },
+      ],
+      flow_OnlyBad: { siblingVal: 1 },
+    };
+    const inactiveDto = extractSaveSchema('pure-json', inactiveParityPayload);
+    const posField = inactiveDto.fields.find(
+      (f) => f.id === 'flow_Main:fv~savedVariables~Main~Pos~0~floatValue'
+    );
+    assert.ok(posField);
+    assert.equal(posField.label, 'Pos');
+    assert.equal(posField.value, 3.5);
+    const tagField = inactiveDto.fields.find(
+      (f) => f.id === 'flow_Main:fv~savedVariables~Main~Tag~0~stringValue'
+    );
+    assert.ok(tagField);
+    assert.equal(tagField.label, 'Tag');
+    // Colliding flow_OnlyBad container was NOT reserved by malformed Vector2
+    assert.equal(inactiveDto.fields.find((f) => f.id === 'flow_OnlyBad:siblingVal')?.value, 1);
+
+    const inactiveBuf = Buffer.from(JSON.stringify(inactiveParityPayload), 'utf8');
+    const inactiveUpdated = await applySaveUpdates('pure-json', inactiveBuf, {
+      'flow_Main:fv~savedVariables~Main~Pos~0~floatValue': 8.25,
+      'flow_Main:fv~savedVariables~Main~Tag~0~stringValue': 'updated',
+      'flow_OnlyBad:siblingVal': 99,
+    });
+    const inactiveDecoded = await decodeSaveFile('pure-json', inactiveUpdated);
+    assert.equal(inactiveDecoded.savedVariables[0].vector2Value, null);
+    assert.equal(inactiveDecoded.savedVariables[1].floatValue, 8.25);
+    assert.equal(inactiveDecoded.savedVariables[2].stringValue, 'obj');
+    assert.equal(inactiveDecoded.savedVariables[3].stringValue, 'updated');
+    assert.equal(inactiveDecoded.flow_OnlyBad.siblingVal, 99);
+
+    // 3. Duplicate disambiguation + multi-table saves across fvCount === 1 and fvCount >= 2
+    const multiTablePayload = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 },
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 20 },
+      ],
+      extraVariables: [
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 30 },
+        { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 40 },
+      ],
+    };
+    const multiDto = extractSaveSchema('pure-json', multiTablePayload);
+    const multiTabs = new Map(multiDto.tabs.map((t) => [t.id, t.label]));
+    assert.equal(multiTabs.get('flow_Main'), 'Main');
+    assert.equal(multiTabs.get('flow_extraVariables-Main'), 'extraVariables / Main');
+    assert.equal(
+      multiDto.fields.find((f) => f.id === 'flow_Main:fv~savedVariables~Main~HP~0~intValue')?.label,
+      'HP'
+    );
+    assert.equal(
+      multiDto.fields.find((f) => f.id === 'flow_Main:fv~savedVariables~Main~HP~1~intValue')?.label,
+      'HP (#2)'
+    );
+    assert.equal(
+      multiDto.fields.find(
+        (f) => f.id === 'flow_extraVariables-Main:fv~extraVariables~Main~HP~1~intValue'
+      )?.label,
+      'HP (#2)'
+    );
+
+    const multiBuf = Buffer.from(JSON.stringify(multiTablePayload), 'utf8');
+    // fvCount === 1 targeting secondary table occurrence 1
+    const singleMulti = await applySaveUpdates('pure-json', multiBuf, {
+      'flow_extraVariables-Main:fv~extraVariables~Main~HP~1~intValue': 444,
+    });
+    const singleMultiDec = await decodeSaveFile('pure-json', singleMulti);
+    assert.equal(singleMultiDec.extraVariables[0].intValue, 30);
+    assert.equal(singleMultiDec.extraVariables[1].intValue, 444);
+
+    // fvCount >= 2 targeting both tables and occurrences 0 & 1
+    const batchMulti = await applySaveUpdates('pure-json', multiBuf, {
+      'flow_Main:fv~savedVariables~Main~HP~1~intValue': 222,
+      'flow_extraVariables-Main:fv~extraVariables~Main~HP~1~intValue': 555,
+    });
+    const batchMultiDec = await decodeSaveFile('pure-json', batchMulti);
+    assert.equal(batchMultiDec.savedVariables[0].intValue, 10);
+    assert.equal(batchMultiDec.savedVariables[1].intValue, 222);
+    assert.equal(batchMultiDec.extraVariables[0].intValue, 30);
+    assert.equal(batchMultiDec.extraVariables[1].intValue, 555);
+
+    // 4. Emitted full-save tab.id/field.id IPC regex conformance, flowchartName normalization, and special-char/meta~ round-trips
+    const TAB_ID_IPC_RE = /^[a-zA-Z0-9_-]+$/;
+    const FIELD_ID_IPC_RE = /^[a-zA-Z0-9_-]+:[^\0\r\n\t]+$/;
+
+    const cafePayload = {
+      savedVariables: [
+        { flowchartName: '  Cafe\u0301\r\nScene  ', key: 'HP', variableType: 'Integer', intValue: 5 },
+        { flowchartName: '  Cafe\u0301\r\nScene  ', key: '  Var\u0301\r\nName  ', variableType: 'Integer', intValue: 6 },
+      ],
+    };
+    const cafeDto = extractSaveSchema('pure-json', cafePayload);
+    const cafeTab = cafeDto.tabs.find((t) => t.id === 'flow_Caf_C3_A9_20Scene');
+    assert.ok(cafeTab);
+    assert.equal(cafeTab.label, 'Caf\u00e9 Scene');
+    const cafeHpField = cafeDto.fields.find(
+      (f) => f.key === 'fv~savedVariables~Caf%C3%A9%20Scene~HP~0~intValue'
+    );
+    assert.ok(cafeHpField);
+    const cafeVarField = cafeDto.fields.find(
+      (f) => f.key === 'fv~savedVariables~Caf%C3%A9%20Scene~Var%CC%81%20Name~0~intValue' ||
+        f.key === 'fv~savedVariables~Caf%C3%A9%20Scene~Var%CC%81Name~0~intValue' ||
+        f.label === 'Var\u0301 Name'.normalize('NFC')
+    );
+    assert.ok(cafeVarField);
+
+    const cafeBuf = Buffer.from(JSON.stringify(cafePayload), 'utf8');
+    // fvCount === 1
+    const cafeSingle = await applySaveUpdates('pure-json', cafeBuf, {
+      'flow_Caf_C3_A9_20Scene:fv~savedVariables~Caf%C3%A9%20Scene~HP~0~intValue': 77,
+    });
+    const cafeSingleDec = await decodeSaveFile('pure-json', cafeSingle);
+    assert.equal(cafeSingleDec.savedVariables[0].intValue, 77);
+    assert.equal(cafeSingleDec.savedVariables[0].flowchartName, '  Cafe\u0301\r\nScene  ');
+
+    // fvCount >= 2 (also verifying whitespace/NFD record.key round-trip preserving raw on-disk key)
+    const cafeBatch = await applySaveUpdates('pure-json', cafeBuf, {
+      'flow_Caf_C3_A9_20Scene:fv~savedVariables~Caf%C3%A9%20Scene~HP~0~intValue': 88,
+      [cafeVarField.id]: 99,
+    });
+    const cafeBatchDec = await decodeSaveFile('pure-json', cafeBatch);
+    assert.equal(cafeBatchDec.savedVariables[0].intValue, 88);
+    assert.equal(cafeBatchDec.savedVariables[0].flowchartName, '  Cafe\u0301\r\nScene  ');
+    assert.equal(cafeBatchDec.savedVariables[1].intValue, 99);
+    assert.equal(cafeBatchDec.savedVariables[1].key, '  Var\u0301\r\nName  ');
+
+    // Special characters: .constructor, .__proto__, .prototype, ~, lone surrogates vs U+FFFD, literal %uD800, emoji, empty root key ''
+    const specialPayload: Record<string, unknown> = {
+      '': 'ignored-empty-root',
+      $type: 'KeepType',
+      _userMappings: 'KeepMappings',
+      '.constructor': 'meta0',
+      '.__proto__': 'meta1',
+      '.prototype': 'meta2',
+      'meta~tilde': 'meta3',
+      'meta\uD800lone': 'meta4',
+      'meta\uDC00lone': 'meta5',
+      'meta\uFFFDrep': 'meta6',
+      'meta%uD800lit': 'meta7',
+      'meta\uD83D\uDE00emoji': 'meta8',
+      '.constructor~tbl': [
+        { flowchartName: '.constructor~flow', key: '.constructor', variableType: 'String', stringValue: 's0' },
+        { flowchartName: '.__proto__', key: '.__proto__', variableType: 'String', stringValue: 's1' },
+        { flowchartName: '.prototype', key: '.prototype', variableType: 'String', stringValue: 's2' },
+        { flowchartName: 'flow~tilde', key: 'var~tilde', variableType: 'String', stringValue: 's3' },
+        { flowchartName: 'lone\uD800', key: 'k\uD800', variableType: 'String', stringValue: 's4' },
+        { flowchartName: 'lone\uDC00', key: 'k\uDC00', variableType: 'String', stringValue: 's5' },
+        { flowchartName: 'lone\uFFFD', key: 'k\uFFFD', variableType: 'String', stringValue: 's6' },
+        { flowchartName: 'lit%uD800', key: 'k%uD800', variableType: 'String', stringValue: 's7' },
+        { flowchartName: 'emoji\uD83D\uDE00', key: 'k\uD83D\uDE00', variableType: 'String', stringValue: 's8' },
+        { flowchartName: "a&b:c~d-e_f!g'h(i)j*k \u7b2c1\u7ae0", key: 'cjk', variableType: 'String', stringValue: 's9' },
+      ],
+      'extra-tbl': [
+        { flowchartName: 'Main', key: 'x', variableType: 'Integer', intValue: 1 },
+      ],
+    };
+
+    const specialDto = extractSaveSchema('pure-json', specialPayload);
+    for (const tab of specialDto.tabs) {
+      assert.match(tab.id, TAB_ID_IPC_RE, `Invalid tab.id: ${tab.id}`);
+    }
+    for (const field of specialDto.fields) {
+      assert.match(field.id, FIELD_ID_IPC_RE, `Invalid field.id: ${field.id}`);
+    }
+    assert.equal(specialDto.fields.some((f) => f.id === 'save-info:meta~'), false);
+    assert.equal(specialDto.fields.some((f) => f.label === '$type'), false);
+    assert.equal(specialDto.fields.some((f) => f.label === '_userMappings'), false);
+
+    // Mutate every extracted special field + attempt blocked/malformed meta~ writes
+    const updates: Record<string, number | string | boolean> = {
+      'save-info:meta~%24type': 'HACKED',
+      'save-info:meta~_userMappings': 'HACKED',
+      'save-info:meta~%E0%A4%A': 'HACKED',
+      'save-info:meta~': 'HACKED',
+    };
+    for (const f of specialDto.fields) {
+      updates[f.id] = f.type === 'number' ? 99 : `patched:${f.value}`;
+    }
+
+    const specialBuf = Buffer.from(JSON.stringify(specialPayload), 'utf8');
+    const specialUpdatedBuf = await applySaveUpdates('pure-json', specialBuf, updates);
+    const specialDec = await decodeSaveFile('pure-json', specialUpdatedBuf);
+
+    assert.equal(specialDec[''], 'ignored-empty-root');
+    assert.notEqual(specialDec.$type, 'HACKED');
+    assert.notEqual(specialDec._userMappings, 'HACKED');
+    const inMemoryMetaGuardRoot: Record<string, unknown> = {
+      $type: 'KeepType',
+      _userMappings: 'KeepMappings',
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 1 }],
+    };
+    assert.ok(FungusTypedVariablesDialect.applyDeltas);
+    FungusTypedVariablesDialect.applyDeltas(inMemoryMetaGuardRoot, [
+      { tabId: 'save-info', key: 'meta~%24type', rawVal: 'HACKED' },
+      { tabId: 'save-info', key: 'meta~_userMappings', rawVal: 'HACKED' },
+      { tabId: 'save-info', key: 'meta~%E0%A4%A', rawVal: 'HACKED' },
+      { tabId: 'save-info', key: 'meta~', rawVal: 'HACKED' },
+    ]);
+    assert.equal(inMemoryMetaGuardRoot.$type, 'KeepType');
+    assert.equal(inMemoryMetaGuardRoot._userMappings, 'KeepMappings');
+    assert.equal(specialDec['.constructor'], 'patched:meta0');
+    assert.equal(specialDec['.__proto__'], 'patched:meta1');
+    assert.equal(specialDec['.prototype'], 'patched:meta2');
+    assert.equal(specialDec['meta~tilde'], 'patched:meta3');
+    assert.equal(specialDec['meta\uD800lone'], 'patched:meta4');
+    assert.equal(specialDec['meta\uDC00lone'], 'patched:meta5');
+    assert.equal(specialDec['meta\uFFFDrep'], 'patched:meta6');
+    assert.equal(specialDec['meta%uD800lit'], 'patched:meta7');
+    assert.equal(specialDec['meta\uD83D\uDE00emoji'], 'patched:meta8');
+
+    const tbl = specialDec['.constructor~tbl'] as Array<{ stringValue: string }>;
+    for (let i = 0; i <= 9; i += 1) {
+      assert.equal(tbl[i].stringValue, `patched:s${i}`);
+    }
+    assert.equal(specialDec['extra-tbl'][0].intValue, 99);
+  });
+});

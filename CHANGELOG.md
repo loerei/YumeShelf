@@ -6,6 +6,17 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.2.1] - 2026-12-17 — released
+
+### What Changed
+- Restored the frameless floating layout for stacked game versions.
+- Fixed card menus and submenus getting clipped inside stacked game overlays.
+
+### For the Nerds
+- [ui] Restored frameless `DuplicateStackModal` layout with drag-safe empty-area dismissal, consolidated `.stack-overlay-*` rules after `.modal-panel` in `src/styles/modals.css` (removing dead `.duplicate-stack-*` rules and `.stack-overlay` selectors from `game-cards.css` / `save-editor.css`), moved vertical scrolling to `.stack-overlay-backdrop` with `overflow: visible` on the panel, and fixed card-menu stacking by ending `stackOverlayEnter` with `transform: none` under `prefers-reduced-motion: no-preference` and elevating `.stack-overlay-item:has(.dropdown-menu.show)`.
+
+---
+
 ## [3.2.0] - 2026-12-17 — released
 
 ### What Changed

@@ -39,7 +39,13 @@ import type {
   SupportedSaveStrategy,
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
-import { readSafeDialectId, resolveJsonSchemaDialect } from './schema/dialects/index.js';
+import {
+  GenericJsonDialect,
+  JSON_SCHEMA_DIALECTS,
+  readSafeDialectId,
+  resolveJsonSchemaDialect,
+} from './schema/dialects/index.js';
+import { applyGenericJsonDelta, extractGenericJsonSchema } from './schema/generic-json.js';
 import { applyFlashSolDelta } from './schema/flash-sol.js';
 import { applyUnityEs3Delta } from './schema/unity-es3.js';
 import { applyRpgMakerRgssDelta } from './schema/rpg-maker-rgss.js';
@@ -107,7 +113,25 @@ export {
   type RpgMakerRgssMetadataOptions,
   type RpgMakerRgssMetadataWithSource,
 } from './rpg-maker-rgss-metadata.js';
-export { extractSaveSchema, safeLog, resolveMetadataLabel };
+export {
+  extractSaveSchema,
+  safeLog,
+  resolveMetadataLabel,
+  JSON_SCHEMA_DIALECTS,
+  resolveJsonSchemaDialect,
+  GenericJsonDialect,
+  extractGenericJsonSchema,
+  applyGenericJsonDelta,
+};
+export type {
+  AddSaveFieldFn,
+  SetSaveTabLabelFn,
+  JsonDialectExtractContext,
+  JsonSchemaDeltaEntry,
+  JsonSchemaDialect,
+  GenericJsonExtractOptions,
+  GenericJsonDeltaOptions,
+} from '../types.js';
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(
   Object.create(null),

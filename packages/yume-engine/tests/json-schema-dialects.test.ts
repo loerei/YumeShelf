@@ -3034,4 +3034,773 @@ describe('FungusTypedVariablesDialect Matcher, Extraction & Batch applyDeltas (T
     }
     assert.equal(specialDec['extra-tbl'][0].intValue, 99);
   });
+
+  it('enforces non-finite Fungus extraction, bypass/collision rejection, save-info:meta~ boundaries, container/non-scalar leaf guards, strict coercion, value-free telemetry, and throwing-logger resilience', async () => {
+    assert.ok(FungusTypedVariablesDialect.applyDeltas);
+    const applyDeltasFn = FungusTypedVariablesDialect.applyDeltas;
+    const spy = createSpyLogger();
+
+    // 1. In-memory extractSaveSchema non-finite projection across root metadata, scalar slots, and nested Vector2 slots
+    const nonFiniteFungusPayload = {
+      infMeta: Number.POSITIVE_INFINITY,
+      negInfMeta: Number.NEGATIVE_INFINITY,
+      nanMeta: Number.NaN,
+      savedVariables: [
+        { flowchartName: 'Main', key: 'InfFloat', variableType: 'Float', floatValue: Number.NEGATIVE_INFINITY },
+        { flowchartName: 'Main', key: 'NanInt', variableType: 'Integer', intValue: Number.NaN },
+        { flowchartName: 'Main', key: 'InfPos', variableType: 'Vector2', vector2Value: { x: Number.POSITIVE_INFINITY, y: 2 } },
+      ],
+    };
+    const nfDto = extractSaveSchema('pure-json', nonFiniteFungusPayload);
+    const byId = new Map(nfDto.fields.map((f) => [f.id, f]));
+    assert.deepEqual(byId.get('save-info:meta~infMeta'), {
+      id: 'save-info:meta~infMeta',
+      tabId: 'save-info',
+      key: 'meta~infMeta',
+      label: 'infMeta',
+      value: 'Infinity',
+      type: 'string',
+      readOnly: true,
+    });
+    assert.equal(byId.get('save-info:meta~negInfMeta')?.value, '-Infinity');
+    assert.equal(byId.get('save-info:meta~negInfMeta')?.type, 'string');
+    assert.equal(byId.get('save-info:meta~negInfMeta')?.readOnly, true);
+    assert.equal(byId.get('save-info:meta~nanMeta')?.value, 'NaN');
+    assert.equal(byId.get('save-info:meta~nanMeta')?.readOnly, true);
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfFloat~0~floatValue')?.value, '-Infinity');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfFloat~0~floatValue')?.type, 'string');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfFloat~0~floatValue')?.readOnly, true);
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~NanInt~0~intValue')?.value, 'NaN');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~NanInt~0~intValue')?.readOnly, true);
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~x')?.value, 'Infinity');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~x')?.type, 'string');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~x')?.readOnly, true);
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~y')?.value, 2);
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~y')?.type, 'number');
+    assert.equal(byId.get('flow_Main:fv~savedVariables~Main~InfPos~0~vector2Value~y')?.readOnly, undefined);
+
+    // 2. Generic-syntax bypasses, fvCount === 0 reserved-tab bypass, fvCount === 1 miss owned-tab collision, and sibling collisions
+    const bypassPayload = {
+      saveDate: '2026-01-01',
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 }],
+      flow_Main: {
+        secret: 1,
+        'fv~savedVariables~Main~Missing~0~intValue': 1,
+      },
+      'save-info': { chapter: 3 },
+      variables: { legacyVar: 4 },
+      int_map: { mapVar: 5 },
+      siblingBox: { 'fv~savedVariables~Main~HP~0~intValue': 7 },
+    };
+
+    const bypassBuf = Buffer.from(JSON.stringify(bypassPayload), 'utf8');
+    // Generic-syntax bypasses rejected
+    const afterGenericBypass = await applySaveUpdates('pure-json', bypassBuf, {
+      'savedVariables:[0].key': 'HACKED',
+      'savedVariables:[0].intValue': 999,
+      'variables:savedVariables[0].variableType': 'String',
+      'variables:saveDate': '1999-01-01',
+    });
+    const afterGenericDec = await decodeSaveFile('pure-json', afterGenericBypass);
+    assert.equal(afterGenericDec.saveDate, '2026-01-01');
+    assert.equal(afterGenericDec.savedVariables[0].key, 'HP');
+    assert.equal(afterGenericDec.savedVariables[0].intValue, 10);
+    assert.equal(afterGenericDec.savedVariables[0].variableType, 'Integer');
+
+    // fvCount === 0 direct reserved-tab bypass rejected with warning; remapped variables:flow_Main.secret succeeds
+    const fv0Root = {
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 }],
+      flow_Main: { secret: 1 },
+    };
+    spy.reset();
+    applyDeltasFn(fv0Root, [{ tabId: 'flow_Main', key: 'secret', rawVal: 999 }], spy.logger);
+    assert.equal(fv0Root.flow_Main.secret, 1);
+    assert.equal(spy.warnCalls.length, 1);
+    assert.equal(
+      spy.warnCalls[0].message,
+      '[applyGenericJsonDelta] Rejected dangerous or reserved tab'
+    );
+    assert.deepEqual(spy.warnCalls[0].context, { tabId: 'flow_Main', key: 'secret' });
+
+    spy.reset();
+    applyDeltasFn(
+      fv0Root,
+      [{ tabId: 'variables', key: 'flow_Main.secret', rawVal: 999 }],
+      spy.logger
+    );
+    assert.equal(fv0Root.flow_Main.secret, 999);
+    assert.equal(spy.warnCalls.length, 0);
+
+    // fvCount === 1 direct-scan-miss owned-tab collision rejected without mutating colliding flow_Main sibling
+    const fv1MissRoot = {
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 }],
+      flow_Main: { 'fv~savedVariables~Main~Missing~0~intValue': 1 },
+    };
+    spy.reset();
+    applyDeltasFn(
+      fv1MissRoot,
+      [{ tabId: 'flow_Main', key: 'fv~savedVariables~Main~Missing~0~intValue', rawVal: 999 }],
+      spy.logger
+    );
+    assert.equal(fv1MissRoot.flow_Main['fv~savedVariables~Main~Missing~0~intValue'], 1);
+    assert.equal(spy.warnCalls.length, 1);
+    assert.equal(
+      spy.warnCalls[0].message,
+      '[FungusTypedVariablesDialect] Unmatched Fungus variable key'
+    );
+
+    // Colliding siblings ('save-info', 'flow_Main', 'variables', 'int_map', literal 'fv~...') extract & round-trip
+    const siblingDto = extractSaveSchema('pure-json', bypassPayload);
+    const siblingMap = new Map(siblingDto.fields.map((f) => [f.id, f]));
+    assert.equal(siblingMap.get('variables:save-info.chapter')?.value, 3);
+    assert.equal(siblingMap.get('variables:flow_Main.secret')?.value, 1);
+    assert.equal(siblingMap.get('variables:legacyVar')?.value, 4);
+    assert.equal(siblingMap.get('variables:mapVar')?.value, 5);
+    assert.equal(siblingMap.get('siblingBox:fv~savedVariables~Main~HP~0~intValue')?.value, 7);
+
+    const siblingUpdatedBuf = await applySaveUpdates('pure-json', bypassBuf, {
+      'variables:save-info.chapter': 9,
+      'variables:flow_Main.secret': 88,
+      'variables:legacyVar': 44,
+      'variables:mapVar': 55,
+      'siblingBox:fv~savedVariables~Main~HP~0~intValue': 77,
+    });
+    const siblingDec = await decodeSaveFile('pure-json', siblingUpdatedBuf);
+    assert.equal(siblingDec['save-info'].chapter, 9);
+    assert.equal(siblingDec.flow_Main.secret, 88);
+    assert.equal(siblingDec.variables.legacyVar, 44);
+    assert.equal(siblingDec.int_map.mapVar, 55);
+    assert.equal(siblingDec.siblingBox['fv~savedVariables~Main~HP~0~intValue'], 77);
+
+    // Fungus table under root.variables alongside a non-identifier sibling container
+    const varsTablePayload = {
+      variables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 12 }],
+      'weird.box': { score: 3 },
+    };
+    const varsTableDto = extractSaveSchema('pure-json', varsTablePayload);
+    assert.equal(
+      varsTableDto.fields.find((f) => f.id === 'flow_Main:fv~variables~Main~HP~0~intValue')?.value,
+      12
+    );
+    assert.equal(
+      varsTableDto.fields.find((f) => f.id === 'variables:weird\\.box.score')?.value,
+      3
+    );
+    const varsTableBuf = Buffer.from(JSON.stringify(varsTablePayload), 'utf8');
+    const varsTableUpdated = await applySaveUpdates('pure-json', varsTableBuf, {
+      'flow_Main:fv~variables~Main~HP~0~intValue': 99,
+      'variables:weird\\.box.score': 77,
+    });
+    const varsTableDec = await decodeSaveFile('pure-json', varsTableUpdated);
+    assert.equal(varsTableDec.variables[0].intValue, 99);
+    assert.equal(varsTableDec['weird.box'].score, 77);
+
+    // Unrecognized-only flowchart alongside sibling flow_<name> container
+    const unrecFlowPayload = {
+      savedVariables: [
+        { flowchartName: 'Ghost', key: 'Ref', variableType: 'GameObject', stringValue: 'x' },
+      ],
+      flow_Ghost: { flag: 1 },
+    };
+    const unrecDto = extractSaveSchema('pure-json', unrecFlowPayload);
+    assert.equal(unrecDto.fields.find((f) => f.id === 'flow_Ghost:flag')?.value, 1);
+    const unrecUpdated = await applySaveUpdates(
+      'pure-json',
+      Buffer.from(JSON.stringify(unrecFlowPayload), 'utf8'),
+      { 'flow_Ghost:flag': 2 }
+    );
+    assert.equal((await decodeSaveFile('pure-json', unrecUpdated)).flow_Ghost.flag, 2);
+
+    // 3. In-memory save-info:meta~ negative (7 warnings) and positive boundaries (incl. reserved-name root scalar)
+    const metaRoot: Record<string, unknown> = {
+      saveDate: '2026-01-01',
+      saveVersion: 1,
+      isAutoSave: false,
+      nullMeta: null,
+      infMeta: Number.POSITIVE_INFINITY,
+      siblingObj: { nested: 1 },
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 }],
+    };
+
+    spy.reset();
+    applyDeltasFn(
+      metaRoot,
+      [
+        { tabId: 'save-info', key: 'meta~savedVariables', rawVal: 999 },
+        { tabId: 'save-info', key: 'meta~siblingObj', rawVal: 999 },
+        { tabId: 'save-info', key: 'meta~nullMeta', rawVal: 999 },
+        { tabId: 'save-info', key: 'meta~nonExistentProp', rawVal: 999 },
+        { tabId: 'save-info', key: 'meta~infMeta', rawVal: 999 },
+        { tabId: 'save-info', key: 'meta~saveVersion', rawVal: 'not-a-number' },
+        { tabId: 'save-info', key: 'meta~isAutoSave', rawVal: 2 },
+      ],
+      spy.logger
+    );
+    assert.equal(
+      Array.isArray(metaRoot.savedVariables) && metaRoot.savedVariables.length === 1,
+      true
+    );
+    assert.deepEqual(metaRoot.siblingObj, { nested: 1 });
+    assert.equal(metaRoot.nullMeta, null);
+    assert.equal(Object.hasOwn(metaRoot, 'nonExistentProp'), false);
+    assert.equal(Object.is(metaRoot.infMeta, Number.POSITIVE_INFINITY), true);
+    assert.equal(metaRoot.saveVersion, 1);
+    assert.equal(metaRoot.isAutoSave, false);
+    assert.equal(spy.warnCalls.length, 7);
+    assertNoSecretLeak(spy.warnCalls, ['999', 'not-a-number']);
+
+    // Positive string, number ('float' mapping without truncation), boolean, and colliding root scalar 'variables': 42
+    spy.reset();
+    applyDeltasFn(
+      metaRoot,
+      [
+        { tabId: 'save-info', key: 'meta~saveDate', rawVal: '2026-02-02' },
+        { tabId: 'save-info', key: 'meta~saveVersion', rawVal: '2.5' },
+        { tabId: 'save-info', key: 'meta~isAutoSave', rawVal: ' true ' },
+      ],
+      spy.logger
+    );
+    assert.equal(metaRoot.saveDate, '2026-02-02');
+    assert.equal(metaRoot.saveVersion, 2.5);
+    assert.equal(typeof metaRoot.saveVersion, 'number');
+    assert.equal(metaRoot.isAutoSave, true);
+    assert.equal(typeof metaRoot.isAutoSave, 'boolean');
+    assert.equal(spy.warnCalls.length, 0);
+
+    const reservedScalarRoot: Record<string, unknown> = {
+      variables: 42,
+      $type: 'Meta',
+      _userMappings: {},
+      savedVariables: [{ flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 10 }],
+    };
+    const resScalarDto = extractSaveSchema('pure-json', reservedScalarRoot);
+    assert.equal(
+      resScalarDto.fields.find((f) => f.id === 'save-info:meta~variables')?.value,
+      42
+    );
+    assert.equal(resScalarDto.fields.some((f) => f.key.includes('%24type')), false);
+    assert.equal(resScalarDto.fields.some((f) => f.key.includes('_userMappings')), false);
+    applyDeltasFn(reservedScalarRoot, [
+      { tabId: 'save-info', key: 'meta~variables', rawVal: 99 },
+      { tabId: 'save-info', key: 'meta~%24type', rawVal: 'BAD' },
+      { tabId: 'save-info', key: 'meta~_userMappings', rawVal: 'BAD' },
+    ]);
+    assert.equal(reservedScalarRoot.variables, 99);
+    assert.equal(reservedScalarRoot.$type, 'Meta');
+    assert.deepEqual(reservedScalarRoot._userMappings, {});
+
+    // 4. Container/non-scalar (bigint, Date, Symbol) & non-finite refusal on top-level and nested Vector2/Color slots
+    const slotSym = Symbol('slot');
+    const leafGuardRoot = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'FObj', variableType: 'Float', floatValue: {} as unknown },
+        { flowchartName: 'Main', key: 'IArr', variableType: 'Integer', intValue: [] as unknown },
+        { flowchartName: 'Main', key: 'FInf', variableType: 'Float', floatValue: Number.POSITIVE_INFINITY },
+        { flowchartName: 'Main', key: 'IBig', variableType: 'Integer', intValue: 1n as unknown },
+        { flowchartName: 'Main', key: 'SDate', variableType: 'String', stringValue: new Date(0) as unknown },
+        { flowchartName: 'Main', key: 'BSym', variableType: 'Boolean', boolValue: slotSym as unknown },
+        { flowchartName: 'Main', key: 'VecInf', variableType: 'Vector2', vector2Value: { x: Number.POSITIVE_INFINITY, y: 2 } },
+        { flowchartName: 'Main', key: 'VecBig', variableType: 'Vector2', vector2Value: { x: 1n as unknown, y: 2 } },
+        { flowchartName: 'Main', key: 'ColObj', variableType: 'Color', colorValue: { r: {} as unknown, g: 0.5, b: 0.25, a: 1 } },
+        { flowchartName: 'Main', key: 'ColDate', variableType: 'Color', colorValue: { r: new Date(0) as unknown, g: 0.5, b: 0.25, a: 1 } },
+      ],
+    };
+
+    spy.reset();
+    applyDeltasFn(
+      leafGuardRoot,
+      [
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~FObj~0~floatValue', rawVal: 'SECRET_VAL' },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~IArr~0~intValue', rawVal: 55 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~FInf~0~floatValue', rawVal: 55 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~IBig~0~intValue', rawVal: 55 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~SDate~0~stringValue', rawVal: 'SECRET_VAL' },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~BSym~0~boolValue', rawVal: true },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~VecInf~0~vector2Value~x', rawVal: 99 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~VecInf~0~vector2Value~y', rawVal: 7.5 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~VecBig~0~vector2Value~x', rawVal: 99 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~VecBig~0~vector2Value~y', rawVal: 7.5 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~ColObj~0~colorValue~r', rawVal: 0.9 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~ColObj~0~colorValue~g', rawVal: 0.75 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~ColDate~0~colorValue~r', rawVal: 0.9 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~ColDate~0~colorValue~g', rawVal: 0.75 },
+      ],
+      spy.logger
+    );
+
+    assert.deepEqual(leafGuardRoot.savedVariables[0].floatValue, {});
+    assert.deepEqual(leafGuardRoot.savedVariables[1].intValue, []);
+    assert.equal(Object.is(leafGuardRoot.savedVariables[2].floatValue, Number.POSITIVE_INFINITY), true);
+    assert.equal(leafGuardRoot.savedVariables[3].intValue, 1n);
+    assert.equal(
+      leafGuardRoot.savedVariables[4].stringValue instanceof Date &&
+        leafGuardRoot.savedVariables[4].stringValue.getTime() === 0,
+      true
+    );
+    assert.equal(leafGuardRoot.savedVariables[5].boolValue, slotSym);
+    assert.equal(Object.is(leafGuardRoot.savedVariables[6].vector2Value?.x, Number.POSITIVE_INFINITY), true);
+    assert.equal(leafGuardRoot.savedVariables[6].vector2Value?.y, 7.5);
+    assert.equal(leafGuardRoot.savedVariables[7].vector2Value?.x, 1n);
+    assert.equal(leafGuardRoot.savedVariables[7].vector2Value?.y, 7.5);
+    assert.deepEqual(leafGuardRoot.savedVariables[8].colorValue?.r, {});
+    assert.equal(leafGuardRoot.savedVariables[8].colorValue?.g, 0.75);
+    assert.equal(
+      leafGuardRoot.savedVariables[9].colorValue?.r instanceof Date &&
+        leafGuardRoot.savedVariables[9].colorValue.r.getTime() === 0,
+      true
+    );
+    assert.equal(leafGuardRoot.savedVariables[9].colorValue?.g, 0.75);
+    assert.equal(spy.warnCalls.length, 10);
+    assertNoSecretLeak(spy.warnCalls, ['SECRET_VAL', 'Symbol(slot)']);
+
+    // Also test single-entry applyDelta on nested Vector2 non-finite leaf
+    spy.reset();
+    FungusTypedVariablesDialect.applyDelta(
+      leafGuardRoot,
+      'flow_Main',
+      'fv~savedVariables~Main~VecInf~0~vector2Value~x',
+      123,
+      spy.logger
+    );
+    assert.equal(Object.is(leafGuardRoot.savedVariables[6].vector2Value?.x, Number.POSITIVE_INFINITY), true);
+    assert.equal(spy.warnCalls.length, 1);
+
+    // 5. Strict coercion boundaries, distinct warning telemetry, value-free logs & throwing-logger resilience
+    const coerceRoot = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'I', variableType: 'Integer', intValue: 1 },
+        { flowchartName: 'Main', key: 'F', variableType: 'Float', floatValue: 1.5 },
+        { flowchartName: 'Main', key: 'B', variableType: 'Boolean', boolValue: true },
+        { flowchartName: 'Main', key: 'S', variableType: 'String', stringValue: 'orig' },
+      ],
+    };
+
+    // Valid coercions
+    applyDeltasFn(coerceRoot, [
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~I~0~intValue', rawVal: '42.9' },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~F~0~floatValue', rawVal: -0 },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: '  FALSE  ' },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~S~0~stringValue', rawVal: null },
+    ]);
+    assert.equal(coerceRoot.savedVariables[0].intValue, 42);
+    assert.equal(coerceRoot.savedVariables[1].floatValue, 0);
+    assert.equal(Object.is(coerceRoot.savedVariables[1].floatValue, -0), false);
+    assert.equal(coerceRoot.savedVariables[2].boolValue, false);
+    assert.equal(coerceRoot.savedVariables[3].stringValue, '');
+
+    applyDeltasFn(coerceRoot, [
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: ' True ' },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~S~0~stringValue', rawVal: undefined },
+    ]);
+    assert.equal(coerceRoot.savedVariables[2].boolValue, true);
+    assert.equal(coerceRoot.savedVariables[3].stringValue, '');
+
+    applyDeltasFn(coerceRoot, [
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: 0 },
+    ]);
+    assert.equal(coerceRoot.savedVariables[2].boolValue, false);
+    applyDeltasFn(coerceRoot, [
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: 1 },
+    ]);
+    assert.equal(coerceRoot.savedVariables[2].boolValue, true);
+
+    // Invalid coercions across numeric and boolean
+    const badNumericAndBool: unknown[] = [
+      '',
+      '   ',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      'not-a-number',
+      [],
+      {},
+      Symbol('secret_sym'),
+      Object.create(null),
+      null,
+      undefined,
+    ];
+    for (const badVal of badNumericAndBool) {
+      spy.reset();
+      applyDeltasFn(
+        coerceRoot,
+        [
+          { tabId: 'flow_Main', key: 'fv~savedVariables~Main~I~0~intValue', rawVal: badVal },
+          { tabId: 'flow_Main', key: 'fv~savedVariables~Main~F~0~floatValue', rawVal: badVal },
+          { tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: badVal },
+        ],
+        spy.logger
+      );
+      assert.equal(coerceRoot.savedVariables[0].intValue, 42);
+      assert.equal(coerceRoot.savedVariables[1].floatValue, 0);
+      assert.equal(coerceRoot.savedVariables[2].boolValue, true);
+      assert.equal(spy.warnCalls.length, 3);
+      assertNoSecretLeak(spy.warnCalls, ['not-a-number', 'secret_sym']);
+    }
+    // Non-binary numbers rejected on boolean slots
+    for (const badBoolNum of [2, -1]) {
+      spy.reset();
+      applyDeltasFn(
+        coerceRoot,
+        [{ tabId: 'flow_Main', key: 'fv~savedVariables~Main~B~0~boolValue', rawVal: badBoolNum }],
+        spy.logger
+      );
+      assert.equal(coerceRoot.savedVariables[2].boolValue, true);
+      assert.equal(spy.warnCalls.length, 1);
+    }
+    // Invalid string coercions (non-primitives & non-finite numbers)
+    for (const badStrVal of [Number.NaN, Number.POSITIVE_INFINITY, [], {}, Symbol('secret_sym'), Object.create(null)]) {
+      spy.reset();
+      applyDeltasFn(
+        coerceRoot,
+        [{ tabId: 'flow_Main', key: 'fv~savedVariables~Main~S~0~stringValue', rawVal: badStrVal }],
+        spy.logger
+      );
+      assert.equal(coerceRoot.savedVariables[3].stringValue, '');
+      assert.equal(spy.warnCalls.length, 1);
+      assertNoSecretLeak(spy.warnCalls, ['secret_sym']);
+    }
+
+    // Distinct warning messages across rejected meta~, inactive/mismatched fv~, unmatched fv~, non-finite refusal, and coercion rejection
+    const telemetryRoot = {
+      saveDate: '2026-01-01',
+      savedVariables: [
+        { flowchartName: 'Main', key: 'I', variableType: 'Integer', intValue: 10 },
+        { flowchartName: 'Main', key: 'Inf', variableType: 'Float', floatValue: Number.POSITIVE_INFINITY },
+      ],
+    };
+    spy.reset();
+    applyDeltasFn(
+      telemetryRoot,
+      [
+        { tabId: 'save-info', key: 'meta~missing', rawVal: 'SECRET_VAL' },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~I~0~floatValue', rawVal: 1.5 }, // inactive slot on Integer
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~NoSuch~0~intValue', rawVal: 5 }, // unmatched
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Inf~0~floatValue', rawVal: 5 }, // non-finite
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~I~0~intValue', rawVal: 'SECRET_VAL' }, // coercion
+      ],
+      spy.logger
+    );
+    const messages = new Set(spy.warnCalls.map((c) => c.message));
+    assert.equal(spy.warnCalls.length, 5);
+    assert.equal(messages.size, 5);
+    assertNoSecretLeak(spy.warnCalls, ['SECRET_VAL']);
+
+    // Throwing EngineLogger.warn does not abort subsequent finite sibling mutations (safeLog isolation)
+    const throwingLogger: EngineLogger = {
+      debug() {},
+      info() {},
+      warn() {
+        throw new Error('logger exploded');
+      },
+      error() {},
+    };
+    const resilientRoot = {
+      savedVariables: [
+        { flowchartName: 'Main', key: 'Bad', variableType: 'Float', floatValue: Number.POSITIVE_INFINITY },
+        { flowchartName: 'Main', key: 'Good', variableType: 'Integer', intValue: 1 },
+      ],
+    };
+    applyDeltasFn(
+      resilientRoot,
+      [
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Bad~0~floatValue', rawVal: 5 },
+        { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Good~0~intValue', rawVal: 42 },
+      ],
+      throwingLogger
+    );
+    assert.equal(Object.is(resilientRoot.savedVariables[0].floatValue, Number.POSITIVE_INFINITY), true);
+    assert.equal(resilientRoot.savedVariables[1].intValue, 42);
+  });
+
+  it('enforces visit-budget bounds, independent per-pass 60k-record regimes, direct unmasked cancellation, batch scale, and CJS frozen dialect parity', async () => {
+    assert.ok(FungusTypedVariablesDialect.applyDeltas);
+    const applyDeltasFn = FungusTypedVariablesDialect.applyDeltas;
+
+    // 1. Fail-closed 100_001-element matcher overflow & O(1) save-info:meta~ fast-path bypass
+    const sharedIntRec = { flowchartName: 'Main', key: 'HP', variableType: 'Integer', intValue: 1 };
+    const oversized100001 = {
+      saveDate: '2026-01-01',
+      savedVariables: new Array(100_001).fill(sharedIntRec),
+    };
+
+    const isFungusValidationOverflow = (err: unknown): boolean =>
+      err instanceof SaveCodecError &&
+      err.code === 'PARSE_FAILED' &&
+      err.message.includes('Fungus schema validation exceeded maximum node visit limit');
+
+    assert.throws(() => resolveJsonSchemaDialect(oversized100001), isFungusValidationOverflow);
+    assert.throws(() => FungusTypedVariablesDialect.match(oversized100001), isFungusValidationOverflow);
+    assert.throws(() => extractSaveSchema('pure-json', oversized100001), isFungusValidationOverflow);
+
+    // Step 1 O(1) save-info:meta~ fast-path bypasses partitionFungusRoot on oversized100001
+    applyDeltasFn(oversized100001, [
+      { tabId: 'save-info', key: 'meta~saveDate', rawVal: '2026-03-01' },
+    ]);
+    assert.equal(oversized100001.saveDate, '2026-03-01');
+
+    // Non-meta~ applyDeltas fails closed on oversized100001
+    assert.throws(
+      () =>
+        applyDeltasFn(oversized100001, [
+          { tabId: 'flow_Main', key: 'fv~savedVariables~Main~HP~0~intValue', rawVal: 2 },
+        ]),
+      (err: unknown) => err instanceof SaveCodecError && err.code === 'PARSE_FAILED'
+    );
+
+    // 2. Per-emitted-slot visit bounds: 60k ints + sibling OK; 25k Colors OK; 25k Colors + 1 scalar / 30k Colors / combined > 100k fail fast
+    const sixtyKExtract = {
+      savedVariables: new Array(60_000).fill(sharedIntRec),
+      extra: { a: 1 },
+    };
+    const sixtyKDto = extractSaveSchema('pure-json', sixtyKExtract);
+    assert.equal(sixtyKDto.fields.length, 60_001);
+
+    const sharedColorRec = {
+      flowchartName: 'Main',
+      key: 'Col',
+      variableType: 'Color',
+      colorValue: { r: 1, g: 0, b: 0, a: 1 },
+    };
+    const exactColorDto = extractSaveSchema('pure-json', {
+      savedVariables: new Array(25_000).fill(sharedColorRec),
+    });
+    assert.equal(exactColorDto.fields.length, 100_000);
+
+    const isVisitLimitError = (err: unknown): boolean =>
+      err instanceof SaveCodecError &&
+      err.code === 'PARSE_FAILED' &&
+      /maximum node visit limit/i.test(err.message);
+
+    assert.throws(
+      () =>
+        extractSaveSchema('pure-json', {
+          saveDate: '2026-01-01',
+          savedVariables: new Array(25_000).fill(sharedColorRec),
+        }),
+      isVisitLimitError
+    );
+    assert.throws(
+      () =>
+        extractSaveSchema('pure-json', {
+          savedVariables: new Array(30_000).fill(sharedColorRec),
+        }),
+      isVisitLimitError
+    );
+    assert.throws(
+      () =>
+        extractSaveSchema('pure-json', {
+          savedVariables: new Array(25_000).fill(sharedColorRec),
+          sibling: { a: 1 },
+        }),
+      isVisitLimitError
+    );
+
+    // 3. Independent per-pass 60_000-record write-back across all 4 sub-cases (fvCount >= 2, === 1, mixed 1 + sibling, === 0)
+    const createSixtyKWriteRoot = () => {
+      const records = new Array<Record<string, unknown>>(60_000);
+      for (let i = 0; i < 60_000; i += 1) {
+        records[i] =
+          i === 0 || i === 59_999
+            ? { flowchartName: 'Main', key: `Var${i}`, variableType: 'Integer', intValue: i }
+            : sharedIntRec;
+      }
+      return {
+        savedVariables: records,
+        flow_Sibling: { score: 1 },
+      };
+    };
+
+    // (a) fvCount >= 2 with flow_-prefixed sibling prepended ahead of fv~ updates
+    const rootA = createSixtyKWriteRoot();
+    applyDeltasFn(rootA, [
+      { tabId: 'flow_Sibling', key: 'score', rawVal: 2 },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Var0~0~intValue', rawVal: 111 },
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Var59999~0~intValue', rawVal: 999 },
+    ]);
+    assert.equal(rootA.flow_Sibling.score, 2);
+    assert.equal(rootA.savedVariables[0].intValue, 111);
+    assert.equal(rootA.savedVariables[59_999].intValue, 999);
+
+    // (b) fvCount === 1 via applyDelta targeting tail record 59_999
+    const rootB = createSixtyKWriteRoot();
+    FungusTypedVariablesDialect.applyDelta(
+      rootB,
+      'flow_Main',
+      'fv~savedVariables~Main~Var59999~0~intValue',
+      888
+    );
+    assert.equal(rootB.savedVariables[59_999].intValue, 888);
+
+    // (c) mixed fvCount === 1 (targeting 59_999) + 1 Step 4 flow_-prefixed sibling update
+    const rootC = createSixtyKWriteRoot();
+    applyDeltasFn(rootC, [
+      { tabId: 'flow_Main', key: 'fv~savedVariables~Main~Var59999~0~intValue', rawVal: 777 },
+      { tabId: 'flow_Sibling', key: 'score', rawVal: 2 },
+    ]);
+    assert.equal(rootC.savedVariables[59_999].intValue, 777);
+    assert.equal(rootC.flow_Sibling.score, 2);
+
+    // (d) fvCount === 0 flow_-prefixed sibling-only update
+    const rootD = createSixtyKWriteRoot();
+    applyDeltasFn(rootD, [{ tabId: 'flow_Sibling', key: 'score', rawVal: 2 }]);
+    assert.equal(rootD.flow_Sibling.score, 2);
+
+    // 4. Direct unmasked FungusTypedVariablesDialect.extract cancellation contracts
+    // 4a. partitionFungusRoot mid-array-loop cancellation (zero addField calls)
+    {
+      let cancelled = false;
+      let secondRecordInspected = false;
+      let cancelTrueCalls = 0;
+      let addFieldCalls = 0;
+
+      const record0: Record<string, unknown> = {
+        flowchartName: 'Main',
+        key: 'Inactive0',
+        stringValue: '',
+        get variableType(): string {
+          cancelled = true;
+          return 'GameObject';
+        },
+      };
+      const record1: Record<string, unknown> = {
+        flowchartName: 'Main',
+        key: 'Inactive1',
+        stringValue: '',
+        get variableType(): string {
+          secondRecordInspected = true;
+          return 'GameObject';
+        },
+      };
+
+      assert.throws(
+        () => {
+          FungusTypedVariablesDialect.extract(
+            { savedVariables: [record0, record1] },
+            {
+              addField: () => {
+                addFieldCalls += 1;
+              },
+              setTabLabel: () => {},
+              shouldCancel: () => {
+                if (cancelled) {
+                  cancelTrueCalls += 1;
+                }
+                return cancelled;
+              },
+            }
+          );
+        },
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'PARSE_FAILED' &&
+          err.message === 'Save schema extraction cancelled by user'
+      );
+      assert.equal(addFieldCalls, 0);
+      assert.equal(secondRecordInspected, false);
+      assert.equal(cancelTrueCalls, 1);
+    }
+
+    // 4b. Inactive-record-loop cancellation before isActiveFungusRecord
+    {
+      let cancelled = false;
+      let inactiveInspectedAfterCancel = false;
+      let addFieldCalls = 0;
+
+      const activeRecord0 = {
+        flowchartName: 'Main',
+        key: 'Active0',
+        variableType: 'Integer',
+        intValue: 1,
+      };
+      const inactiveRecord1: Record<string, unknown> = {
+        flowchartName: 'Main',
+        key: 'Inactive1',
+        stringValue: '',
+        get variableType(): string {
+          if (cancelled) {
+            inactiveInspectedAfterCancel = true;
+          }
+          return 'GameObject';
+        },
+      };
+
+      assert.throws(
+        () => {
+          FungusTypedVariablesDialect.extract(
+            { savedVariables: [activeRecord0, inactiveRecord1] },
+            {
+              addField: () => {
+                addFieldCalls += 1;
+                cancelled = true;
+              },
+              setTabLabel: () => {},
+              shouldCancel: () => cancelled,
+            }
+          );
+        },
+        (err: unknown) =>
+          err instanceof SaveCodecError &&
+          err.code === 'PARSE_FAILED' &&
+          err.message === 'Save schema extraction cancelled by user'
+      );
+      assert.equal(addFieldCalls, 1);
+      assert.equal(inactiveInspectedAfterCancel, false);
+    }
+
+    // 5. Batch scale (2,100 variables, 210 mixed updates) & CJS frozen dialect parity
+    const scaleRecords = Array.from({ length: 2_100 }, (_, i) => ({
+      flowchartName: `Flow${i % 10}`,
+      key: `Var_${i}`,
+      variableType: 'Integer',
+      intValue: i,
+    }));
+    const scalePayload = {
+      saveDate: '2026-01-01',
+      savedVariables: scaleRecords,
+      sibling: { counter: 0 },
+    };
+    const scaleUpdates: Record<string, number | string | boolean> = {
+      'save-info:meta~saveDate': '2026-12-31',
+      'sibling:counter': 42,
+      'savedVariables:[0].key': 'BYPASS_REJECTED',
+      'variables:saveDate': 'BYPASS_REJECTED',
+    };
+    for (let i = 0; i < 206; i += 1) {
+      const idx = i * 10;
+      const flow = `Flow${idx % 10}`;
+      scaleUpdates[`flow_${flow}:fv~savedVariables~${flow}~Var_${idx}~0~intValue`] = idx + 10_000;
+    }
+
+    const scaleUpdatedBuf = await applySaveUpdates(
+      'pure-json',
+      Buffer.from(JSON.stringify(scalePayload), 'utf8'),
+      scaleUpdates
+    );
+    const scaleDec = await decodeSaveFile('pure-json', scaleUpdatedBuf);
+    assert.equal(scaleDec.saveDate, '2026-12-31');
+    assert.equal(scaleDec.sibling.counter, 42);
+    assert.equal(scaleDec.savedVariables[0].key, 'Var_0');
+    for (let i = 0; i < 206; i += 1) {
+      const idx = i * 10;
+      assert.equal(scaleDec.savedVariables[idx].intValue, idx + 10_000);
+    }
+    assert.equal(scaleDec.savedVariables[1].intValue, 1);
+
+    // CJS frozen dialect parity & cjs.SaveCodecError identity
+    assert.equal(Object.isFrozen(JSON_SCHEMA_DIALECTS), true);
+    assert.equal(Object.isFrozen(cjsEngine.JSON_SCHEMA_DIALECTS), true);
+    assert.equal(Object.isFrozen(FungusTypedVariablesDialect), true);
+    assert.equal(Object.isFrozen(cjsEngine.FungusTypedVariablesDialect), true);
+    assert.deepEqual(
+      JSON_SCHEMA_DIALECTS.map((d) => d.id),
+      ['fungus-typed-variables', 'generic-json']
+    );
+    assert.deepEqual(
+      cjsEngine.JSON_SCHEMA_DIALECTS.map((d) => d.id),
+      ['fungus-typed-variables', 'generic-json']
+    );
+    assert.throws(
+      () => cjsEngine.FungusTypedVariablesDialect.match(oversized100001),
+      (err: unknown) => err instanceof cjsEngine.SaveCodecError && err.code === 'PARSE_FAILED'
+    );
+  });
 });

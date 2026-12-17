@@ -6,6 +6,20 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.2.0] - 2026-12-17 — released
+
+### What Changed
+- Added auto-decryption for encrypted Unity JSON saves using fixed IVs.
+- Fixed encrypted Unity `.sav`, `.save`, `.bin`, and `.dat` saves opening empty.
+- Fixed corrupted or unrecognized `.sav` files showing an empty Save Editor.
+
+### For the Nerds
+- [save-codecs] Added linear `O(K) + O(M)` fixed-IV AES-CBC key/IV auto-discovery from Unity binaries and IL2CPP metadata (`unity-aes-discovery.ts`), UTF-8 outer/inner BOM wire preservation, redacted `wireMeta`, and string-aware non-finite JSON (`Infinity`, `-Infinity`, `NaN`) round-tripping (`unity-json-nonfinite.ts`).
+- [save-codecs] Replaced extension-first shared-extension dispatch with 4-tier engine-aware `detectSaveStrategy` and `normalizeSaveEngineFamily`, and added fail-fast `header[2]` checksum and variable-table ingress validation to `WolfSavSaveCodec`.
+- [save-editor] Aligned legacy format wrappers (`unity-mono-bin`, `renpy`, `bakin-sgs`) to forward all 4 `match` arguments, added exhaustive `O(1)` `defaultFormatByStrategy` lookup and normalized engine context across `SaveDataEngine` and `getGamePaths`, hardened case-insensitive `sanitizeLoggerContext` secret redaction, and added unified raw-binary `unity-es3` to `unity-aes-json` fallback recovery (`es3-recovery.ts`).
+
+---
+
 ## [3.1.0] - 2026-12-17 — released
 
 ### What Changed

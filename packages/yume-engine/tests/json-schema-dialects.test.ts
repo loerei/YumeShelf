@@ -6,6 +6,7 @@ import {
   YumeEngine,
   SaveCodecError,
   JSON_SCHEMA_DIALECTS,
+  FungusTypedVariablesDialect,
   GenericJsonDialect,
   resolveJsonSchemaDialect,
   extractGenericJsonSchema,
@@ -308,10 +309,12 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
       assert.equal(Object.isFrozen(GenericJsonDialect), true);
       assert.equal(Object.isFrozen(cjsEngine.GenericJsonDialect), true);
 
-      assert.equal(JSON_SCHEMA_DIALECTS.length, 1);
-      assert.equal(JSON_SCHEMA_DIALECTS[0], GenericJsonDialect);
-      assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS.length, 1);
-      assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[0], cjsEngine.GenericJsonDialect);
+      assert.equal(JSON_SCHEMA_DIALECTS.length, 2);
+      assert.equal(JSON_SCHEMA_DIALECTS[0], FungusTypedVariablesDialect);
+      assert.equal(JSON_SCHEMA_DIALECTS[1], GenericJsonDialect);
+      assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS.length, 2);
+      assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[0], cjsEngine.FungusTypedVariablesDialect);
+      assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[1], cjsEngine.GenericJsonDialect);
       assert.equal(GenericJsonDialect.id, 'generic-json');
       assert.equal(cjsEngine.GenericJsonDialect.id, 'generic-json');
 
@@ -2350,7 +2353,7 @@ describe('Pure Bijective Fungus Key & Flowchart Tab-ID Codecs (Ticket 02.1)', ()
     assert.equal(decodeFungusVariableKey('xx~savedVariables~Main~HP~0~intValue'), null);
   });
 
-  it('exports Fungus codecs identically across ESM and CJS while leaving JSON_SCHEMA_DIALECTS untouched', () => {
+  it('exports Fungus codecs identically across ESM and CJS with ordered JSON_SCHEMA_DIALECTS', () => {
     assert.equal(typeof toFungusFlowchartTabId, 'function');
     assert.equal(typeof encodeFungusVariableKey, 'function');
     assert.equal(typeof decodeFungusVariableKey, 'function');
@@ -2376,10 +2379,12 @@ describe('Pure Bijective Fungus Key & Flowchart Tab-ID Codecs (Ticket 02.1)', ()
     assert.deepEqual(cjsEngine.decodeFungusVariableKey(encodedCjs), sample);
     assert.equal(cjsEngine.decodeFungusVariableKey('fv~%24type~Main~HP~0~intValue'), null);
 
-    // JSON_SCHEMA_DIALECTS remains untouched until Ticket 02.2
-    assert.equal(JSON_SCHEMA_DIALECTS.length, 1);
-    assert.equal(JSON_SCHEMA_DIALECTS[0], GenericJsonDialect);
-    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS.length, 1);
-    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[0], cjsEngine.GenericJsonDialect);
+    // Ordered JSON_SCHEMA_DIALECTS registers FungusTypedVariablesDialect ahead of GenericJsonDialect
+    assert.equal(JSON_SCHEMA_DIALECTS.length, 2);
+    assert.equal(JSON_SCHEMA_DIALECTS[0], FungusTypedVariablesDialect);
+    assert.equal(JSON_SCHEMA_DIALECTS[1], GenericJsonDialect);
+    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS.length, 2);
+    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[0], cjsEngine.FungusTypedVariablesDialect);
+    assert.equal(cjsEngine.JSON_SCHEMA_DIALECTS[1], cjsEngine.GenericJsonDialect);
   });
 });

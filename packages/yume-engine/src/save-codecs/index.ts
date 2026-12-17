@@ -40,6 +40,7 @@ import type {
 } from '../types.js';
 import { extractSaveSchema, safeLog, resolveMetadataLabel } from './schema/index.js';
 import {
+  FungusTypedVariablesDialect,
   GenericJsonDialect,
   JSON_SCHEMA_DIALECTS,
   readSafeDialectId,
@@ -119,6 +120,7 @@ export {
   resolveMetadataLabel,
   JSON_SCHEMA_DIALECTS,
   resolveJsonSchemaDialect,
+  FungusTypedVariablesDialect,
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,

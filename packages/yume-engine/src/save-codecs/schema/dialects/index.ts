@@ -2,10 +2,12 @@ import type { EngineLogger, JsonSchemaDialect } from '../../../types.js';
 import { safeLog } from '../../safe-log.js';
 import { isPlainObject } from '../../sanitize.js';
 import { GenericJsonDialect } from './generic-json-dialect.js';
+import { FungusTypedVariablesDialect } from './fungus-typed-variables.js';
 
-export { GenericJsonDialect };
+export { FungusTypedVariablesDialect, GenericJsonDialect };
 
 export const JSON_SCHEMA_DIALECTS: readonly JsonSchemaDialect[] = Object.freeze([
+  FungusTypedVariablesDialect,
   GenericJsonDialect,
 ]);
 

@@ -127,9 +127,16 @@ function coerceScalar(
   rawVal: unknown,
   defaultScalar: number | string | boolean,
   defaultType: 'number' | 'string' | 'boolean'
-): { value: number | string | boolean; type: 'number' | 'string' | 'boolean' } | null {
+): {
+  value: number | string | boolean;
+  type: 'number' | 'string' | 'boolean';
+  forceReadOnly?: boolean;
+} | null {
   if (typeof rawVal === 'number') {
-    const value = Number.isFinite(rawVal) ? (Object.is(rawVal, -0) ? 0 : rawVal) : 0;
+    if (!Number.isFinite(rawVal)) {
+      return { value: String(rawVal), type: 'string', forceReadOnly: true };
+    }
+    const value = Object.is(rawVal, -0) ? 0 : rawVal;
     return { value, type: 'number' };
   }
   if (typeof rawVal === 'string') {
@@ -369,7 +376,9 @@ export function extractSaveSchema(
       value: coerced.value,
       type: coerced.type,
     };
-    if (readOnly !== undefined) {
+    if (coerced.forceReadOnly === true || readOnly === true) {
+      field.readOnly = true;
+    } else if (readOnly !== undefined) {
       field.readOnly = readOnly;
     }
 

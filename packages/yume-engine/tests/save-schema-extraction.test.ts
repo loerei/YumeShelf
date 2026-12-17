@@ -717,7 +717,7 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
   });
 
   describe('Non-Finite Normalization, Unclonable Exclusion & IPC Membrane Cloning', () => {
-    it('normalizes NaN/Infinity/-Infinity to 0, excludes unclonables/objects, and survives structuredClone and JSON.stringify', () => {
+    it('projects NaN/Infinity/-Infinity as read-only strings, normalizes -0 to 0, excludes unclonables/objects, and survives structuredClone and JSON.stringify', () => {
       const rawData = createNonFiniteAndUnclonableFixture();
       const dto = extractSaveSchema('pure-json', rawData, {
         gameKey: 'clone_test',
@@ -732,12 +732,21 @@ describe('Headless Save Schema Extraction & DTO Contracts (Ticket 08.1.1)', () =
       assert.equal(fieldMap.get('variables:validString')?.value, 'Valid Text');
       assert.equal(fieldMap.get('variables:validBool')?.value, true);
 
-      // -0 and non-finite numbers normalized to finite 0
+      // -0 normalized to finite 0; non-finite numbers projected as read-only strings
       assert.equal(fieldMap.get('variables:negativeZero')?.value, 0);
       assert.equal(Object.is(fieldMap.get('variables:negativeZero')?.value, -0), false);
-      assert.equal(fieldMap.get('variables:nanValue')?.value, 0);
-      assert.equal(fieldMap.get('variables:posInfinity')?.value, 0);
-      assert.equal(fieldMap.get('variables:negInfinity')?.value, 0);
+      const nanField = fieldMap.get('variables:nanValue');
+      assert.equal(nanField?.type, 'string');
+      assert.equal(nanField?.value, 'NaN');
+      assert.equal(nanField?.readOnly, true);
+      const posInfField = fieldMap.get('variables:posInfinity');
+      assert.equal(posInfField?.type, 'string');
+      assert.equal(posInfField?.value, 'Infinity');
+      assert.equal(posInfField?.readOnly, true);
+      const negInfField = fieldMap.get('variables:negInfinity');
+      assert.equal(negInfField?.type, 'string');
+      assert.equal(negInfField?.value, '-Infinity');
+      assert.equal(negInfField?.readOnly, true);
 
       // Uninitialized null/undefined normalized to 0
       assert.equal(fieldMap.get('variables:uninitializedNull')?.value, 0);

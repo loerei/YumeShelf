@@ -11,9 +11,10 @@ import { extractUnityEs3Schema } from './unity-es3.js';
 import { extractRpgMakerRgssSchema } from './rpg-maker-rgss.js';
 import { extractUnrealGvasSchema } from './unreal-gvas.js';
 import { extractUnityUtageSchema } from './unity-utage.js';
-import { extractGenericJsonSchema } from './generic-json.js';
+import { readSafeDialectId, resolveJsonSchemaDialect } from './dialects/index.js';
 import type {
   EngineLogger,
+  JsonSchemaDialect,
   NormalizedSaveDto,
   SaveFieldDto,
   SaveSchemaOptions,
@@ -23,15 +24,7 @@ import type {
 
 export { safeLog };
 
-export type AddSaveFieldFn = (
-  tabId: string,
-  key: string,
-  rawVal: unknown,
-  defaultScalar: number | string | boolean,
-  defaultType: 'number' | 'string' | 'boolean',
-  customLabel?: string,
-  readOnly?: boolean
-) => void;
+export type { AddSaveFieldFn, SetSaveTabLabelFn } from '../../types.js';
 
 export type SynthesizeMetadataCatalogFn = (
   tabId: string,
@@ -134,9 +127,16 @@ function coerceScalar(
   rawVal: unknown,
   defaultScalar: number | string | boolean,
   defaultType: 'number' | 'string' | 'boolean'
-): { value: number | string | boolean; type: 'number' | 'string' | 'boolean' } | null {
+): {
+  value: number | string | boolean;
+  type: 'number' | 'string' | 'boolean';
+  forceReadOnly?: boolean;
+} | null {
   if (typeof rawVal === 'number') {
-    const value = Number.isFinite(rawVal) ? (Object.is(rawVal, -0) ? 0 : rawVal) : 0;
+    if (!Number.isFinite(rawVal)) {
+      return { value: String(rawVal), type: 'string', forceReadOnly: true };
+    }
+    const value = Object.is(rawVal, -0) ? 0 : rawVal;
     return { value, type: 'number' };
   }
   if (typeof rawVal === 'string') {
@@ -289,7 +289,46 @@ export function extractSaveSchema(
   const fields: SaveFieldDto[] = [];
   const seenFieldIds = new Set<string>();
   const tabCounts = new Map<string, number>();
+  const customTabLabels = new Map<string, string>();
   const userMappings = rawData._userMappings;
+  let resolvedDialect: JsonSchemaDialect | undefined;
+
+  function setTabLabel(tabId: string, label: string): void {
+    if (
+      typeof tabId !== 'string' ||
+      typeof label !== 'string' ||
+      !tabId ||
+      tabId.includes(':') ||
+      isDangerousKey(tabId)
+    ) {
+      if (options?.logger) {
+        safeLog(
+          options.logger,
+          'warn',
+          '[extractSaveSchema] Ignored invalid custom tab label registration',
+          {
+            tabIdType: tabId === null ? 'null' : typeof tabId,
+            labelType: label === null ? 'null' : typeof label,
+            ...(typeof tabId === 'string' && typeof label === 'string'
+              ? {
+                  reason: !tabId
+                    ? 'empty-tab-id'
+                    : tabId.includes(':')
+                      ? 'colon-in-tab-id'
+                      : 'dangerous-tab-id',
+                }
+              : {}),
+          }
+        );
+      }
+      return;
+    }
+    const normalized = label.replace(/[\r\n]+/g, ' ').trim().normalize('NFC');
+    if (!normalized) {
+      return;
+    }
+    customTabLabels.set(tabId, normalized);
+  }
 
   function addField(
     tabId: string,
@@ -337,7 +376,9 @@ export function extractSaveSchema(
       value: coerced.value,
       type: coerced.type,
     };
-    if (readOnly !== undefined) {
+    if (coerced.forceReadOnly === true || readOnly === true) {
+      field.readOnly = true;
+    } else if (readOnly !== undefined) {
       field.readOnly = readOnly;
     }
 
@@ -348,6 +389,43 @@ export function extractSaveSchema(
     if (tracker && fields.length % 250 === 0) {
       tracker.update(fields.length);
     }
+  }
+
+  function dialectAddField(
+    tabId: string,
+    key: string,
+    rawVal: unknown,
+    defaultScalar: number | string | boolean,
+    defaultType: 'number' | 'string' | 'boolean',
+    customLabel?: string,
+    readOnly?: boolean
+  ): void {
+    if (typeof tabId !== 'string' || typeof key !== 'string' || !tabId || tabId.includes(':')) {
+      if (options?.logger) {
+        safeLog(
+          options.logger,
+          'warn',
+          '[extractSaveSchema] Ignored invalid custom dialect field registration',
+          {
+            tabIdType: tabId === null ? 'null' : typeof tabId,
+            keyType: key === null ? 'null' : typeof key,
+            ...(typeof tabId === 'string' && typeof key === 'string'
+              ? { reason: !tabId ? 'empty-tab-id' : 'colon-in-tab-id' }
+              : {}),
+          }
+        );
+      }
+      return;
+    }
+    addField(
+      tabId,
+      key,
+      rawVal,
+      defaultScalar,
+      defaultType,
+      typeof customLabel === 'string' ? customLabel : undefined,
+      typeof readOnly === 'boolean' ? readOnly : undefined
+    );
   }
 
   function extractNormalizedMetadataName(entry: unknown): string {
@@ -626,9 +704,32 @@ export function extractSaveSchema(
     case 'keyed-json':
     case 'generic':
     default: {
-      extractGenericJsonSchema(rawData, addField, options?.shouldCancel);
+      const rawDialects = options?.dialects;
+      const validDialects: readonly JsonSchemaDialect[] | undefined = Array.isArray(rawDialects)
+        ? rawDialects
+        : undefined;
+      if (rawDialects !== undefined && !Array.isArray(rawDialects) && options?.logger) {
+        safeLog(
+          options.logger,
+          'warn',
+          '[extractSaveSchema] Ignoring non-array options.dialects; falling back to default dialects',
+          { rawType: rawDialects === null ? 'null' : typeof rawDialects }
+        );
+      }
+      const dialect = resolveJsonSchemaDialect(rawData, validDialects, options?.logger);
+      resolvedDialect = dialect;
+      dialect.extract(rawData, {
+        addField: dialectAddField,
+        setTabLabel,
+        shouldCancel: options?.shouldCancel,
+        logger: options?.logger,
+      });
       break;
     }
+  }
+
+  if (options?.shouldCancel?.()) {
+    throw new SaveCodecError('Save schema extraction cancelled by user', 'PARSE_FAILED');
   }
 
   const tabs: SaveTabDto[] = [];
@@ -636,7 +737,9 @@ export function extractSaveSchema(
     if (count > 0) {
       tabs.push({
         id: tabId,
-        label: TAB_LABELS[tabId] ?? tabId,
+        label:
+          customTabLabels.get(tabId) ??
+          (Object.hasOwn(TAB_LABELS, tabId) ? TAB_LABELS[tabId] : tabId),
         count,
       });
     }
@@ -649,11 +752,15 @@ export function extractSaveSchema(
     unit: 'items',
   });
 
-  safeLog(options?.logger, 'info', 'Completed save schema extraction', {
-    strategy: canonical,
-    tabCount: tabs.length,
-    fieldCount: fields.length,
-  });
+  if (options?.logger) {
+    const resolvedDialectId = resolvedDialect ? readSafeDialectId(resolvedDialect) : undefined;
+    safeLog(options.logger, 'info', 'Completed save schema extraction', {
+      strategy: canonical,
+      tabCount: tabs.length,
+      fieldCount: fields.length,
+      ...(resolvedDialectId ? { dialectId: resolvedDialectId } : {}),
+    });
+  }
 
   return {
     gameKey,

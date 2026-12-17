@@ -757,6 +757,171 @@ describe('SaveEditorIpcController & SaveEditorService (Manual Save Folder Select
             expect(sanitizedOpts.maxBufferSizeBytes).toBe(1024 * 1024);
             expect(sanitizedOpts.unknownOpt).toBeUndefined();
         });
+
+        it('strips untrusted renderer-supplied options.dialects on save-editor:load-data and save-editor:write-data', async () => {
+            const mockSaveEditorService = {
+                loadSaveData: vi.fn(
+                    async (_gameKey: string, _fileName: string, _options?: Record<string, unknown>) => ({
+                        gameKey: 'valid-game',
+                        fileName: 'save01.json',
+                        strategy: 'pure-json',
+                        tabs: [],
+                        fields: [],
+                    })
+                ),
+                writeSaveData: vi.fn(
+                    async (
+                        _gameKey: string,
+                        _fileName: string,
+                        _updates: Record<string, unknown>,
+                        _options?: Record<string, unknown>
+                    ) => ({ ok: true })
+                ),
+            };
+            const { handlers } = createIpcHarness({ saveEditorService: mockSaveEditorService });
+            const untrustedDialects = [{ id: 'untrusted-renderer-dialect' }];
+
+            await handlers.get('save-editor:load-data')!(
+                {},
+                { gameKey: 'valid-game', fileName: 'save01.json', options: { allowLargeSaves: false, dialects: untrustedDialects } }
+            );
+            expect(mockSaveEditorService.loadSaveData).toHaveBeenCalledTimes(1);
+            const [, , loadOpts] = mockSaveEditorService.loadSaveData.mock.calls[0];
+            expect(loadOpts).toBeDefined();
+            expect(Object.hasOwn(loadOpts!, 'dialects')).toBe(false);
+            expect(loadOpts!.dialects).toBeUndefined();
+
+            const writeRes = await handlers.get('save-editor:write-data')!(
+                {},
+                {
+                    gameKey: 'valid-game',
+                    fileName: 'save01.json',
+                    updates: { 'variables:1': 42 },
+                    options: { isUpdates: true, createBackup: true, dialects: untrustedDialects },
+                }
+            );
+            expect(writeRes).toEqual({ ok: true });
+            expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
+            const [, , , writeOpts] = mockSaveEditorService.writeSaveData.mock.calls[0];
+            expect(writeOpts).toBeDefined();
+            expect(Object.hasOwn(writeOpts!, 'dialects')).toBe(false);
+            expect(writeOpts!.dialects).toBeUndefined();
+        });
+
+        it('passes real YumeEngine.extractSaveSchema Fungus field.ids through save-editor:write-data sanitization unstripped', async () => {
+            const fungusPayload = {
+                saveDate: '2026-04-01',
+                savedVariables: [
+                    {
+                        flowchartName: 'Opening & Dialogue',
+                        key: '.constructor',
+                        variableType: 'String',
+                        stringValue: 'proto-safe',
+                    },
+                    {
+                        flowchartName: 'Opening & Dialogue',
+                        key: 'Love',
+                        variableType: 'Float',
+                        floatValue: 1.5,
+                    },
+                    {
+                        flowchartName: 'Chapter 1: Prologue',
+                        key: 'MetHeroine',
+                        variableType: 'Boolean',
+                        boolValue: false,
+                    },
+                    {
+                        flowchartName: 'Chapter 1: Prologue',
+                        key: 'SpawnPos',
+                        variableType: 'Vector2',
+                        vector2Value: { x: 1, y: 2 },
+                    },
+                    {
+                        flowchartName: 'メイン',
+                        key: '好感度',
+                        variableType: 'Integer',
+                        intValue: 10,
+                    },
+                ],
+                extraVariables: [
+                    {
+                        flowchartName: 'Main',
+                        key: 'BonusFlag',
+                        variableType: 'Boolean',
+                        boolValue: true,
+                    },
+                ],
+            };
+
+            const dto = YumeEngine.extractSaveSchema('pure-json', fungusPayload, {
+                gameKey: 'valid-game',
+                fileName: 'fungus-save.json',
+            });
+
+            const tabIds = dto.tabs.map((t) => t.id);
+            expect(tabIds).toContain('flow_Opening_20_26_20Dialogue');
+            expect(tabIds).toContain('flow_Chapter_201_3A_20Prologue');
+            expect(tabIds).toContain('flow__E3_83_A1_E3_82_A4_E3_83_B3');
+            expect(tabIds).toContain('flow_extraVariables-Main');
+
+            const tabLabelById = new Map(dto.tabs.map((t) => [t.id, t.label]));
+            expect(tabLabelById.get('flow_Opening_20_26_20Dialogue')).toBe('Opening & Dialogue');
+            expect(tabLabelById.get('flow_Chapter_201_3A_20Prologue')).toBe('Chapter 1: Prologue');
+            expect(tabLabelById.get('flow__E3_83_A1_E3_82_A4_E3_83_B3')).toBe('メイン');
+            expect(tabLabelById.get('flow_extraVariables-Main')).toBe('extraVariables / Main');
+
+            const expectedFieldCount = 8;
+            expect(dto.fields).toHaveLength(expectedFieldCount);
+            expect(
+                dto.fields.some(
+                    (f) => f.tabId === 'flow_Opening_20_26_20Dialogue' && f.label === '.constructor'
+                )
+            ).toBe(true);
+
+            const updates: Record<string, string | number | boolean> = {};
+            for (const field of dto.fields) {
+                if (field.type === 'boolean') {
+                    updates[field.id] = !Boolean(field.value);
+                } else if (field.type === 'number') {
+                    updates[field.id] = Number(field.value) + 1;
+                } else {
+                    updates[field.id] = `${String(field.value)}_edited`;
+                }
+            }
+
+            const mockSaveEditorService = {
+                writeSaveData: vi.fn(
+                    async (
+                        _gameKey: string,
+                        _fileName: string,
+                        _updates: Record<string, unknown>,
+                        _options?: Record<string, unknown>
+                    ) => ({ ok: true })
+                ),
+            };
+            const { handlers } = createIpcHarness({ saveEditorService: mockSaveEditorService });
+            const writeHandler = handlers.get('save-editor:write-data')!;
+
+            const res = await writeHandler(
+                {},
+                {
+                    gameKey: 'valid-game',
+                    fileName: 'fungus-save.json',
+                    updates,
+                    options: { isUpdates: true, createBackup: true },
+                }
+            );
+
+            expect(res).toEqual({ ok: true });
+            expect(mockSaveEditorService.writeSaveData).toHaveBeenCalledTimes(1);
+            const [forwardedGameKey, forwardedFileName, forwardedUpdates] =
+                mockSaveEditorService.writeSaveData.mock.calls[0];
+            expect(forwardedGameKey).toBe('valid-game');
+            expect(forwardedFileName).toBe('fungus-save.json');
+            expect(Object.getPrototypeOf(forwardedUpdates)).toBeNull();
+            expect(Object.keys(forwardedUpdates)).toHaveLength(expectedFieldCount);
+            expect(forwardedUpdates).toEqual(updates);
+        });
     });
 
     describe('Channel-differentiated ingress validation, dual-envelope bridge, and error sanitization', () => {

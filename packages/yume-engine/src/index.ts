@@ -11,14 +11,20 @@
  */
 
 import type {
+  AddSaveFieldFn,
   AppBundleInspectionResult,
   CanonicalSaveStrategy,
   DirectorySizeResult,
   EngineLogger,
   FileSystemProvider,
   GameEngineProfile,
+  GenericJsonDeltaOptions,
+  GenericJsonExtractOptions,
   IFileHandle,
   IFileSystem,
+  JsonDialectExtractContext,
+  JsonSchemaDeltaEntry,
+  JsonSchemaDialect,
   MachOInspectionResult,
   NormalizedSaveDto,
   ResolvedSaveLocation,
@@ -30,6 +36,7 @@ import type {
   SaveSchemaOptions,
   SaveTabDto,
   SaveUpdatesPayload,
+  SetSaveTabLabelFn,
   ShorthandSaveStrategy,
   SupportedSaveStrategy,
 } from './types.js';
@@ -79,6 +86,17 @@ import {
   STRATEGY_CANONICAL_MAP,
   safeLog,
   resolveMetadataLabel,
+  JSON_SCHEMA_DIALECTS,
+  resolveJsonSchemaDialect,
+  FungusTypedVariablesDialect,
+  GenericJsonDialect,
+  extractGenericJsonSchema,
+  applyGenericJsonDelta,
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
+  type FungusVariableSlot,
+  type FungusDecodedVariableKey,
 } from './save-codecs/index.js';
 import {
   StalenessTracker,
@@ -113,6 +131,15 @@ export type {
   SaveCodecOptions,
   SaveUpdatesPayload,
   EngineLogger,
+  AddSaveFieldFn,
+  SetSaveTabLabelFn,
+  JsonDialectExtractContext,
+  JsonSchemaDeltaEntry,
+  JsonSchemaDialect,
+  GenericJsonExtractOptions,
+  GenericJsonDeltaOptions,
+  FungusVariableSlot,
+  FungusDecodedVariableKey,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
@@ -122,6 +149,15 @@ export {
   applySaveUpdates,
   safeLog,
   resolveMetadataLabel,
+  JSON_SCHEMA_DIALECTS,
+  resolveJsonSchemaDialect,
+  FungusTypedVariablesDialect,
+  GenericJsonDialect,
+  extractGenericJsonSchema,
+  applyGenericJsonDelta,
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';
@@ -394,6 +430,14 @@ export class YumeEngine {
     options?: SaveSchemaOptions
   ): NormalizedSaveDto {
     return extractSaveSchema(strategy, rawData, options);
+  }
+
+  static resolveJsonSchemaDialect(
+    root: unknown,
+    dialects?: readonly JsonSchemaDialect[],
+    logger?: EngineLogger
+  ): JsonSchemaDialect {
+    return resolveJsonSchemaDialect(root, dialects, logger);
   }
 
   static async applySaveUpdates(

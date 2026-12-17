@@ -1,14 +1,36 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import { sanitizeUserPaths } from '../../shared/path-sanitizer';
+import { extractSanitizedCauseChain, sanitizeUserPaths } from '../../shared/path-sanitizer';
+
+export interface ResilientRenameFileHandle {
+  sync(): Promise<void>;
+  close(): Promise<void>;
+}
+
+export interface ResilientRenameFsPromises {
+  rename(oldPath: string, newPath: string): Promise<void>;
+  stat?(targetPath: string): Promise<{ mode?: number }>;
+  chmod?(targetPath: string, mode: number): Promise<void>;
+  copyFile?(src: string, dest: string): Promise<void>;
+  open?(targetPath: string, flags: string): Promise<ResilientRenameFileHandle>;
+  unlink?(targetPath: string): Promise<void>;
+}
+
+export interface ResilientRenameFs {
+  readonly promises: ResilientRenameFsPromises;
+}
 
 export async function ensureWritable(
   targetPath: string,
-  fsPromises: typeof fs.promises
+  fsPromises: Pick<ResilientRenameFsPromises, 'stat' | 'chmod'>
 ): Promise<void> {
+  if (typeof fsPromises.stat !== 'function' || typeof fsPromises.chmod !== 'function') {
+    return;
+  }
   try {
     const stat = await fsPromises.stat(targetPath);
-    if ((stat.mode & 0o222) === 0) {
-      await fsPromises.chmod(targetPath, stat.mode | 0o666);
+    if (typeof stat?.mode === 'number' && (stat.mode & 0o222) === 0) {
+      await fsPromises.chmod(targetPath, stat.mode | 0o200);
     }
   } catch {
     // Ignore ENOENT or stat errors; rename/unlink will handle accordingly
@@ -20,7 +42,7 @@ export async function resilientRename(
   dest: string,
   maxRetries = 5,
   initialBackoffMs = 50,
-  customFs: typeof fs = fs,
+  customFs: ResilientRenameFs = fs,
   jitterFn: () => number = () => Math.floor(Math.random() * 25)
 ): Promise<void> {
   const safeMax = Number.isFinite(maxRetries) ? Math.trunc(maxRetries) : 5;
@@ -34,17 +56,24 @@ export async function resilientRename(
       await customFs.promises.rename(src, dest);
       return;
     } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException)?.code;
+      const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'EXDEV') {
-        const stagingPath = `${dest}.tmp.${Date.now()}_${process.pid}_exdev_${Math.random().toString(36).slice(2, 8)}`;
-        let handle: fs.promises.FileHandle | null = null;
+        if (
+          typeof customFs.promises.copyFile !== 'function' ||
+          typeof customFs.promises.open !== 'function'
+        ) {
+          throw err;
+        }
+        const stagingPath = `${dest}.tmp.${Date.now()}_${process.pid}_exdev_${crypto.randomBytes(6).toString('hex')}`;
+        let handle: ResilientRenameFileHandle | null = null;
         try {
           await customFs.promises.copyFile(src, stagingPath);
           await ensureWritable(stagingPath, customFs.promises);
           handle = await customFs.promises.open(stagingPath, 'r+');
           await handle.sync();
-          await handle.close();
+          const openHandle = handle;
           handle = null;
+          await openHandle.close();
 
           let destRenameDelay = clampedInitialDelay;
           let destRenameSuccess = false;
@@ -57,7 +86,7 @@ export async function resilientRename(
               break;
             } catch (subErr: unknown) {
               destRenameErr = subErr;
-              const subCode = (subErr as NodeJS.ErrnoException)?.code;
+              const subCode = (subErr as NodeJS.ErrnoException | null)?.code;
               if (subCode === 'EPERM') {
                 await ensureWritable(dest, customFs.promises);
               }
@@ -77,36 +106,48 @@ export async function resilientRename(
           }
 
           await ensureWritable(src, customFs.promises);
-          await customFs.promises.unlink(src).catch((unlinkErr: any) => {
-            if (unlinkErr?.code !== 'ENOENT') {
-              console.warn('[fs-utils:resilientRename] Failed to unlink source file after EXDEV copy:', {
-                src: sanitizeUserPaths(src),
-                error: sanitizeUserPaths(unlinkErr?.message || String(unlinkErr)),
-                code: unlinkErr?.code,
-              });
-            }
-          });
-          return;
-        } catch (copyErr) {
-          if (handle !== null) {
+          if (typeof customFs.promises.unlink === 'function') {
             try {
-              await handle.close();
-            } catch (closeErr) {
+              await customFs.promises.unlink(src);
+            } catch (unlinkErr: unknown) {
+              const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+              if (unlinkCode !== 'ENOENT') {
+                console.warn('[fs-utils:resilientRename] Failed to unlink source file after EXDEV copy:', {
+                  src: sanitizeUserPaths(src),
+                  errorChain: extractSanitizedCauseChain(unlinkErr),
+                  code: unlinkCode,
+                });
+              }
+            }
+          }
+          return;
+        } catch (copyErr: unknown) {
+          if (handle !== null) {
+            const openHandle = handle;
+            handle = null;
+            try {
+              await openHandle.close();
+            } catch (closeErr: unknown) {
               console.warn('[fs-utils:resilientRename] Failed to close staging handle during error recovery:', {
                 stagingPath: sanitizeUserPaths(stagingPath),
-                error: sanitizeUserPaths((closeErr as Error)?.message || String(closeErr)),
+                errorChain: extractSanitizedCauseChain(closeErr),
               });
             }
           }
           await ensureWritable(stagingPath, customFs.promises);
-          await customFs.promises.unlink(stagingPath).catch((unlinkErr: any) => {
-            if (unlinkErr?.code !== 'ENOENT') {
-              console.warn('[fs-utils:resilientRename] Failed to unlink staging temp file during error recovery:', {
-                stagingPath: sanitizeUserPaths(stagingPath),
-                error: sanitizeUserPaths(unlinkErr?.message || String(unlinkErr)),
-              });
+          if (typeof customFs.promises.unlink === 'function') {
+            try {
+              await customFs.promises.unlink(stagingPath);
+            } catch (unlinkErr: unknown) {
+              const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+              if (unlinkCode !== 'ENOENT') {
+                console.warn('[fs-utils:resilientRename] Failed to unlink staging temp file during error recovery:', {
+                  stagingPath: sanitizeUserPaths(stagingPath),
+                  errorChain: extractSanitizedCauseChain(unlinkErr),
+                });
+              }
             }
-          });
+          }
           throw copyErr;
         }
       }

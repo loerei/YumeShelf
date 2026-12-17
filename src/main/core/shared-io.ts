@@ -8,6 +8,11 @@ import {
     sanitizeUserPaths,
     extractSanitizedCauseChain
 } from '../../shared/path-sanitizer';
+import {
+    resilientRename,
+    type ResilientRenameFs,
+    type ResilientRenameFsPromises
+} from './resilient-rename';
 
 export interface AtomicFileHandle {
     writeFile(data: string, encoding?: BufferEncoding): Promise<void>;
@@ -18,12 +23,13 @@ export interface AtomicFileHandle {
 export interface AtomicFsAdapter {
     writeFile(path: string, data: string): Promise<void>;
     open?(path: string, flags: string): Promise<AtomicFileHandle>;
-    readFile?(path: string, options?: any): Promise<string>;
-    stat?(path: string): Promise<{ size?: number; [key: string]: any }>;
+    readFile?(path: string, encoding: BufferEncoding): Promise<string>;
+    stat?(path: string): Promise<{ size?: number; mode?: number }>;
+    chmod?(path: string, mode: number): Promise<void>;
     rename?(oldPath: string, newPath: string): Promise<void>;
     copyFile?(src: string, dest: string): Promise<void>;
     unlink?(path: string): Promise<void>;
-    mkdir?(path: string, options?: any): Promise<void>;
+    mkdir?(path: string, options?: { recursive?: boolean }): Promise<string | undefined | void>;
 }
 
 export interface AtomicWriteOptions {
@@ -33,6 +39,12 @@ export interface AtomicWriteOptions {
     retryDelayMs?: number;
 }
 
+export interface QuarantineFileOptions {
+    fs?: AtomicFsAdapter;
+    nowProvider?: () => number;
+    nextQuarantineSequence?: () => number;
+}
+
 export interface BackupRecoveryOptions<T> {
     fs?: AtomicFsAdapter;
     retryCount?: number;
@@ -40,6 +52,8 @@ export interface BackupRecoveryOptions<T> {
     hasLoadedBefore?: boolean;
     validate?: (raw: unknown) => raw is T;
     onBackupRestored?: (recovered: T) => void | Promise<void>;
+    nowProvider?: () => number;
+    nextQuarantineSequence?: () => number;
 }
 
 export type BackupRecoveryResult<T> =
@@ -52,6 +66,21 @@ export type BackupRecoveryResult<T> =
         error?: unknown;
         backupError?: unknown;
       };
+
+function buildResilientRenameFs(adapter?: AtomicFsAdapter): ResilientRenameFs {
+    if (!adapter) {
+        return fsSync;
+    }
+    const promisesAdapter: ResilientRenameFsPromises = {
+        rename: (oldP, newP) => adapter.rename!(oldP, newP),
+        ...(typeof adapter.stat === 'function' ? { stat: (p) => adapter.stat!(p) } : {}),
+        ...(typeof adapter.chmod === 'function' ? { chmod: (p, mode) => adapter.chmod!(p, mode) } : {}),
+        ...(typeof adapter.copyFile === 'function' ? { copyFile: (src, dest) => adapter.copyFile!(src, dest) } : {}),
+        ...(typeof adapter.open === 'function' ? { open: (p, flags) => adapter.open!(p, flags) } : {}),
+        ...(typeof adapter.unlink === 'function' ? { unlink: (p) => adapter.unlink!(p) } : {})
+    };
+    return { promises: promisesAdapter };
+}
 
 async function writeAtomicString(
     filePath: string,
@@ -79,13 +108,13 @@ async function writeAtomicString(
         ? (typeof options.fs.open === 'function' ? (p, flags) => options.fs!.open!(p, flags) : null)
         : (p, flags) => fs.open(p, flags);
 
-    const renameFn = options?.fs?.rename
-        ? (oldP: string, newP: string) => options.fs!.rename!(oldP, newP)
-        : (oldP: string, newP: string) => fs.rename(oldP, newP);
-
     const unlinkFn = options?.fs
         ? async (p: string) => { await options.fs!.unlink?.(p); }
         : async (p: string) => { await fs.unlink(p); };
+
+    const renameFs = buildResilientRenameFs(options?.fs);
+    const maxAttempts = Math.max(1, (options?.retryCount ?? 4) + 1);
+    const initialBackoffMs = options?.retryDelayMs ?? 50;
 
     let handle: AtomicFileHandle | undefined;
     try {
@@ -93,33 +122,23 @@ async function writeAtomicString(
             handle = await openFn(tmpPath, 'w');
             await handle.writeFile(json, 'utf8');
             await handle.sync();
-            await handle.close();
+            const openHandle = handle;
             handle = undefined;
+            await openHandle.close();
         } else {
             await options!.fs!.writeFile(tmpPath, json);
         }
 
-        const retryCount = options?.retryCount ?? 3;
-        const retryDelayMs = options?.retryDelayMs ?? 40;
-
-        let attempt = 0;
-        while (true) {
-            try {
-                await renameFn(tmpPath, filePath);
-                break;
-            } catch (err: any) {
-                attempt++;
-                const isRetryable = ['EBUSY', 'EPERM', 'EACCES'].includes(err?.code);
-                if (isRetryable && attempt <= retryCount) {
-                    await new Promise(resolve => setTimeout(resolve, retryDelayMs));
-                    continue;
-                }
-                throw err;
-            }
-        }
-    } catch (error) {
+        await resilientRename(tmpPath, filePath, maxAttempts, initialBackoffMs, renameFs);
+    } catch (error: unknown) {
         if (handle) {
-            await handle.close().catch(() => {});
+            const openHandle = handle;
+            handle = undefined;
+            try {
+                await openHandle.close();
+            } catch {
+                // Safely suppress secondary close errors while rethrowing primary error
+            }
         }
         try {
             await unlinkFn(tmpPath);
@@ -149,7 +168,7 @@ export async function writeAtomicJsonWithBackup(
 
     try {
         await writeAtomicString(`${filePath}.bak`, json, options);
-    } catch (backupErr) {
+    } catch (backupErr: unknown) {
         console.warn('[SHARED_IO][BACKUP_WRITE_FAIL] Failed to update rolling .bak snapshot:', {
             filePath: sanitizeUserPaths(filePath),
             errorChain: extractSanitizedCauseChain(backupErr)
@@ -161,9 +180,13 @@ let quarantineSequence = 0;
 
 export async function quarantineCorruptFile(
     filePath: string,
-    options?: { fs?: AtomicFsAdapter }
+    options?: QuarantineFileOptions
 ): Promise<string | null> {
-    const quarantinePath = `${filePath}.corrupt.${Date.now()}.${++quarantineSequence}`;
+    const nowMs = typeof options?.nowProvider === 'function' ? options.nowProvider() : Date.now();
+    const seq = typeof options?.nextQuarantineSequence === 'function'
+        ? options.nextQuarantineSequence()
+        : ++quarantineSequence;
+    const quarantinePath = `${filePath}.corrupt.${nowMs}.${seq}`;
     try {
         if (options?.fs) {
             if (typeof options.fs.rename === 'function') {
@@ -182,7 +205,7 @@ export async function quarantineCorruptFile(
             await fs.rename(filePath, quarantinePath);
         }
         return quarantinePath;
-    } catch (quarantineErr) {
+    } catch (quarantineErr: unknown) {
         console.warn('[SHARED_IO][QUARANTINE_FAIL] Failed to quarantine corrupt file:', {
             filePath: sanitizeUserPaths(filePath),
             errorChain: extractSanitizedCauseChain(quarantineErr)
@@ -191,13 +214,19 @@ export async function quarantineCorruptFile(
     }
 }
 
-export async function readJsonWithBackupRecovery<T = any>(
+export async function readJsonWithBackupRecovery<T = unknown>(
     filePath: string,
     options: BackupRecoveryOptions<T> = {}
 ): Promise<BackupRecoveryResult<T>> {
-    const statFn: ((p: string) => Promise<{ size?: number; [key: string]: any }>) | null = options.fs
+    const statFn: ((p: string) => Promise<{ size?: number; mode?: number }>) | null = options.fs
         ? (typeof options.fs.stat === 'function' ? (p) => options.fs!.stat!(p) : null)
         : (p) => fs.stat(p);
+
+    const quarantineOptions: QuarantineFileOptions = {
+        fs: options.fs,
+        ...(options.nowProvider ? { nowProvider: options.nowProvider } : {}),
+        ...(options.nextQuarantineSequence ? { nextQuarantineSequence: options.nextQuarantineSequence } : {})
+    };
 
     const tryRecoverFromBackup = async (
         primaryReason: 'cold-start' | 'zero-byte-file' | 'read-error' | 'invalid-shape' | 'missing-after-load',
@@ -216,8 +245,8 @@ export async function readJsonWithBackupRecovery<T = any>(
                         backupError: new Error('Backup file is 0 bytes')
                     };
                 }
-            } catch (bakStatErr: any) {
-                if (bakStatErr?.code === 'ENOENT') {
+            } catch (bakStatErr: unknown) {
+                if ((bakStatErr as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
                     if (primaryReason === 'cold-start') {
                         return { status: 'cold-start' };
                     }
@@ -238,8 +267,8 @@ export async function readJsonWithBackupRecovery<T = any>(
                 retryCount: options.retryCount,
                 retryDelayMs: options.retryDelayMs
             });
-        } catch (backupErr: any) {
-            if (backupErr?.code === 'ENOENT' && primaryReason === 'cold-start') {
+        } catch (backupErr: unknown) {
+            if ((backupErr as NodeJS.ErrnoException | null)?.code === 'ENOENT' && primaryReason === 'cold-start') {
                 return { status: 'cold-start' };
             }
             return {
@@ -265,7 +294,7 @@ export async function readJsonWithBackupRecovery<T = any>(
                 retryCount: options.retryCount,
                 retryDelayMs: options.retryDelayMs
             });
-        } catch (restoreWriteErr) {
+        } catch (restoreWriteErr: unknown) {
             return {
                 status: 'degraded',
                 reason: 'read-error',
@@ -292,11 +321,11 @@ export async function readJsonWithBackupRecovery<T = any>(
         try {
             const stats = await statFn(filePath);
             if (stats?.size === 0) {
-                await quarantineCorruptFile(filePath, { fs: options.fs });
+                await quarantineCorruptFile(filePath, quarantineOptions);
                 return tryRecoverFromBackup('zero-byte-file');
             }
-        } catch (statErr: any) {
-            if (statErr?.code === 'ENOENT') {
+        } catch (statErr: unknown) {
+            if ((statErr as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
                 return handlePrimaryMissing(statErr);
             }
         }
@@ -309,16 +338,16 @@ export async function readJsonWithBackupRecovery<T = any>(
             retryCount: options.retryCount,
             retryDelayMs: options.retryDelayMs
         });
-    } catch (err: any) {
-        if (err?.code === 'ENOENT') {
+    } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
             return handlePrimaryMissing(err);
         }
-        await quarantineCorruptFile(filePath, { fs: options.fs });
+        await quarantineCorruptFile(filePath, quarantineOptions);
         return tryRecoverFromBackup('read-error', err);
     }
 
     if (options.validate && !options.validate(raw)) {
-        await quarantineCorruptFile(filePath, { fs: options.fs });
+        await quarantineCorruptFile(filePath, quarantineOptions);
         return tryRecoverFromBackup(
             'invalid-shape',
             new Error('Invalid JSON root shape: expected plain object')
@@ -328,7 +357,7 @@ export async function readJsonWithBackupRecovery<T = any>(
     return { status: 'ok', data: raw as T };
 }
 
-export async function readJsonWithRetry<T = any>(
+export async function readJsonWithRetry<T = unknown>(
     filePath: string,
     options?: {
         fs?: AtomicFsAdapter;
@@ -351,8 +380,8 @@ export async function readJsonWithRetry<T = any>(
                 throw new Error(`Unexpected empty JSON file: ${filePath}`);
             }
             return JSON.parse(content) as T;
-        } catch (err: any) {
-            if (err?.code === 'ENOENT') {
+        } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
                 throw err;
             }
             attempt++;
@@ -374,7 +403,7 @@ export function createSerializedQueue(): <T>(task: () => Promise<T>) => Promise<
                 try {
                     const result = await task();
                     resolve(result);
-                } catch (err) {
+                } catch (err: unknown) {
                     reject(err);
                 }
             }).catch(() => {
@@ -388,10 +417,24 @@ export async function ensureDir(dirPath: string): Promise<void> {
     await fs.mkdir(dirPath, { recursive: true });
 }
 
-export async function readJsonFile(filePath: string): Promise<any> {
+export async function readJsonFile(
+    filePath: string,
+    options?: { fs?: Pick<AtomicFsAdapter, 'readFile'> }
+): Promise<unknown> {
+    const readFileFn = options?.fs?.readFile
+        ? (p: string) => options.fs!.readFile!(p, 'utf8')
+        : (p: string) => fs.readFile(p, 'utf8');
     try {
-        return JSON.parse(await fs.readFile(filePath, 'utf8'));
-    } catch {
+        return JSON.parse(await readFileFn(filePath));
+    } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT') {
+            console.warn('[SHARED_IO][READ_JSON_FAIL]', {
+                filePath: sanitizeUserPaths(filePath),
+                ...(typeof code === 'string' ? { code } : {}),
+                errorChain: extractSanitizedCauseChain(err),
+            });
+        }
         return null;
     }
 }

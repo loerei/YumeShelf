@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -60,7 +62,7 @@ describe('DuplicateStackModal', () => {
     expect(onClose).toHaveBeenCalledWith(undefined);
   });
 
-  it('resolves live stack from store, renders phrasing-only heading spans, attaches containerRef, and forwards callbacks', () => {
+  it('resolves live stack from store, renders frameless overlay with accessible dialog name, attaches containerRef, and dismisses on empty grid clicks without closing on card clicks or drags', () => {
     const inst1 = makeInstance({ gameKey: 'inst-1', name: 'My Game (v1.0)' });
     const inst2 = makeInstance({ gameKey: 'inst-2', name: 'My Game (v2.0)' });
     const parent = makeStackParent('stack-a', 'My Game', [inst1, inst2]);
@@ -87,25 +89,29 @@ describe('DuplicateStackModal', () => {
     );
 
     const dialog = screen.getByRole('dialog');
-    const labelledById = dialog.getAttribute('aria-labelledby');
-    expect(labelledById).toBeTruthy();
+    expect(dialog).toHaveAttribute('aria-label', 'My Game (v1.0) (2 versions installed)');
+    expect(dialog.querySelector('.modal-header')).toBeNull();
+    expect(dialog.querySelector('.modal-body')).toBeNull();
+    expect(dialog.closest('.modal-backdrop')).toHaveClass('stack-overlay-backdrop');
 
-    const modalTitle = document.getElementById(labelledById!)!;
-    expect(modalTitle).not.toBeNull();
-    expect(modalTitle.querySelector('div')).toBeNull();
-    const spans = Array.from(modalTitle.children);
-    expect(spans).toHaveLength(2);
-    expect(spans.every((el) => el.tagName === 'SPAN')).toBe(true);
-    expect(spans[0]).toHaveTextContent('My Game (v1.0)');
-    expect(spans[1]).toHaveClass('duplicate-stack-count');
-    expect(spans[1]).toHaveTextContent('2 versions installed');
-
-    expect(containerRef.current).toHaveClass('duplicate-stack-dialog');
-    expect(screen.getAllByText('My Game (v1.0)').length).toBeGreaterThanOrEqual(2);
+    expect(containerRef.current).toHaveClass('stack-overlay-grid');
+    expect(screen.getByText('My Game (v1.0)')).toBeInTheDocument();
     expect(screen.getByText('My Game (v2.0)')).toBeInTheDocument();
 
-    // Close button triggers onClose
-    fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
+    // Clicking inside a card does not close the overlay
+    const firstCard = dialog.querySelector('.stack-overlay-card') as HTMLElement;
+    fireEvent.mouseDown(firstCard);
+    fireEvent.click(firstCard);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Drag starting inside a card and releasing on the empty grid gap does not close
+    fireEvent.mouseDown(firstCard);
+    fireEvent.click(containerRef.current!);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Clicking empty grid gap outside any .stack-overlay-item closes the overlay
+    fireEvent.mouseDown(containerRef.current!);
+    fireEvent.click(containerRef.current!);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -197,7 +203,7 @@ describe('DuplicateStackModal', () => {
       </LibraryStateProvider>
     );
 
-    expect(screen.getAllByText('Stack B v1').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('Stack B v1')).toBeInTheDocument();
 
     // Dissolve Stack B down to single surviving instB2 (Stack A still exists in store)
     act(() => {
@@ -252,5 +258,25 @@ describe('DuplicateStackModal', () => {
     expect(onLaunch).not.toHaveBeenCalled();
     fireEvent.doubleClick(firstCard);
     expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({ gameKey: 'inst-1' }));
+  });
+
+  it('enforces frameless stack-overlay CSS cascade and dropdown stacking contracts in modals.css and game-cards.css', () => {
+    const rootDir = path.resolve(__dirname, '../../../..');
+    const modalsCss = fs.readFileSync(path.join(rootDir, 'src/styles/modals.css'), 'utf8');
+    const cardsCss = fs.readFileSync(path.join(rootDir, 'src/styles/game-cards.css'), 'utf8');
+
+    const basePanelIndex = modalsCss.indexOf('.modal-panel {');
+    const stackPanelIndex = modalsCss.indexOf('.modal-panel.stack-overlay-panel {');
+    expect(basePanelIndex).toBeGreaterThan(-1);
+    expect(stackPanelIndex).toBeGreaterThan(basePanelIndex);
+
+    expect(modalsCss).toMatch(/\.modal-panel\.stack-overlay-panel[\s\S]*?background:\s*transparent/);
+    expect(modalsCss).toMatch(/\.modal-panel\.stack-overlay-panel[\s\S]*?max-width:\s*min\(1080px,\s*100%\)/);
+    expect(modalsCss).toMatch(/\.modal-panel\.stack-overlay-panel[\s\S]*?overflow:\s*visible/);
+    expect(modalsCss).toMatch(/\.stack-overlay-item:has\(\.dropdown-menu\.show\)[\s\S]*?z-index:\s*100/);
+    expect(modalsCss).toMatch(/@keyframes stackOverlayEnter[\s\S]*?transform:\s*none/);
+    expect(modalsCss).not.toContain('.duplicate-stack-instances');
+    expect(modalsCss).not.toContain('.duplicate-stack-dialog');
+    expect(cardsCss).not.toContain('.stack-overlay-panel');
   });
 });

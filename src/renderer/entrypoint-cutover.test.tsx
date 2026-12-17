@@ -757,7 +757,7 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
 
     // DuplicateStackModal opens in portal with 3 child GameCards
     const modalDialog = await screen.findByRole('dialog');
-    expect(within(modalDialog).getByText('3 versions installed')).toBeTruthy();
+    expect(modalDialog).toHaveAttribute('aria-label', 'Stacked RPG (3 versions installed)');
     expect(within(modalDialog).getAllByRole('article').length).toBe(3);
 
     // Live reactivity inside DuplicateStackModal: playtime update on inst-1 updates badge immediately
@@ -783,7 +783,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
 
     await waitFor(() => {
-      expect(within(modalDialog).getByText('2 versions installed')).toBeTruthy();
+      expect(modalDialog).toHaveAttribute('aria-label', 'Stacked RPG (2 versions installed)');
+      expect(within(modalDialog).getAllByRole('article').length).toBe(2);
       const survivingInst2 = modalDialog.querySelector('[data-game-key="inst-2"]');
       expect(document.activeElement).toBe(survivingInst2);
     });
@@ -1019,7 +1020,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     fireEvent.click(stackCard);
 
     const modalDialog = await screen.findByRole('dialog');
-    expect(within(modalDialog).getByText('3 versions installed')).toBeTruthy();
+    expect(modalDialog).toHaveAttribute('aria-label', 'Stacked RPG (3 versions installed)');
+    expect(within(modalDialog).getAllByRole('article').length).toBe(3);
 
     // Delete inst-1 via 'delete-game' (nextGroupKey !== prevGroupKey)
     const instanceMenus = within(modalDialog).getAllByRole('button', { name: 'Game options' });
@@ -1032,7 +1034,8 @@ describe('Renderer Entrypoint Cutover Integration (07.2.1)', () => {
     });
 
     await waitFor(() => {
-      expect(within(modalDialog).getByText('2 versions installed')).toBeTruthy();
+      expect(modalDialog).toHaveAttribute('aria-label', 'Stacked RPG (2 versions installed)');
+      expect(within(modalDialog).getAllByRole('article').length).toBe(2);
     });
 
     // Pressing Escape ONCE must close DuplicateStackModal immediately (no duplicate stack entry)

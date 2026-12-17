@@ -50,12 +50,6 @@
     gap: 8px;
 }
 
-.modal-header h2 .duplicate-stack-count {
-    font-size: 13px;
-    font-weight: normal;
-    color: var(--text-sub, #b3b3b3);
-}
-
 .modal-close-btn {
     background: transparent;
     border: none;
@@ -104,20 +98,84 @@
     background: var(--card-bg, #1e1e1e);
 }
 
-/* Duplicate Stack Dialog Specialization */
-.duplicate-stack-dialog {
-    max-width: 640px;
+/* Duplicate Stack Overlay (frameless floating cards over blurred backdrop) */
+.modal-backdrop.stack-overlay-backdrop {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 48px;
+    overflow-y: auto;
+    align-items: safe center;
+    scrollbar-gutter: stable;
 }
 
-.duplicate-stack-instances {
+.modal-panel.stack-overlay-panel {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    width: min(1080px, 100%);
+    max-width: min(1080px, 100%);
+    max-height: none;
+    overflow: visible;
+    margin: auto;
+    padding: 0;
+}
+
+.stack-overlay-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 24px;
+    padding: 24px;
+    width: 100%;
+    box-sizing: border-box;
+    outline: none;
+}
+
+.stack-overlay-item {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin: 16px 0;
-    max-height: 360px;
-    overflow-y: auto;
-    padding-right: 4px;
-    scrollbar-gutter: stable;
+    align-items: stretch;
+    min-width: 0;
+    position: relative;
+}
+
+.stack-overlay-item:hover,
+.stack-overlay-item:focus-within {
+    z-index: 50;
+}
+
+.stack-overlay-item:has(.dropdown-menu.show) {
+    z-index: 100;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .stack-overlay-item {
+        opacity: 0;
+        transform: translateY(22px) scale(0.96);
+        animation: stackOverlayEnter 0.28s ease forwards;
+        animation-delay: var(--stack-delay, 0ms);
+    }
+}
+
+.stack-overlay-card {
+    min-height: 290px;
+}
+
+.stack-overlay-location {
+    margin-top: 10px;
+    text-align: center;
+    color: var(--text-sub);
+    font-size: 12px;
+    letter-spacing: 0.02em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@keyframes stackOverlayEnter {
+    to {
+        opacity: 1;
+        transform: none;
+    }
 }
 
 /* Destruction Action Button */

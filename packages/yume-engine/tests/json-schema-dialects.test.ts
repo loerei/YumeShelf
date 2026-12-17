@@ -1757,3 +1757,337 @@ describe('JsonSchemaDialect Pipeline & Scoping Contracts (Ticket 01.1.1)', () =>
     });
   });
 });
+
+describe('Non-Finite Numeric Read-Only Projection & Tri-State Write-Back Guard (Ticket 01.2)', () => {
+  it('enforces non-finite immutability across all generic-json write paths and flat-map not-found fallthrough via public entrypoints', () => {
+    const spy = createSpyLogger();
+    const entrypoints = [
+      { name: 'GenericJsonDialect.applyDelta', fn: GenericJsonDialect.applyDelta },
+      { name: 'applyGenericJsonDelta', fn: applyGenericJsonDelta },
+    ] as const;
+
+    for (const { fn } of entrypoints) {
+      // 1. float_map, int_map, string_map, bool_map, nested property, and nested array-index leaf
+      const root: Record<string, unknown> = {
+        float_map: { maxRange: Number.POSITIVE_INFINITY, finiteVal: 1.5 },
+        int_map: { negLimit: Number.NEGATIVE_INFINITY, finiteInt: 10 },
+        string_map: { brokenNum: Number.NaN, label: 'orig' },
+        bool_map: { infFlag: Number.POSITIVE_INFINITY, okFlag: false },
+        stats: {
+          maxDepth: Number.NEGATIVE_INFINITY,
+          hp: 50,
+          scores: [Number.POSITIVE_INFINITY, 10],
+        },
+        rootNan: Number.NaN,
+        rootFinite: 7,
+      };
+
+      // Non-finite refusals across each path (Infinity, -Infinity, NaN)
+      const refusalCases: Array<{
+        tabId: string;
+        key: string;
+        rawVal: unknown;
+        readSlot: () => unknown;
+        expected: number;
+      }> = [
+        {
+          tabId: 'variables',
+          key: 'maxRange',
+          rawVal: 99,
+          readSlot: () => (root.float_map as Record<string, unknown>).maxRange,
+          expected: Number.POSITIVE_INFINITY,
+        },
+        {
+          tabId: 'variables',
+          key: 'negLimit',
+          rawVal: 42,
+          readSlot: () => (root.int_map as Record<string, unknown>).negLimit,
+          expected: Number.NEGATIVE_INFINITY,
+        },
+        {
+          tabId: 'variables',
+          key: 'brokenNum',
+          rawVal: 'patched',
+          readSlot: () => (root.string_map as Record<string, unknown>).brokenNum,
+          expected: Number.NaN,
+        },
+        {
+          tabId: 'switches',
+          key: 'infFlag',
+          rawVal: true,
+          readSlot: () => (root.bool_map as Record<string, unknown>).infFlag,
+          expected: Number.POSITIVE_INFINITY,
+        },
+        {
+          tabId: 'variables',
+          key: 'rootNan',
+          rawVal: 123,
+          readSlot: () => root.rootNan,
+          expected: Number.NaN,
+        },
+        {
+          tabId: 'stats',
+          key: 'maxDepth',
+          rawVal: 20,
+          readSlot: () => (root.stats as Record<string, unknown>).maxDepth,
+          expected: Number.NEGATIVE_INFINITY,
+        },
+        {
+          tabId: 'stats',
+          key: 'scores[0]',
+          rawVal: 999,
+          readSlot: () => ((root.stats as Record<string, unknown>).scores as unknown[])[0],
+          expected: Number.POSITIVE_INFINITY,
+        },
+      ];
+
+      for (const tc of refusalCases) {
+        spy.reset();
+        fn(root, tc.tabId, tc.key, tc.rawVal, spy.logger);
+        assert.equal(Object.is(tc.readSlot(), tc.expected), true);
+        assert.equal(spy.warnCalls.length, 1);
+        assert.equal(
+          spy.warnCalls[0].message,
+          '[applyGenericJsonDelta] Refusing to overwrite non-finite numeric value'
+        );
+        assert.deepEqual(spy.warnCalls[0].context, { tabId: tc.tabId, key: tc.key });
+      }
+
+      // Sibling finite edits succeed cleanly with zero warnings
+      spy.reset();
+      fn(root, 'variables', 'finiteVal', 3.25, spy.logger);
+      fn(root, 'variables', 'finiteInt', 77, spy.logger);
+      fn(root, 'variables', 'label', 'updated', spy.logger);
+      fn(root, 'switches', 'okFlag', true, spy.logger);
+      fn(root, 'variables', 'rootFinite', 88, spy.logger);
+      fn(root, 'stats', 'hp', 95, spy.logger);
+      fn(root, 'stats', 'scores[1]', 44, spy.logger);
+      assert.equal(spy.warnCalls.length, 0);
+      assert.equal((root.float_map as Record<string, unknown>).finiteVal, 3.25);
+      assert.equal((root.int_map as Record<string, unknown>).finiteInt, 77);
+      assert.equal((root.string_map as Record<string, unknown>).label, 'updated');
+      assert.equal((root.bool_map as Record<string, unknown>).okFlag, true);
+      assert.equal(root.rootFinite, 88);
+      assert.equal((root.stats as Record<string, unknown>).hp, 95);
+      assert.equal(((root.stats as Record<string, unknown>).scores as unknown[])[1], 44);
+
+      // 2. Direct switches container & switches direct root scalar fallback
+      const directSwitchesRoot: Record<string, unknown> = {
+        switches: { badSwitch: Number.NaN, goodSwitch: false },
+      };
+      spy.reset();
+      fn(directSwitchesRoot, 'switches', 'badSwitch', true, spy.logger);
+      assert.equal(
+        Object.is((directSwitchesRoot.switches as Record<string, unknown>).badSwitch, Number.NaN),
+        true
+      );
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[applyGenericJsonDelta] Refusing to overwrite non-finite numeric value'
+      );
+      fn(directSwitchesRoot, 'switches', 'goodSwitch', true, spy.logger);
+      assert.equal((directSwitchesRoot.switches as Record<string, unknown>).goodSwitch, true);
+
+      const rootFallbackSwitch: Record<string, unknown> = {
+        switchInf: Number.NEGATIVE_INFINITY,
+        switchOk: false,
+      };
+      spy.reset();
+      fn(rootFallbackSwitch, 'switches', 'switchInf', true, spy.logger);
+      assert.equal(Object.is(rootFallbackSwitch.switchInf, Number.NEGATIVE_INFINITY), true);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message,
+        '[applyGenericJsonDelta] Refusing to overwrite non-finite numeric value'
+      );
+      fn(rootFallbackSwitch, 'switches', 'switchOk', true, spy.logger);
+      assert.equal(rootFallbackSwitch.switchOk, true);
+
+      // Omitting logger still preserves non-finite slot without throwing
+      fn(rootFallbackSwitch, 'switches', 'switchInf', true);
+      assert.equal(Object.is(rootFallbackSwitch.switchInf, Number.NEGATIVE_INFINITY), true);
+
+      // 3. Flat-map 'not-found' fallthrough: malformed container in int_map falls through to float_map scalar
+      const fallthroughRoot: Record<string, unknown> = {
+        int_map: { score: {} },
+        float_map: { score: 1.5 },
+      };
+      spy.reset();
+      fn(fallthroughRoot, 'variables', 'score', 2.5, spy.logger);
+      assert.equal((fallthroughRoot.float_map as Record<string, unknown>).score, 2.5);
+      assert.deepEqual((fallthroughRoot.int_map as Record<string, unknown>).score, {});
+      assert.equal(spy.warnCalls.length, 0);
+    }
+  });
+
+  it('prevents cross-tab and cross-root fallthrough with single-warning telemetry across traverseAndMutateGenericJson and tryMutateDirectScopedContainer', () => {
+    const spy = createSpyLogger();
+
+    for (const fn of [applyGenericJsonDelta, GenericJsonDialect.applyDelta]) {
+      // 1. Nested variables container must not fall through to sibling root stats.maxRange
+      const nestedVarsRoot = {
+        variables: { stats: { maxRange: Number.POSITIVE_INFINITY } },
+        stats: { maxRange: 100 },
+      };
+      spy.reset();
+      fn(nestedVarsRoot, 'variables', 'stats.maxRange', 50, spy.logger);
+      assert.equal(
+        Object.is(nestedVarsRoot.variables.stats.maxRange, Number.POSITIVE_INFINITY),
+        true
+      );
+      assert.equal(nestedVarsRoot.stats.maxRange, 100);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message.includes('Refusing to overwrite non-finite numeric value'),
+        true
+      );
+      assert.equal(
+        spy.warnCalls.some((c) => c.message.includes('Failed to resolve')),
+        false
+      );
+
+      // 2. Direct root-tab refusal emits zero 'Failed to resolve nested target key' warnings
+      const rootTabRoot = { stats: { maxRange: Number.POSITIVE_INFINITY } };
+      spy.reset();
+      fn(rootTabRoot, 'stats', 'maxRange', 50, spy.logger);
+      assert.equal(Object.is(rootTabRoot.stats.maxRange, Number.POSITIVE_INFINITY), true);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message.includes('Refusing to overwrite non-finite numeric value'),
+        true
+      );
+      assert.equal(
+        spy.warnCalls.some((c) => c.message.includes('Failed to resolve nested target key')),
+        false
+      );
+
+      // 3. Array variables direct non-finite slot (tryMutateDirectScopedContainer cross-root fallthrough trap)
+      const arrayVarsRoot: Record<string, unknown> = {
+        variables: [Number.POSITIVE_INFINITY],
+        '0': 100,
+      };
+      spy.reset();
+      fn(arrayVarsRoot, 'variables', '0', 50, spy.logger);
+      assert.equal(
+        Object.is((arrayVarsRoot.variables as unknown[])[0], Number.POSITIVE_INFINITY),
+        true
+      );
+      assert.equal(arrayVarsRoot['0'], 100);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message.includes('Refusing to overwrite non-finite numeric value'),
+        true
+      );
+      assert.equal(
+        spy.warnCalls.some(
+          (c) => c.message.includes('Missing or blocked') || c.message.includes('Failed to resolve')
+        ),
+        false
+      );
+
+      // 4. Object variables direct non-finite slot (tryMutateDirectScopedContainer duplicate-warning & fallthrough trap)
+      const objVarsRoot = {
+        variables: { maxRange: Number.POSITIVE_INFINITY },
+        maxRange: 100,
+      };
+      spy.reset();
+      fn(objVarsRoot, 'variables', 'maxRange', 50, spy.logger);
+      assert.equal(Object.is(objVarsRoot.variables.maxRange, Number.POSITIVE_INFINITY), true);
+      assert.equal(objVarsRoot.maxRange, 100);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message.includes('Refusing to overwrite non-finite numeric value'),
+        true
+      );
+
+      // 5. Object switches direct non-finite slot (tryMutateDirectScopedContainer duplicate-warning trap)
+      const objSwitchesRoot = {
+        switches: { flag: Number.POSITIVE_INFINITY },
+        flag: false,
+      };
+      spy.reset();
+      fn(objSwitchesRoot, 'switches', 'flag', true, spy.logger);
+      assert.equal(Object.is(objSwitchesRoot.switches.flag, Number.POSITIVE_INFINITY), true);
+      assert.equal(objSwitchesRoot.flag, false);
+      assert.equal(spy.warnCalls.length, 1);
+      assert.equal(
+        spy.warnCalls[0].message.includes('Refusing to overwrite non-finite numeric value'),
+        true
+      );
+    }
+  });
+
+  it('overrides explicit readOnly: false with forceReadOnly on non-finite values while preserving finite readOnly: false', () => {
+    const readOnlyOverrideDialect: JsonSchemaDialect = {
+      id: 'readonly-override-dialect',
+      match: () => true,
+      extract(_root, ctx) {
+        ctx.addField('variables', 'inf', Number.POSITIVE_INFINITY, 0, 'number', 'Inf', false);
+        ctx.addField('variables', 'negInf', Number.NEGATIVE_INFINITY, 0, 'number', 'NegInf', false);
+        ctx.addField('variables', 'nan', Number.NaN, 0, 'number', 'NaN', false);
+        ctx.addField('variables', 'fin', 42, 0, 'number', 'Fin', false);
+        ctx.addField('variables', 'negZero', -0, 0, 'number', 'NegZero', false);
+      },
+      applyDelta() {},
+    };
+
+    const dto = extractSaveSchema(
+      'pure-json',
+      { placeholder: 1 },
+      { dialects: [readOnlyOverrideDialect] }
+    );
+    const byId = new Map(dto.fields.map((f) => [f.id, f]));
+
+    assert.equal(byId.get('variables:inf')?.type, 'string');
+    assert.equal(byId.get('variables:inf')?.value, 'Infinity');
+    assert.equal(byId.get('variables:inf')?.readOnly, true);
+
+    assert.equal(byId.get('variables:negInf')?.type, 'string');
+    assert.equal(byId.get('variables:negInf')?.value, '-Infinity');
+    assert.equal(byId.get('variables:negInf')?.readOnly, true);
+
+    assert.equal(byId.get('variables:nan')?.type, 'string');
+    assert.equal(byId.get('variables:nan')?.value, 'NaN');
+    assert.equal(byId.get('variables:nan')?.readOnly, true);
+
+    assert.equal(byId.get('variables:fin')?.type, 'number');
+    assert.equal(byId.get('variables:fin')?.value, 42);
+    assert.equal(byId.get('variables:fin')?.readOnly, false);
+
+    assert.equal(byId.get('variables:negZero')?.type, 'number');
+    assert.equal(byId.get('variables:negZero')?.value, 0);
+    assert.equal(Object.is(byId.get('variables:negZero')?.value, -0), false);
+    assert.equal(byId.get('variables:negZero')?.readOnly, false);
+  });
+
+  it('round-trips RFC 8259-valid finite sibling mutations via applySaveUpdates and resolveJsonSchemaDialect', async () => {
+    // Raw wire-buffer Infinity/NaN JSON lexing is Out of Scope in Epic 25 (deferred to Epic 26).
+    const payload = {
+      float_map: { finiteVal: 1.5, untouched: 2.5 },
+      bool_map: { flag: false },
+      stats: { scores: [10, 20] },
+    };
+    assert.equal(resolveJsonSchemaDialect(payload), GenericJsonDialect);
+
+    const spy = createSpyLogger();
+    const buf = Buffer.from(JSON.stringify(payload), 'utf8');
+    const updatedBuf = await applySaveUpdates(
+      'pure-json',
+      buf,
+      {
+        'variables:finiteVal': 9.25,
+        'switches:flag': true,
+        'stats:scores[0]': 99,
+      },
+      { logger: spy.logger }
+    );
+
+    const decoded = await decodeSaveFile('pure-json', updatedBuf);
+    assert.equal(decoded.float_map.finiteVal, 9.25);
+    assert.equal(decoded.float_map.untouched, 2.5);
+    assert.equal(decoded.bool_map.flag, true);
+    assert.deepEqual(decoded.stats.scores, [99, 20]);
+    assert.equal(spy.warnCalls.length, 0);
+  });
+});

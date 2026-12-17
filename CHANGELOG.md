@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.1.0] - 2026-12-17 — released
+
+### What Changed
+- Added Node.js task add-on runtime support for cross-platform Marketplace tools.
+- Added Fungus flowchart tabs in Save Editor for Unity saves.
+- Protected non-finite numeric values in JSON saves from accidental overwrites.
+
+### For the Nerds
+- [addons] Added `runtime: 'node'` task execution backed by Electron's embedded Node runtime (`ELECTRON_RUN_AS_NODE=1`) with environment scrubbing and hardened failure logging for cross-platform `strategy: 'task'` add-ons.
+- [addons] Added `configSchema` default value resolution, strict ingress validation, and optional flag pruning in task argument interpolation (`interpolateTaskArgs` / `AddonSessionCoordinator`).
+- [save-codecs] Added an extensible `JsonSchemaDialect` pipeline (`JSON_SCHEMA_DIALECTS`, `resolveJsonSchemaDialect`, `GenericJsonDialect`) and `options.dialects` dependency injection across JSON-bearing save strategies (`pure-json`, `keyed-json`, `unity-aes-json`, `unity-binary-formatter`, and `generic`), along with custom tab display labels (`setTabLabel`).
+- [save-codecs] Added `FungusTypedVariablesDialect` to project Unity Fungus typed-variable tables into per-flowchart Save Editor tabs with active-slot projection, bijective IPC-safe key/tab codecs (`toFungusFlowchartTabId`, `encodeFungusVariableKey`, `decodeFungusVariableKey`), and linear batch `applyDeltas` write-back.
+- [save-codecs] Projected non-finite JS numeric scalars (`Infinity`, `-Infinity`, `NaN`) as read-only string fields and blocked write-back mutations across JSON save dialects.
+
+---
+
 ## [L.O.E] - 2026-12-16
 
 That's dry, the changelog down there.

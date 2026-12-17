@@ -132,6 +132,15 @@ export type {
   GenericJsonExtractOptions,
   GenericJsonDeltaOptions,
 } from '../types.js';
+export {
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
+} from './schema/dialects/fungus-typed-variables.js';
+export type {
+  FungusVariableSlot,
+  FungusDecodedVariableKey,
+} from './schema/dialects/fungus-typed-variables.js';
 
 export const STRATEGY_CANONICAL_MAP: Record<string, CanonicalSaveStrategy | 'generic'> = Object.assign(
   Object.create(null),

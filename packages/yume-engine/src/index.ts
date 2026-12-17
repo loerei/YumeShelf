@@ -91,6 +91,11 @@ import {
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
+  type FungusVariableSlot,
+  type FungusDecodedVariableKey,
 } from './save-codecs/index.js';
 import {
   StalenessTracker,
@@ -132,6 +137,8 @@ export type {
   JsonSchemaDialect,
   GenericJsonExtractOptions,
   GenericJsonDeltaOptions,
+  FungusVariableSlot,
+  FungusDecodedVariableKey,
 };
 export { SaveCodecError, DEFAULT_MAX_ARTWORK_SIZE, DEFAULT_MAX_DECOMPRESSED_BYTES } from './types.js';
 export {
@@ -146,6 +153,9 @@ export {
   GenericJsonDialect,
   extractGenericJsonSchema,
   applyGenericJsonDelta,
+  toFungusFlowchartTabId,
+  encodeFungusVariableKey,
+  decodeFungusVariableKey,
 };
 export * from './pe/index.js';
 export * from './binary/index.js';

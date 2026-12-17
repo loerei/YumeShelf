@@ -12,7 +12,7 @@ planned
 ## What to Build
 > **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
 
-- [ ] 1. **Add `WolfSavSaveCodec.sniff` and fail-fast checksum + variable-table ingress checks in `WolfSavSaveCodec.decode`**:
+- [x] 1. **Add `WolfSavSaveCodec.sniff` and fail-fast checksum + variable-table ingress checks in `WolfSavSaveCodec.decode`**:
   - **Files:** **[MODIFY]** [`packages/yume-engine/src/save-codecs/wolf-sav.ts`](file:///d:/Projects/YumeShelf/packages/yume-engine/src/save-codecs/wolf-sav.ts)
   - Extract a shared internal helper `inspectWolfSavBuffer(rawData: Buffer)` that:
     1. Rejects `!Buffer.isBuffer(rawData) || rawData.length < 20`.
@@ -25,7 +25,7 @@ planned
     - Throw `SaveCodecError('WOLF RPG .sav payload checksum mismatch', 'CHECKSUM_FAILED')` when `(sum & 0xff) !== header[2]`.
     - Throw `SaveCodecError('Unrecognized WOLF RPG .sav structure: no system or database variable table found', 'PARSE_FAILED')` when `sysVarOffset === -1 && matrixOffset === -1`.
 
-- [ ] 2. **Add headless `WolfSavSaveCodec` sniff and fail-fast ingress unit tests**:
+- [x] 2. **Add headless `WolfSavSaveCodec` sniff and fail-fast ingress unit tests**:
   - **Files:** **[MODIFY]** [`packages/yume-engine/tests/headless-save-codecs.test.ts`](file:///d:/Projects/YumeShelf/packages/yume-engine/tests/headless-save-codecs.test.ts)
   - Verify `WolfSavSaveCodec.sniff` returns `true` for valid Tag-10, flat variable-array (non-Tag-10), and matrix Wolf `.sav` fixtures (and re-encoded buffers) and `false` for `undefined`, truncated buffers, checksum-corrupted buffers, all-zero buffers (`Buffer.alloc(64, 0)`), checksum-valid table-less buffers (`header[2] === 0x8c`), and Base64 ASCII payloads.
   - Verify `YumeEngine.decodeSaveFile('wolf-sav', ...)` throws `SaveCodecError` with `'CHECKSUM_FAILED'` on corrupted/mismatched checksums (including `Buffer.alloc(64, 0)`, where `crypt(Buffer.alloc(44, 0), [0, 0, 0])` sums to `0x8c` / `140 !== 0`) and `'PARSE_FAILED'` when checksum matches on a payload lacking variable tables (`checksumValidNoTables[2] = 0x8c`):
@@ -70,8 +70,8 @@ planned
   - Run the full ticket verification command below to confirm `@yumeshelf/engine`, root `tsc`, `dist/main/`, `src/main/save-editor/engine.test.ts`, `tests/rpg-wolf-sav.test.js`, and `tests/save-editor-contracts.test.js` all pass green.
 
 ## Acceptance Criteria
-- [ ] `WolfSavSaveCodec.sniff(rawBuffer)` accurately distinguishes valid checksummed Wolf RPG `.sav` buffers (Tag-10, flat variable-array, and matrix structures) from `undefined`, truncated, checksum-mismatched, all-zero, checksum-valid table-less (`header[2] === 0x8c`), and Base64/JSON payloads without throwing.
-- [ ] `WolfSavSaveCodec.decode` throws `SaveCodecError` (`'CHECKSUM_FAILED'` or `'PARSE_FAILED'`) whenever `rawData` is not a `Buffer` (`undefined as unknown as Buffer`) or `< 20` bytes, payload checksum fails, or both `sysVarOffset` and `matrixOffset` are `-1`, eliminating silent empty `{ variables: {} }` returns.
+- [x] `WolfSavSaveCodec.sniff(rawBuffer)` accurately distinguishes valid checksummed Wolf RPG `.sav` buffers (Tag-10, flat variable-array, and matrix structures) from `undefined`, truncated, checksum-mismatched, all-zero, checksum-valid table-less (`header[2] === 0x8c`), and Base64/JSON payloads without throwing.
+- [x] `WolfSavSaveCodec.decode` throws `SaveCodecError` (`'CHECKSUM_FAILED'` or `'PARSE_FAILED'`) whenever `rawData` is not a `Buffer` (`undefined as unknown as Buffer`) or `< 20` bytes, payload checksum fails, or both `sysVarOffset` and `matrixOffset` are `-1`, eliminating silent empty `{ variables: {} }` returns.
 - [ ] Existing valid Wolf RPG decode, surgical update (`applySaveUpdates`), schema extraction, re-encode round-trip tests, and compiled Node tests (`tests/rpg-wolf-sav.test.js`, `tests/save-editor-contracts.test.js`) pass without regression (including CJS `instanceof SaveCodecError` parity).
 - [ ] Execute automated verification command: `pnpm --filter @yumeshelf/engine test && pnpm --filter @yumeshelf/engine typecheck && npm run typecheck && npm run build:main && npm run test:vitest -- src/main/save-editor/engine.test.ts && pnpm exec cross-env ELECTRON_OVERRIDE_DIST_PATH=. node --test tests/rpg-wolf-sav.test.js tests/save-editor-contracts.test.js`.
 

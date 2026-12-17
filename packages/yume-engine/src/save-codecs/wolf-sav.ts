@@ -1,6 +1,17 @@
 import { SaveCodecError } from './errors.js';
 import { sanitizeDeep } from './sanitize.js';
 
+type WolfSavInspection =
+  | { ok: false; reason: 'too-short' | 'checksum-mismatch' }
+  | {
+      ok: true;
+      decrypted: Buffer;
+      sysVarOffset: number;
+      sysVarCount: number;
+      matrixOffset: number;
+      numTables: number;
+    };
+
 export class WolfSavSaveCodec {
   private static crypt(data: Buffer, seeds: number[]): Buffer {
     const intervals = [1, 2, 5];
@@ -20,12 +31,9 @@ export class WolfSavSaveCodec {
     return out;
   }
 
-  static decode(rawData: Buffer): any {
-    if (rawData.length < 20) {
-      throw new SaveCodecError(
-        'File too short to be a valid WOLF RPG save (minimum 20 bytes required)',
-        'PARSE_FAILED'
-      );
+  private static inspectWolfSavBuffer(rawData?: Buffer): WolfSavInspection {
+    if (!Buffer.isBuffer(rawData) || rawData.length < 20) {
+      return { ok: false, reason: 'too-short' };
     }
 
     const header = rawData.subarray(0, 20);
@@ -35,18 +43,13 @@ export class WolfSavSaveCodec {
     // Decrypt payload with 3-seed LCG stream cipher
     const decrypted = WolfSavSaveCodec.crypt(payload, seeds);
 
-    // Read Game Title if header format is present
-    let gameTitle = 'WOLF RPG Game';
-    if (decrypted.length >= 3) {
-      const titleLen = decrypted.readUInt16LE(1);
-      if (titleLen > 0 && titleLen < 256 && 3 + titleLen <= decrypted.length) {
-        gameTitle =
-          decrypted
-            .subarray(3, 3 + titleLen)
-            .toString('utf8')
-            .split('\0')[0]
-            .trim() || 'WOLF RPG Game';
-      }
+    // Fail-fast checksum verification before string allocation or table scanning
+    let sum = 0;
+    for (let i = 0; i < decrypted.length; i += 1) {
+      sum = (sum + decrypted[i]) & 0xff;
+    }
+    if (sum !== header[2]) {
+      return { ok: false, reason: 'checksum-mismatch' };
     }
 
     // 1. Locate System Variables Block (Tag 10 / aux_n14)
@@ -95,6 +98,55 @@ export class WolfSavSaveCodec {
           numTables = tCount;
           break;
         }
+      }
+    }
+
+    return {
+      ok: true,
+      decrypted,
+      sysVarOffset,
+      sysVarCount,
+      matrixOffset,
+      numTables,
+    };
+  }
+
+  static sniff(rawData?: Buffer): boolean {
+    const inspection = WolfSavSaveCodec.inspectWolfSavBuffer(rawData);
+    return inspection.ok && (inspection.sysVarOffset !== -1 || inspection.matrixOffset !== -1);
+  }
+
+  static decode(rawData: Buffer): any {
+    const inspection = WolfSavSaveCodec.inspectWolfSavBuffer(rawData);
+    if (!inspection.ok) {
+      if (inspection.reason === 'too-short') {
+        throw new SaveCodecError(
+          'File too short to be a valid WOLF RPG save (minimum 20 bytes required)',
+          'PARSE_FAILED'
+        );
+      }
+      throw new SaveCodecError('WOLF RPG .sav payload checksum mismatch', 'CHECKSUM_FAILED');
+    }
+
+    const { decrypted, sysVarOffset, sysVarCount, matrixOffset, numTables } = inspection;
+    if (sysVarOffset === -1 && matrixOffset === -1) {
+      throw new SaveCodecError(
+        'Unrecognized WOLF RPG .sav structure: no system or database variable table found',
+        'PARSE_FAILED'
+      );
+    }
+
+    // Read Game Title if header format is present
+    let gameTitle = 'WOLF RPG Game';
+    if (decrypted.length >= 3) {
+      const titleLen = decrypted.readUInt16LE(1);
+      if (titleLen > 0 && titleLen < 256 && 3 + titleLen <= decrypted.length) {
+        gameTitle =
+          decrypted
+            .subarray(3, 3 + titleLen)
+            .toString('utf8')
+            .split('\0')[0]
+            .trim() || 'WOLF RPG Game';
       }
     }
 

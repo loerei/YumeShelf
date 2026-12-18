@@ -36,7 +36,12 @@ export function spawnPlaytimeHelper(
     detached: true,
     stdio: 'ignore',
     shell: false,
-    windowsHide: true
+    // Keep windowsHide: false on Windows. Do NOT change this back to true:
+    // libuv sets STARTF_USESHOWWINDOW + SW_HIDE on playtime-helper.exe, and
+    // Rust Command::spawn() lets Windows inherit SW_HIDE into Game.exe so GUI
+    // game windows launch invisible (IsWindowVisible === false). detached: true
+    // with stdio: 'ignore' already prevents allocating a helper console window.
+    windowsHide: false
   });
   child.on('error', (error) => {
     logger?.error?.(`Playtime helper process error (${journalPath}):`, {

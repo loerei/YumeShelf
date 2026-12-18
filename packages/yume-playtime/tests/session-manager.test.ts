@@ -506,7 +506,8 @@ test('spawnPlaytimeHelper passes hardened spawn options, calls unref(), and logs
     detached: true,
     stdio: 'ignore',
     shell: false,
-    windowsHide: true
+    // Regression guard: windowsHide: true hides child Game.exe windows on Windows via SW_HIDE inheritance.
+    windowsHide: false
   });
   assert.equal(fakeChild.unrefCalled, true);
 

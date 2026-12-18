@@ -6,6 +6,24 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.2.2] - 2026-12-18 — released
+
+### What Changed
+- Fixed launched games opening with hidden windows on Windows.
+- Restored missing styles and hardened security in the installer shell.
+- Isolated development profile data from production app storage.
+- Cleaned up legacy main-process code and redundant icon processing.
+
+### For the Nerds
+- [playtime] Set `windowsHide: false` when spawning `playtime-helper.exe` in `packages/yume-playtime/src/helper-process.ts` (with regression assertion and rationale comment) to prevent Windows `STARTF_USESHOWWINDOW` + `SW_HIDE` inheritance into child game processes; `detached: true` with `stdio: 'ignore'` already suppresses helper console windows.
+- [main] Removed stale `src/preload.js`, dead core/icon wrapper modules, broken `build:ts` script, and the uninitialized `src/main/telemetry/` subsystem.
+- [core] Extracted shared zero-`any` object guards (`src/shared/object-guards.ts`), hardened `http-download.ts`, unified atomic JSON persistence onto `resilientRename` with `EXDEV` fallback, and consolidated `AddonCredentialVault` and `TranslationSecretStore` onto `EncryptedJsonVault`.
+- [paths] Anchored persistent profile coordinates under `app.getPath('userData')` in `createAppPaths`, added a fail-closed V1-to-V2 startup profile migration gate for case-sensitive Linux/macOS volumes, removed startup `execSync('chcp 65001')` from `safe-console.ts`, and sanitized boot diagnostic paths.
+- [icon-pipeline] Migrated `icon-extractor` worker to TypeScript (`dist/main/icon-pipeline/icon-extractor-worker.js` with updated `asarUnpack`), hardened `WorkerPool` recycling/`AbortSignal` queue eviction/`dispose()` teardown, refactored `cache.ts` to instance-scoped `IconCacheStore`, and removed double alpha-cropping.
+- [installer-shell] Migrated `src/installer-shell/{main,preload,renderer}` to TypeScript with shell-free `esbuild` compilation, directory-rooted packaging (restoring missing stylesheets), strict CSP3 + `sandbox: true` + `senderFrame` guards, hardened INI contract parsing/serialization, and enforced `allowJs: false` in `tsconfig.json`.
+
+---
+
 ## [3.2.1] - 2026-12-17 — released
 
 ### What Changed

@@ -71,8 +71,11 @@ export function GameCardAddonsSubmenu({
           strokeWidth="2"
           aria-hidden="true"
         >
-          <path d="M12 2l3 3h4a1 1 0 0 1 1 1v4l2 2-2 2v4a1 1 0 0 1-1 1h-4l-3 3-3-3H5a1 1 0 0 1-1-1v-4l-2-2 2-2V6a1 1 0 0 1 1-1h4l3-3z" />
-          <circle cx="12" cy="12" r="2.5" />
+          <rect width="7" height="7" x="3" y="3" rx="1" />
+          <rect width="7" height="7" x="14" y="3" rx="1" />
+          <rect width="7" height="7" x="3" y="14" rx="1" />
+          <path d="M17.5 14v7" />
+          <path d="M14 17.5h7" />
         </svg>
         <MarqueeText text={strings.action_manage_addons || 'Manage Add-ons'} />
       </button>

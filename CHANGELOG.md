@@ -6,6 +6,16 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.2.3] - 2026-12-18 — released
+
+### What Changed
+- Replaced the Add-ons Manager icon with a clearer grid-plus icon.
+
+### For the Nerds
+- [ui] Replaced the add-on badge SVG with a grid-plus icon (`strokeLinecap="round"`, `strokeLinejoin="round"`) in `Header.tsx`, `GameCardAddonsSubmenu.tsx`, and `AddonDetailView.tsx` to distinguish it from the adjacent Settings gear.
+
+---
+
 ## [3.2.2] - 2026-12-18 — released
 
 ### What Changed

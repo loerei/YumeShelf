@@ -5,6 +5,11 @@ import { createPortal } from 'react-dom';
 import { sanitizeUserPaths } from '../../shared/path-sanitizer';
 import type { ElectronAPI } from '../../shared/types/ipc';
 import { ToastPill } from '../components/ToastPill';
+import {
+  UpdateInstallOverlay,
+  useUpdateInstallPhaseSequence,
+  waitForNextPaint,
+} from '../components/UpdateInstallOverlay';
 import { UpdateNotificationCard } from '../components/UpdateNotificationCard';
 import { useOptionalOverlay } from './OverlayProvider';
 
@@ -174,6 +179,8 @@ export function NotificationProvider({
 
   const [toast, setToast] = useState<{ message: string; durationMs?: number; id: number } | null>(null);
   const [activeUpdate, setActiveUpdate] = useState<AppUpdateNotification | null>(null);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const installPhase = useUpdateInstallPhaseSequence(isInstallingUpdate);
 
   const toastCounterRef = useRef(0);
   const dynamicFallbackRef = useRef<HTMLElement | null>(null);
@@ -245,9 +252,20 @@ export function NotificationProvider({
   }, [api, showToast]);
 
   const restartAndInstallUpdate = useCallback(async () => {
+    setIsInstallingUpdate(true);
     try {
-      await api?.restartAndInstallAppUpdate?.();
+      await waitForNextPaint();
+      const result = await api?.restartAndInstallAppUpdate?.();
+      if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+        setIsInstallingUpdate(false);
+        const detail =
+          'error' in result && typeof result.error === 'string' && result.error
+            ? sanitizeUserPaths(result.error)
+            : 'Failed to install update';
+        showToast(detail);
+      }
     } catch (err) {
+      setIsInstallingUpdate(false);
       const rawMsg = err instanceof Error ? err.message : String(err);
       const sanitizedMsg = sanitizeUserPaths(rawMsg);
       const sanitizedStack = err instanceof Error && err.stack ? sanitizeUserPaths(err.stack) : undefined;
@@ -338,6 +356,7 @@ export function NotificationProvider({
               toastId={toast?.id}
               onDismiss={dismissToast}
             />
+            {isInstallingUpdate && <UpdateInstallOverlay phase={installPhase} />}
           </>,
           portalTarget
         )}

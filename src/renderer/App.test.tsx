@@ -149,7 +149,7 @@ describe('App root shell', () => {
 
     const copyEl = container.querySelector('.loading-copy');
     expect(copyEl).toBeInTheDocument();
-    expect(copyEl?.querySelector('.loading-title')).toHaveTextContent('Installing Update');
+    expect(copyEl?.querySelector('.loading-title')).toHaveTextContent('Installing YumeShelf update');
     expect(copyEl?.querySelector('.loading-status')).toHaveTextContent('Extracting update files...');
     expect(copyEl?.querySelector('.loading-progress-track .loading-progress-bar')).toBeInTheDocument();
   });

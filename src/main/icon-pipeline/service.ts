@@ -1,7 +1,4 @@
 import * as path from 'node:path';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as crypto from 'node:crypto';
 import { nativeImage } from 'electron';
 import {
     cropTransparentPaddingFromBuffer,
@@ -150,10 +147,85 @@ function createIconPayload(dataUrl: string, fit = 'contain', source = 'unknown',
     };
 }
 
+/**
+ * Strictly guarded pure-JS decoder for single-frame uncompressed 32-bit bottom-up BMP-in-ICO buffers.
+ * Returns top-down BGRA pixels suitable for Electron's nativeImage.createFromBitmap(), or null for
+ * any ambiguous/legacy/compressed/multi-frame format so callers safely fall back to Stage 4/5 or raw ICO.
+ */
+export function decodeBmpInIcoToBitmap(
+    icoBuffer: Buffer
+): { bitmap: Buffer; width: number; height: number } | null {
+    if (!Buffer.isBuffer(icoBuffer) || icoBuffer.length < 62) {
+        return null;
+    }
+
+    const reserved = icoBuffer.readUInt16LE(0);
+    const type = icoBuffer.readUInt16LE(2);
+    const frameCount = icoBuffer.readUInt16LE(4);
+    if (reserved !== 0 || type !== 1 || frameCount !== 1) {
+        return null;
+    }
+
+    const width = icoBuffer[6] === 0 ? 256 : icoBuffer[6];
+    const height = icoBuffer[7] === 0 ? 256 : icoBuffer[7];
+    const imageOffset = icoBuffer.readUInt32LE(18);
+    if (imageOffset < 22 || imageOffset + 40 > icoBuffer.length) {
+        return null;
+    }
+
+    const biSize = icoBuffer.readUInt32LE(imageOffset);
+    const biWidth = icoBuffer.readInt32LE(imageOffset + 4);
+    const biHeight = icoBuffer.readInt32LE(imageOffset + 8);
+    const biPlanes = icoBuffer.readUInt16LE(imageOffset + 12);
+    const biBitCount = icoBuffer.readUInt16LE(imageOffset + 14);
+    const biCompression = icoBuffer.readUInt32LE(imageOffset + 16);
+
+    if (
+        biSize !== 40 ||
+        biWidth !== width ||
+        biHeight !== height * 2 ||
+        biPlanes !== 1 ||
+        biBitCount !== 32 ||
+        biCompression !== 0
+    ) {
+        return null;
+    }
+
+    const rowBytes = width * 4;
+    const pixelBytes = rowBytes * height;
+    const pixelStart = imageOffset + 40;
+    if (pixelStart + pixelBytes > icoBuffer.length) {
+        return null;
+    }
+
+    const bitmap = Buffer.allocUnsafe(pixelBytes);
+    let hasNonZeroAlpha = false;
+    for (let y = 0; y < height; y += 1) {
+        const srcOffset = pixelStart + (height - 1 - y) * rowBytes;
+        const dstOffset = y * rowBytes;
+        icoBuffer.copy(bitmap, dstOffset, srcOffset, srcOffset + rowBytes);
+        if (!hasNonZeroAlpha) {
+            for (let x = 3; x < rowBytes; x += 4) {
+                if (bitmap[dstOffset + x] !== 0) {
+                    hasNonZeroAlpha = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Reject legacy XP 32-bit BMP-in-ICO buffers that rely on the 1-bit AND mask for alpha.
+    if (!hasNonZeroAlpha) {
+        return null;
+    }
+
+    return { bitmap, width, height };
+}
+
 export async function convertIcoBufferToPng(
     icoBuffer: Buffer,
     customNativeImage?: NativeImageFactoryLike | null,
-    fsOverride?: ConvertIcoFs
+    _fsOverride?: ConvertIcoFs
 ): Promise<Buffer | null> {
     try {
         const factory: NativeImageFactoryLike | null = customNativeImage ?? nativeImage ?? null;
@@ -164,44 +236,15 @@ export async function convertIcoBufferToPng(
                     return img.toPNG();
                 }
             }
-            if (typeof factory.createFromPath === 'function') {
-                const fsImpl: ConvertIcoFs = fsOverride ?? fs.promises;
-                const tempIcoPath = path.join(
-                    os.tmpdir(),
-                    `yume-icon-${process.pid}-${Date.now()}-${crypto.randomUUID()}.ico`
-                );
-                let handle: ConvertIcoFileHandle | null = null;
-                let createdTempFile = false;
-                try {
-                    handle = await fsImpl.open(tempIcoPath, 'wx', 0o600);
-                    createdTempFile = true;
-                    await handle.writeFile(icoBuffer);
-                    const openHandle = handle;
-                    handle = null;
-                    await openHandle.close();
-                    const img = factory.createFromPath(tempIcoPath);
-                    if (
-                        img &&
-                        typeof img.isEmpty === 'function' &&
-                        !img.isEmpty() &&
-                        typeof img.toPNG === 'function'
-                    ) {
+            if (typeof factory.createFromBitmap === 'function') {
+                const decoded = decodeBmpInIcoToBitmap(icoBuffer);
+                if (decoded) {
+                    const img = factory.createFromBitmap(decoded.bitmap, {
+                        width: decoded.width,
+                        height: decoded.height
+                    });
+                    if (img && typeof img.isEmpty === 'function' && !img.isEmpty() && typeof img.toPNG === 'function') {
                         return img.toPNG();
-                    }
-                } finally {
-                    if (handle !== null) {
-                        try {
-                            await handle.close();
-                        } catch {
-                            // Preserve primary failure and continue temp-file cleanup
-                        }
-                    }
-                    if (createdTempFile) {
-                        try {
-                            await fsImpl.unlink(tempIcoPath);
-                        } catch {
-                            // Best-effort temp file cleanup
-                        }
                     }
                 }
             }
@@ -279,6 +322,10 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
             };
         }
 
+        const effectiveSignal = signal ?? options?.signal ?? extractIconOptions?.signal;
+        const currentPlatform =
+            options?.targetPlatform ?? extractIconOptions?.targetPlatform ?? targetPlatform ?? process.platform;
+
         // Stage 2 & 3: Headless Engine Delegation
         let extracted: ExtractedGameIcon | null = null;
         try {
@@ -286,7 +333,7 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                 targetPlatform,
                 ...extractIconOptions,
                 ...options,
-                signal: signal ?? options?.signal ?? extractIconOptions?.signal
+                signal: effectiveSignal
             };
             extracted = await YumeEngine.extractIcon(targetPath, extractOptions);
         } catch (err: unknown) {
@@ -297,7 +344,7 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
             extracted = null;
         }
 
-        if (disposed || signal?.aborted) {
+        if (disposed || effectiveSignal?.aborted) {
             return null;
         }
 
@@ -332,7 +379,7 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
                     };
                 } else {
                     const pngBuf = await convertIcoBufferToPng(extracted.buffer, nativeImageFactory);
-                    if (disposed || signal?.aborted) {
+                    if (disposed || effectiveSignal?.aborted) {
                         return null;
                     }
                     if (pngBuf) {
@@ -409,15 +456,13 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
 
         // Stage 4: Windows Native Worker Pool Fallback (PE binaries only)
         const isMacBundle = targetPath.toLowerCase().endsWith('.app') || Boolean(resolveBundleRoot(targetPath));
-        const currentPlatform =
-            options?.targetPlatform ?? extractIconOptions?.targetPlatform ?? targetPlatform ?? process.platform;
 
-        if (currentPlatform === 'win32' && !isMacBundle && !disposed && !signal?.aborted) {
+        if (currentPlatform === 'win32' && !isMacBundle && !disposed && !effectiveSignal?.aborted) {
             try {
-                const result = await pool.enqueueExtraction(targetPath, signal);
+                const result = await pool.enqueueExtraction(targetPath, effectiveSignal);
                 if (
                     disposed ||
-                    signal?.aborted ||
+                    effectiveSignal?.aborted ||
                     result?.meta?.cause === 'pool_disposed' ||
                     result?.meta?.cause === 'aborted'
                 ) {
@@ -447,13 +492,13 @@ export function createIconPipeline(pipelineOptions: IconPipelineOptions): IconPi
         }
 
         // Stage 5: App Native File Icon Fallback
-        if (disposed || signal?.aborted) {
+        if (disposed || effectiveSignal?.aborted) {
             return null;
         }
 
         try {
             const icon = await app.getFileIcon(targetPath, { size: 'large' });
-            if (disposed || signal?.aborted) {
+            if (disposed || effectiveSignal?.aborted) {
                 return null;
             }
             if (!icon || (typeof icon.isEmpty === 'function' && icon.isEmpty()) || typeof icon.toPNG !== 'function') {

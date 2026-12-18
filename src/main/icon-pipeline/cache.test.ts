@@ -17,6 +17,7 @@ import {
 } from './cache';
 import {
   convertIcoBufferToPng,
+  decodeBmpInIcoToBitmap,
   createIconPipeline,
   type ConvertIcoFileHandle,
   type ConvertIcoFs,
@@ -1287,102 +1288,100 @@ describe('IconPipeline integration & service.ts hardening', () => {
     await pipeline.dispose();
   });
 
-  it('(k) convertIcoBufferToPng fsOverride handles EEXIST, ENOSPC+close failure ordering, and primary handle.close() rejection', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-    // (a) open rejects with EEXIST -> no createFromPath, no unlink
-    {
-      const createFromPathSpy = vi.fn();
-      const customNativeImage: NativeImageFactoryLike = {
-        createFromBuffer: () => ({ isEmpty: () => true }),
-        createFromPath: createFromPathSpy,
-      };
-      const open = vi.fn(async () => {
-        throw Object.assign(new Error('EEXIST creating C:\\Users\\alice\\tmp.ico'), { code: 'EEXIST' });
-      });
-      const unlink = vi.fn(async () => undefined);
-      const fsOverride: ConvertIcoFs = { open, unlink };
-
-      const result = await convertIcoBufferToPng(Buffer.from('ico'), customNativeImage, fsOverride);
-      expect(result).toBeNull();
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(open).toHaveBeenCalledWith(expect.stringMatching(/yume-icon-.*\.ico$/), 'wx', 0o600);
-      expect(createFromPathSpy).not.toHaveBeenCalled();
-      expect(unlink).not.toHaveBeenCalled();
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy.mock.calls[0][0]).toBe('[MAIN][ICON] Failed to convert ICO buffer to PNG:');
-      const serialized = JSON.stringify(warnSpy.mock.calls[0]);
-      expect(serialized).toContain('EEXIST');
-      expect(serialized).toContain('<USER_DIR>');
-      expect(serialized).not.toContain('alice');
+  it('(k) decodeBmpInIcoToBitmap and convertIcoBufferToPng decode valid 32-bit BMP-in-ICO without temp files and reject ambiguous formats', async () => {
+    function buildBmpInIco(options: {
+      frameCount?: number;
+      width?: number;
+      height?: number;
+      biSize?: number;
+      biHeight?: number;
+      biPlanes?: number;
+      biBitCount?: number;
+      biCompression?: number;
+      alpha?: number;
+    } = {}): Buffer {
+      const width = options.width ?? 2;
+      const height = options.height ?? 2;
+      const pixelBytes = width * height * 4;
+      const buf = Buffer.alloc(6 + 16 + 40 + pixelBytes);
+      // ICONDIR
+      buf.writeUInt16LE(0, 0);
+      buf.writeUInt16LE(1, 2);
+      buf.writeUInt16LE(options.frameCount ?? 1, 4);
+      // ICONDIRENTRY
+      buf[6] = width === 256 ? 0 : width;
+      buf[7] = height === 256 ? 0 : height;
+      buf.writeUInt32LE(22, 18);
+      // BITMAPINFOHEADER
+      buf.writeUInt32LE(options.biSize ?? 40, 22);
+      buf.writeInt32LE(width, 26);
+      buf.writeInt32LE(options.biHeight ?? height * 2, 30);
+      buf.writeUInt16LE(options.biPlanes ?? 1, 34);
+      buf.writeUInt16LE(options.biBitCount ?? 32, 36);
+      buf.writeUInt32LE(options.biCompression ?? 0, 38);
+      // Bottom row = red, top row = blue (stored bottom-up)
+      const alpha = options.alpha ?? 255;
+      for (let x = 0; x < width; x += 1) {
+        const bottomOff = 62 + x * 4;
+        buf[bottomOff] = 0;
+        buf[bottomOff + 1] = 0;
+        buf[bottomOff + 2] = 255;
+        buf[bottomOff + 3] = alpha;
+        const topOff = 62 + width * 4 + x * 4;
+        buf[topOff] = 255;
+        buf[topOff + 1] = 0;
+        buf[topOff + 2] = 0;
+        buf[topOff + 3] = alpha;
+      }
+      return buf;
     }
 
-    // (b) writeFile rejects with ENOSPC & handle.close rejects -> close before unlink, primary ENOSPC preserved
-    warnSpy.mockClear();
-    {
-      const createFromPathSpy = vi.fn();
-      const customNativeImage: NativeImageFactoryLike = {
+    const validIco = buildBmpInIco();
+    const decoded = decodeBmpInIcoToBitmap(validIco);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.width).toBe(2);
+    expect(decoded?.height).toBe(2);
+    // Top row flipped first should be blue (BGRA: 255, 0, 0, 255)
+    expect(decoded?.bitmap[0]).toBe(255);
+    expect(decoded?.bitmap[2]).toBe(0);
+    expect(decoded?.bitmap[3]).toBe(255);
+
+    const createFromPathSpy = vi.fn();
+    const createFromBitmapSpy = vi.fn(() => ({
+      isEmpty: () => false,
+      toPNG: () => Buffer.from('decoded-png'),
+    }));
+    const openSpy = vi.fn();
+    const png = await convertIcoBufferToPng(
+      validIco,
+      {
         createFromBuffer: () => ({ isEmpty: () => true }),
+        createFromBitmap: createFromBitmapSpy,
         createFromPath: createFromPathSpy,
-      };
-      const handleClose = vi.fn(async () => {
-        throw Object.assign(new Error('EBADF close'), { code: 'EBADF' });
-      });
-      const handle: ConvertIcoFileHandle = {
-        writeFile: vi.fn(async () => {
-          throw Object.assign(new Error('ENOSPC writing C:\\Users\\alice\\tmp.ico'), { code: 'ENOSPC' });
-        }),
-        close: handleClose,
-      };
-      const open = vi.fn(async (_targetPath: string, _flags: string, _mode?: number) => handle);
-      const unlink = vi.fn(async () => undefined);
-      const fsOverride: ConvertIcoFs = { open, unlink };
+      },
+      { open: openSpy, unlink: vi.fn() }
+    );
+    expect(png).toEqual(Buffer.from('decoded-png'));
+    expect(createFromBitmapSpy).toHaveBeenCalledTimes(1);
+    expect(createFromPathSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
 
-      const result = await convertIcoBufferToPng(Buffer.from('ico'), customNativeImage, fsOverride);
-      const openedPath = open.mock.calls[0][0];
-      expect(open).toHaveBeenCalledWith(expect.stringMatching(/yume-icon-.*\.ico$/), 'wx', 0o600);
-      expect(result).toBeNull();
-      expect(createFromPathSpy).not.toHaveBeenCalled();
-      expect(handleClose).toHaveBeenCalledTimes(1);
-      expect(unlink).toHaveBeenCalledTimes(1);
-      expect(unlink).toHaveBeenCalledWith(openedPath);
-      expect(handleClose.mock.invocationCallOrder[0]).toBeLessThan(unlink.mock.invocationCallOrder[0]);
-      const serialized = JSON.stringify(warnSpy.mock.calls[0]);
-      expect(serialized).toContain('ENOSPC');
-      expect(serialized).toContain('<USER_DIR>');
-      expect(serialized).not.toContain('alice');
-    }
+    // Ambiguous / legacy / malformed cases return null and never touch temp files or createFromPath
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ alpha: 0 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ frameCount: 2 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ biSize: 108 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ biCompression: 3 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ biBitCount: 24 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(buildBmpInIco({ biHeight: -4 }))).toBeNull();
+    expect(decodeBmpInIcoToBitmap(Buffer.from('ico'))).toBeNull();
 
-    // (c) writeFile resolves & primary handle.close() rejects -> single close, unlink called, no createFromPath
-    warnSpy.mockClear();
-    {
-      const createFromPathSpy = vi.fn();
-      const customNativeImage: NativeImageFactoryLike = {
-        createFromBuffer: () => ({ isEmpty: () => true }),
-        createFromPath: createFromPathSpy,
-      };
-      const handleClose = vi.fn(async () => {
-        throw Object.assign(new Error('EIO closing C:\\Users\\alice\\tmp.ico'), { code: 'EIO' });
-      });
-      const handle: ConvertIcoFileHandle = {
-        writeFile: vi.fn(async () => undefined),
-        close: handleClose,
-      };
-      const open = vi.fn(async (_targetPath: string, _flags: string, _mode?: number) => handle);
-      const unlink = vi.fn(async () => undefined);
-      const fsOverride: ConvertIcoFs = { open, unlink };
-
-      const result = await convertIcoBufferToPng(Buffer.from('ico'), customNativeImage, fsOverride);
-      const openedPath = open.mock.calls[0][0];
-      expect(result).toBeNull();
-      expect(handleClose).toHaveBeenCalledTimes(1);
-      expect(unlink).toHaveBeenCalledTimes(1);
-      expect(unlink).toHaveBeenCalledWith(openedPath);
-      expect(createFromPathSpy).not.toHaveBeenCalled();
-      const serialized = JSON.stringify(warnSpy.mock.calls[0]);
-      expect(serialized).toContain('<USER_DIR>');
-      expect(serialized).not.toContain('alice');
-    }
+    const fallbackResult = await convertIcoBufferToPng(buildBmpInIco({ alpha: 0 }), {
+      createFromBuffer: () => ({ isEmpty: () => true }),
+      createFromBitmap: createFromBitmapSpy,
+      createFromPath: createFromPathSpy,
+    });
+    expect(fallbackResult).toBeNull();
+    expect(createFromPathSpy).not.toHaveBeenCalled();
   });
 
   it('(l)(i) aborts post-await in-flight extraction with HTTP 499, zero crop/cache writes, and zero timers', async () => {
@@ -1622,7 +1621,7 @@ describe('IconPipeline integration & service.ts hardening', () => {
         sourceRootDir: '/virtual/src',
         targetPlatform: 'linux',
         cacheStoreOptions: { fs: harness.vfs.fs },
-      });
+        });
       pipeline.registerProtocolHandler();
 
       const reqPromise = harness.getProtocolHandler()(
@@ -1662,7 +1661,7 @@ describe('IconPipeline integration & service.ts hardening', () => {
         sourceRootDir: '/virtual/src',
         targetPlatform: 'win32',
         cacheStoreOptions: { fs: harness.vfs.fs },
-        workerPoolOptions: { forkImpl },
+          workerPoolOptions: { forkImpl },
       });
       pipeline.registerProtocolHandler();
 

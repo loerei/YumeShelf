@@ -112,6 +112,19 @@ export function useBootstrapLibrary(
       resolvedStore.setCurrentLibraryConfig(resolvedConfig);
       resolvedStore.setCategoryTree(rawTree);
       resolvedStore.setAllGames(annotatedGames);
+      setBootstrapState((prev) =>
+        prev.status === 'success'
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                config: resolvedConfig,
+                games: annotatedGames,
+                categoryTree: rawTree,
+              },
+            }
+          : prev
+      );
     } catch (err: unknown) {
       if (!isMountedRef.current) return;
       console.error('[useBootstrapLibrary] Refresh failed:', {
@@ -172,7 +185,7 @@ export function useBootstrapLibrary(
           setBootstrapState({
             status: 'installing-update',
             update: result.deferredAppUpdateInstall.update,
-            statusText: result.deferredAppUpdateInstall.statusText ?? 'Applying update package...',
+            statusText: result.deferredAppUpdateInstall.statusText,
           });
 
           const launchResult = await api.beginDeferredAppUpdateInstall?.();

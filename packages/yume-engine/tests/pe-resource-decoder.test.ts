@@ -505,6 +505,22 @@ describe('PeResourceDecoder & Resource Tree Traversal (@yumeshelf/engine)', () =
     const icon4 = PeResourceDecoder.fromBuffer(b4.build())?.extractIcon();
     assert.ok(icon4);
     assert.strictEqual(icon4.width, 32);
+
+    // Subtest E: Truncated GRPICONDIRENTRY.dwBytesInRes uses authoritative RT_ICON entry size
+    const peWithValidDib = b4.build();
+    const decoderForCheck = PeResourceDecoder.fromBuffer(peWithValidDib);
+    assert.ok(decoderForCheck);
+    const grpEntry = decoderForCheck.getResourceDataEntry(14);
+    assert.ok(grpEntry);
+    const grpOffsetInPe = peWithValidDib.indexOf(
+      decoderForCheck.rsrcSection!.buffer.subarray(grpEntry.offset, grpEntry.offset + grpEntry.size)
+    );
+    assert.ok(grpOffsetInPe >= 0);
+    // Simulate packager truncating dwBytesInRes (offset 6 + 8 = 14 within RT_GROUP_ICON data)
+    peWithValidDib.writeUInt32LE(64, grpOffsetInPe + 14);
+    const icon5 = PeResourceDecoder.fromBuffer(peWithValidDib)?.extractIcon();
+    assert.ok(icon5);
+    assert.strictEqual(icon5.buffer.length, 22 + validDib.length);
   });
 
   it('13. provides synchronous extractPeIcon and asynchronous extractPeIconAsync entrypoints', async () => {

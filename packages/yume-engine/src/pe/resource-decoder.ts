@@ -469,7 +469,8 @@ export class PeResourceDecoder {
           continue;
         }
 
-        const frameLen = dwBytesInRes > 0 ? Math.min(dwBytesInRes, iconEntry.size) : iconEntry.size;
+        // Prefer the authoritative PE RT_ICON resource size; some packagers truncate GRPICONDIRENTRY.dwBytesInRes to 16 bits.
+        const frameLen = iconEntry.size > 0 ? iconEntry.size : dwBytesInRes;
         if (frameLen < 8) {
           continue;
         }

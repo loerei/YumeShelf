@@ -6,6 +6,11 @@ import { FloatingTaskDrawer } from './components/FloatingTaskDrawer';
 import { Header } from './components/Header';
 import { LibraryGrid } from './components/LibraryGrid';
 import { MascotWidget } from './components/MascotWidget';
+import {
+  UpdateInstallOverlay,
+  useUpdateInstallPhaseSequence,
+} from './components/UpdateInstallOverlay';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { AboutModal } from './components/modals/AboutModal';
 import { AddonsManagerModal } from './components/modals/AddonsManagerModal';
 import { AddonTaskInputModal } from './components/modals/AddonTaskInputModal';
@@ -75,6 +80,9 @@ export function AppShell({
   );
 
   const bootstrapState = useBootstrapLibrary(store, api, storage, handleRefreshError);
+  const deferredInstallPhase = useUpdateInstallPhaseSequence(
+    bootstrapState.status === 'installing-update'
+  );
   const blockingGameKeys = useBlockingAddonGameKeys(api);
   const hasShownNoticeRef = useRef(false);
 
@@ -164,19 +172,20 @@ export function AppShell({
 
   if (bootstrapState.status === 'installing-update') {
     return (
-      <div className="loading-overlay" data-mode="update" role="status" aria-live="polite">
-        <div className="loading-panel">
-          <div className="loading-copy">
-            <h2 className="loading-title">Installing Update</h2>
-            <p className="loading-status">
-              {bootstrapState.statusText || 'Applying update package...'}
-            </p>
-            <div className="loading-progress-track">
-              <div className="loading-progress-bar" />
-            </div>
-          </div>
-        </div>
-      </div>
+      <UpdateInstallOverlay
+        phase={deferredInstallPhase}
+        statusText={bootstrapState.statusText}
+      />
+    );
+  }
+
+  if (bootstrapState.status === 'success' && !bootstrapState.data.config?.libraryPath) {
+    return (
+      <WelcomeScreen
+        electronAPI={api}
+        storage={storage}
+        onSetupSuccess={bootstrapState.refresh}
+      />
     );
   }
 

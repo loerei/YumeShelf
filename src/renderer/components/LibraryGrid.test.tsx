@@ -557,8 +557,8 @@ describe('LibraryGrid', () => {
 
     const status = screen.getByRole('status');
     expect(status.getAttribute('aria-live')).toBe('polite');
-    const clearBtn = screen.getByRole('button', { name: 'Clear Filter' });
-    expect(clearBtn.classList.contains('secondary-btn')).toBe(true);
+    const clearBtn = screen.getByRole('button', { name: 'Clear filter' });
+    expect(clearBtn.classList.contains('zaako-btn')).toBe(true);
 
     clearBtn.focus();
     fireEvent.click(clearBtn);
@@ -567,68 +567,24 @@ describe('LibraryGrid', () => {
     expect(document.activeElement).toBe(screen.getByTestId('library-grid'));
   });
 
-  it('handles LibraryEmptyState 4-state lifecycle: idle, submitting spinner, duplicate suppression, focus handoff on success, and sanitized error + dismiss focus', async () => {
+  it('renders localized empty-zaako LibraryEmptyState and opens the games folder on click', () => {
     const store = createUiRuntimeState(createMemoryStorage());
     store.setAllGames([]);
 
-    let resolveSetup!: (val: boolean) => void;
-    const setupLibrary = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          resolveSetup = resolve;
-        })
-    );
-    const api = createMockElectronAPI({ setupLibrary });
-    const onRefreshLibrary = vi.fn(async () => {
-      store.setAllGames([makeGame({ gameKey: 'new-1', name: 'New Game' })]);
-    });
+    const openFolder = vi.fn();
+    const api = createMockElectronAPI({ openFolder });
 
-    renderGrid(store, { electronAPI: api, onRefreshLibrary });
+    renderGrid(store, { electronAPI: api });
 
-    const chooseBtn = screen.getByRole('button', { name: 'Choose Folder' });
-    chooseBtn.focus();
-    fireEvent.click(chooseBtn);
+    expect(screen.getByText('No game here, zaako~')).toBeInTheDocument();
+    const openBtn = screen.getByRole('button', { name: 'Open Games Folder' });
+    fireEvent.click(openBtn);
+    expect(openFolder).toHaveBeenCalledTimes(1);
 
-    // Submitting state: loading copy, SVG spinner, aria-disabled="true", duplicate click suppressed
-    expect(screen.getByText('Choosing Folder...')).toBeTruthy();
-    expect(chooseBtn.getAttribute('aria-disabled')).toBe('true');
-    expect(chooseBtn.querySelector('svg.loading-spin')).toBeTruthy();
-    fireEvent.click(chooseBtn);
-    expect(setupLibrary).toHaveBeenCalledTimes(1);
-
-    // Resolve setup -> focus moves to library-grid before unmount
-    await act(async () => {
-      resolveSetup(true);
-    });
-    await waitFor(() => {
-      expect(onRefreshLibrary).toHaveBeenCalledTimes(1);
-    });
-    expect(document.activeElement).toBe(screen.getByTestId('library-grid'));
-
-    // Error state with PII sanitization & dismiss focus restoration
-    const failingApi = createMockElectronAPI({
-      setupLibrary: vi.fn(async () => {
-        throw new Error("EACCES: permission denied, mkdir 'C:\\Users\\John Doe\\YumeShelf'");
-      }),
-    });
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    render(<LibraryEmptyState electronAPI={failingApi} />);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Choose Folder' }));
-    });
-
-    const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('<USER_DIR>');
-    expect(alert.textContent).not.toContain('John Doe');
-    expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('John Doe');
-
-    const dismissBtn = screen.getByRole('button', { name: 'Dismiss setup error' });
-    dismissBtn.focus();
-    fireEvent.click(dismissBtn);
-
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Choose Folder' }));
+    const onOpenFolder = vi.fn();
+    render(<LibraryEmptyState electronAPI={api} onOpenFolder={onOpenFolder} />);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open Games Folder' })[1]);
+    expect(onOpenFolder).toHaveBeenCalledTimes(1);
   });
 
   it('enforces stylesheet contracts in base.css, save-editor.css, and game-cards.css', () => {
@@ -744,7 +700,7 @@ describe('LibraryGrid', () => {
 
     renderGrid(store);
     expect(screen.queryByRole('tablist')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Choose Folder' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open Games Folder' })).toBeInTheDocument();
   });
 
   it('respects customOrder persisted in UiStorageAdapter during folder sort', () => {

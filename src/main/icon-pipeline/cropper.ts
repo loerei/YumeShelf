@@ -41,6 +41,7 @@ export interface NativeImageLike {
 
 export interface NativeImageFactoryLike {
     createFromBuffer?(buffer: Buffer): NativeImageLike;
+    createFromBitmap?(bitmap: Buffer, options: { width: number; height: number }): NativeImageLike;
     createFromPath?(imagePath: string): NativeImageLike;
 }
 

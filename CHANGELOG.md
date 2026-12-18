@@ -6,6 +6,22 @@ Versioning: YumeShelf follows Semantic Versioning (SemVer) from `2.3.0` onward.
 
 ---
 
+## [3.2.4] - working
+
+### What Changed
+- Restored the full-screen welcome screen and empty library state.
+- Restored the phased overlay during app update installs.
+- Fixed long freezes when loading `.ico` icons from Windows executables.
+- Fixed truncated icons from executables with malformed icon size metadata.
+
+### For the Nerds
+- [ui] Restored `WelcomeScreen`, `src/styles/welcome.css`, and `.empty-zaako` states in `LibraryEmptyState` using localized strings and button cards (dropping hardcoded English fallbacks).
+- [updates] Added `UpdateInstallOverlay` with phased install status and double-`requestAnimationFrame` pre-IPC paint for both immediate and deferred updates, rolling back on failure.
+- [icon-pipeline] Replaced the blocking `nativeImage.createFromPath` temp-file fallback in `convertIcoBufferToPng` with a guarded in-memory 32-bit bottom-up BMP-in-ICO decoder (`nativeImage.createFromBitmap`); ambiguous or legacy ICOs fall through to the worker pool or raw `image/x-icon`.
+- [engine] Updated `PeResourceDecoder.extractIcon` to use the authoritative `RT_ICON` `IMAGE_RESOURCE_DATA_ENTRY.size` instead of `Math.min(dwBytesInRes, iconEntry.size)`, preventing bottom-strip truncation when packagers truncate `GRPICONDIRENTRY.dwBytesInRes` to 16 bits.
+
+---
+
 ## [3.2.3] - 2026-12-18 — released
 
 ### What Changed

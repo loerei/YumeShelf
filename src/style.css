@@ -20,6 +20,7 @@
 @import "./styles/theme.css";
 @import "./styles/base.css";
 @import "./styles/header-search.css";
+@import "./styles/welcome.css";
 @import "./styles/game-cards.css";
 @import "./styles/menus-tooltips.css";
 @import "./styles/modals.css";

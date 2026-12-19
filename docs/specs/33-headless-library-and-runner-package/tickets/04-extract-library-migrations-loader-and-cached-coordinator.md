@@ -1,0 +1,37 @@
+# 04 — Extract Strictly Typed Migrations, Bounded `LibraryLoader`, and Cached `LibraryStore`
+
+## Epic
+PRD: Headless Library Catalog, Category Tree, and MultiOS Game Runner Package (`@yumeshelf/library`)
+
+## Status
+planned
+
+## Blocked by
+- `01` — Extract Platform-Aware Directory Scanner and Engine Title Resolvers to `@yumeshelf/engine`
+- `02` — Scaffold `@yumeshelf/library` With Browser-Safe Identity Subpath and Cached `CategoryStore`
+- `03` — Extract and Harden MultiOS `GameRunnerManager` Into `@yumeshelf/library`
+
+## What to Build
+> **Scope Guard:** Implement only what is explicitly specified; preserve initial intended UXUI and all unmentioned existing behaviors. Do NOT alter, restyle, or remove anything unasked.
+
+- [ ] 1. **Strictly Typed Schema Migrations (`V0 -> V5`), Canonical Record Merger & Config Manager in `@yumeshelf/library`**:
+  - **Files:** **[NEW]** [packages/yume-library/src/schema/types.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/schema/types.ts), **[NEW]** [packages/yume-library/src/schema/record-merger.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/schema/record-merger.ts), **[NEW]** [packages/yume-library/src/schema/migrations.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/schema/migrations.ts) (Replaces: [src/main/library-state/migrations.ts](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.ts)), **[NEW]** [packages/yume-library/src/catalog/continuity.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/catalog/continuity.ts) (Replaces: [src/main/library-state/continuity.ts](file:///d:/Projects/YumeShelf/src/main/library-state/continuity.ts)), **[NEW]** [packages/yume-library/src/catalog/config-manager.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/catalog/config-manager.ts) (Replaces: [src/main/library-state/config.ts](file:///d:/Projects/YumeShelf/src/main/library-state/config.ts))
+  - Remove `[key: string]: any` from `StoredGameRecord` and `LibraryDatabase` (preserving unrecognized forward-compatible fields only under an explicit typed or validated pass-through without disabling excess-property checks on public interfaces), type `runnerConfig?: GameRunnerConfig`, and remove all `any` across migrations, continuity, and config modules. Keep `es3Password?: string` directly on `StoredGameRecord` in `library_db.json` with a JSDoc comment explaining it is a game-asset decryption key (not a user secret or API credential) intentionally left out of `EncryptedJsonVault`.
+  - Consolidate the 5 duplicated game-record merge blocks across `migrations.ts` and `loader.ts` into a single `mergeStoredGameRecords(existing, incoming)` function, delete dead `buildLegacyMigrationMap`, replace global `registerMigrationForTest` / `resetMigrationsForTest` with injectable `customMigrations` in options, and replace ambient `process.argv` `--welcome` sniffing inside `resolveLibraryConfig` with an explicit bootstrap option (`forceWelcomeSetup?: boolean`) passed once from `src/main/`.
+  - Decouple `config-manager.ts` from Electron `dialog` via a narrow optional `FolderPickerPort = (options?: FolderPickerOptions) => Promise<readonly string[] | undefined>`.
+- [ ] 2. **Bounded-Concurrency `LibraryLoader` & Cached `LibraryStore` Coordinator**:
+  - **Files:** **[NEW]** [packages/yume-library/src/catalog/loader.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/catalog/loader.ts) (Replaces: [src/main/library-state/loader.ts](file:///d:/Projects/YumeShelf/src/main/library-state/loader.ts)), **[NEW]** [packages/yume-library/src/catalog/library-store.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/catalog/library-store.ts), **[MODIFY]** [packages/yume-library/src/index.ts](file:///d:/Projects/YumeShelf/packages/yume-library/src/index.ts), **[DELETE]** [src/main/library-state/migrations.ts](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.ts), **[DELETE]** [src/main/library-state/continuity.ts](file:///d:/Projects/YumeShelf/src/main/library-state/continuity.ts), **[DELETE]** [src/main/library-state/config.ts](file:///d:/Projects/YumeShelf/src/main/library-state/config.ts), **[DELETE]** [src/main/library-state/loader.ts](file:///d:/Projects/YumeShelf/src/main/library-state/loader.ts), **[MODIFY]** [src/main/library-state/index.ts](file:///d:/Projects/YumeShelf/src/main/library-state/index.ts)
+  - Bound candidate inspection fan-out in `loadGamesForConfig` (`maxScanConcurrency = 16` configurable via options, preventing `EMFILE` on 500+ game catalogs), use async `ILibraryFileSystem` exclusively (eliminating `fsSync` requirements), and detect `'macos'` accurately alongside `'windows'` and `'linux'` when engine profile is absent (`.app` / Mach-O / `targetPlatform === 'darwin'`).
+  - Model `LibraryStore` state via a Discriminated Union (`unloaded | migrating | ready | degraded`), return cached snapshots on subsequent reads without disk re-reads, and coordinate category-rekey + DB persistence through one atomic transaction helper.
+- [ ] 3. **Port Migration, Config & Loader Tests (Eliminating Duplicate `scanner.test` Import)**:
+  - **Files:** **[NEW]** [packages/yume-library/tests/migrations.test.ts](file:///d:/Projects/YumeShelf/packages/yume-library/tests/migrations.test.ts) (Replaces: [src/main/library-state/migrations.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.test.ts)), **[NEW]** [packages/yume-library/tests/config.test.ts](file:///d:/Projects/YumeShelf/packages/yume-library/tests/config.test.ts) (Replaces: [src/main/library-state/config.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/config.test.ts)), **[NEW]** [packages/yume-library/tests/loader.test.ts](file:///d:/Projects/YumeShelf/packages/yume-library/tests/loader.test.ts) (Replaces: [src/main/library-state/loader.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/loader.test.ts)), **[DELETE]** [src/main/library-state/migrations.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/migrations.test.ts), **[DELETE]** [src/main/library-state/config.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/config.test.ts), **[DELETE]** [src/main/library-state/loader.test.ts](file:///d:/Projects/YumeShelf/src/main/library-state/loader.test.ts)
+  - Port all migration, config, and loader tests into `packages/yume-library/tests/` (removing the accidental `import './scanner.test'` side effect that ran `scanner.test` twice), adding assertions for in-memory read caching (`fs.readFile` invoked once across consecutive reads) and bounded `maxScanConcurrency`.
+
+## Acceptance Criteria
+- [ ] `migrations.ts`, `continuity.ts`, `config-manager.ts`, `loader.ts`, and `library-store.ts` reside in `@yumeshelf/library` with zero `any`, zero `[key: string]: any`, zero `fsSync` requirements, zero ambient `process.argv` reads, active in-memory read caching, and bounded candidate-scan concurrency.
+- [ ] Execute automated verification command: `pnpm --filter @yumeshelf/library test && pnpm --filter @yumeshelf/library typecheck && npm run compile:main && npm run typecheck && node --test tests/library-state.test.js tests/library-state-concurrency.test.js`.
+
+## Verification Command
+```bash
+pnpm --filter @yumeshelf/library test && pnpm --filter @yumeshelf/library typecheck && npm run compile:main && npm run typecheck && node --test tests/library-state.test.js tests/library-state-concurrency.test.js
+```
